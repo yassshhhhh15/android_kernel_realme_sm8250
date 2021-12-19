@@ -2280,7 +2280,7 @@ static int rmnet_ipa_ap_suspend(struct device *dev)
 
 	/* Make sure that there is no Tx operation ongoing */
 	netif_tx_lock_bh(netdev);
-	netif_stop_queue(netdev);
+	netif_device_detach(netdev);
 
 	/* Stoppig Watch dog timer when pipe was in suspend state */
 	if (del_timer(&netdev->watchdog_timer))
@@ -2310,6 +2310,8 @@ static int rmnet_ipa_ap_resume(struct device *dev)
 	IPAWANDBG_LOW("Enter...\n");
 	if (netdev) {
 		netif_wake_queue(netdev);
+                netif_device_attach(netdev);
+                netif_trans_update(netdev);
 		/* Starting Watch dog timer, pipe was changes to resume state */
 		if (netif_running(netdev) && netdev->watchdog_timeo <= 0)
 			__netdev_watchdog_up(netdev);
