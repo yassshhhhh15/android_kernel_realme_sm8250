@@ -487,9 +487,11 @@ static ssize_t kernel_debug_read(struct file *file, char __user *buf,
 
 	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_load_file);
 	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_clk);
-	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_SpeakerCalibration);
+	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ",
+		       ftm_SpeakerCalibration);
 	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_path);
-	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_spk_resistance);
+	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ",
+		       ftm_spk_resistance);
 	n += scnprintf(buffer + n, sizeof(buffer) - n, "%s ", ftm_tfa98xx_flag);
 	n += scnprintf(buffer + n, sizeof(buffer) - n, "%d ", ftm_mode);
 
