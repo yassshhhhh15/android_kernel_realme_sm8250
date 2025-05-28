@@ -1667,6 +1667,13 @@ static int _sde_encoder_phys_cmd_wait_for_wr_ptr(
 		c_conn->lp_mode == SDE_MODE_DPMS_LP2)
 		timeout_ms = (KICKOFF_TIMEOUT_MS) * 2;
 
+	c_conn = to_sde_connector(phys_enc->connector);
+	timeout_ms = KICKOFF_TIMEOUT_MS;
+
+	if (c_conn->lp_mode == SDE_MODE_DPMS_LP1 ||
+		c_conn->lp_mode == SDE_MODE_DPMS_LP2)
+		timeout_ms = (KICKOFF_TIMEOUT_MS) * 2;
+
 	wait_info.wq = &phys_enc->pending_kickoff_wq;
 	wait_info.atomic_cnt = &phys_enc->pending_retire_fence_cnt;
 	wait_info.timeout_ms = timeout_ms;
