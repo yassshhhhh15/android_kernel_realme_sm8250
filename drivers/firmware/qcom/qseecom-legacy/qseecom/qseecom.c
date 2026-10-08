@@ -4298,11 +4298,14 @@ static int __qseecom_update_cmd_buf_64(void *msg, bool cleanup,
 				sg_ptr->nents, QSEECOM_MAX_SG_ENTRY);
 			if (cleanup) {
 				if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
-					data->client.sec_buf_fd[i].vbase)
+					data->client.sec_buf_fd[i].vbase) {
 					dma_free_coherent(qseecom.dev,
 					data->client.sec_buf_fd[i].size,
 					data->client.sec_buf_fd[i].vbase,
 					data->client.sec_buf_fd[i].pbase);
+					data->client.sec_buf_fd[i].is_sec_buf_fd = false;
+					data->client.sec_buf_fd[i].vbase = NULL;
+				}
 			} else {
 				ret = __qseecom_allocate_sg_list_buffer(data,
 						field, i, sg_ptr);
@@ -4413,11 +4416,14 @@ err:
 			qseecom_deregister_secure_fd_bridge(
 				&this_lstnr->sc_shmbridge_handles[i]);
 		if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
-			data->client.sec_buf_fd[i].vbase)
+			data->client.sec_buf_fd[i].vbase) {
 			dma_free_coherent(qseecom.dev,
 				data->client.sec_buf_fd[i].size,
 				data->client.sec_buf_fd[i].vbase,
 				data->client.sec_buf_fd[i].pbase);
+			data->client.sec_buf_fd[i].is_sec_buf_fd = false;
+			data->client.sec_buf_fd[i].vbase = NULL;
+		}
 	}
 	if (!IS_ERR_OR_NULL(sg_ptr)) {
 		qseecom_dmabuf_unmap(sg_ptr, attach, dmabuf);
@@ -5650,9 +5656,13 @@ static int __qseecom_send_modfd_resp(struct qseecom_dev_handle *data,
 		(uintptr_t)(resp.resp_buf_ptr - this_lstnr->user_virt_sb_base);
 
 	if (!is_64bit_addr)
-		__qseecom_update_cmd_buf(&resp, false, data);
+		ret = __qseecom_update_cmd_buf(&resp, false, data);
 	else
-		__qseecom_update_cmd_buf_64(&resp, false, data);
+		ret = __qseecom_update_cmd_buf_64(&resp, false, data);
+	if (ret) {
+		pr_err("Failed to update cmd buf, ret %d\n", ret);
+		return ret;
+	}
 	qseecom.send_resp_flag = 1;
 	this_lstnr->send_resp_flag = 1;
 	wake_up_interruptible(&qseecom.send_resp_wq);
