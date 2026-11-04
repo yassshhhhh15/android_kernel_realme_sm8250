@@ -1206,8 +1206,13 @@ void ob_sysctrace_c(struct binder_proc *proc, struct binder_thread *thread)
 
 int get_task_cgroup_id(struct task_struct *task)
 {
+#ifdef CONFIG_SCHED_TUNE
 	struct cgroup_subsys_state *css = task_css(task, schedtune_cgrp_id);
-		return css ? css->id : -1;
+#else
+	struct cgroup_subsys_state *css = task_css(task, cpu_cgrp_id);
+#endif
+
+	return css ? css->id : -1;
 }
 
 bool test_task_bg(struct task_struct *task)
