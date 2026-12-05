@@ -1,4 +1,4 @@
-name: Build Aurora with SukiSU-Nova
+name: Build Aurora with SukiSU-Nova KPM
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
           bc bison build-essential flex git \
           libssl-dev libelf-dev lld llvm \
           python3 python-is-python3 \
-          zip unzip cpio rsync curl \
+          zip unzip cpio rsync curl jq \
           gcc g++ \
           binutils-aarch64-linux-gnu
 
@@ -43,6 +43,114 @@ jobs:
           echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
 
         rm -rf sukisu
+
+    - name: Integrate KPM
+      run: |
+        cat > scripts/patch_kpm.sh <<'PATCH'
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        export TEMPORARY_DISABLE_PATH_RESTRICTIONS=true
+
+        SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+        INPUT="${1:?Usage: patch_kpm.sh <Image>}"
+
+        if [ ! -f "$INPUT" ]; then
+          echo "Input image not found: $INPUT"
+          exit 1
+        fi
+
+        if [ "$(basename "$INPUT")" != "Image" ]; then
+          echo "Expected Image, got: $(basename "$INPUT")"
+          exit 1
+        fi
+
+        if [ ! -f "./kpm_patch" ]; then
+          if [ ! -f "$SELF_DIR/kpm_patch" ]; then
+            echo "Downloading KPM patcher..."
+
+            TAG=$(curl -fsSL --retry 3 \
+              https://api.github.com/repos/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/latest \
+              | jq -er '.tag_name')
+
+            echo "Latest KPM release: $TAG"
+
+            curl -fLsS --retry 3 \
+              -o "$SELF_DIR/kpm_patch" \
+              "https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/${TAG}/patch_linux"
+
+            chmod +x "$SELF_DIR/kpm_patch"
+          fi
+
+          cp "$SELF_DIR/kpm_patch" ./kpm_patch
+        fi
+
+        chmod +x ./kpm_patch
+
+        echo "Patching kernel Image..."
+
+        mv -- "$INPUT" ./Image
+
+        if ! ./kpm_patch; then
+          mv -f ./Image "$INPUT"
+          echo "KPM patcher execution failed"
+          exit 1
+        fi
+
+        if [ ! -s ./oImage ]; then
+          mv -f ./Image "$INPUT"
+          echo "KPM output missing or empty"
+          exit 1
+        fi
+
+        mv -f ./oImage "$INPUT"
+        rm -f ./Image
+
+        echo "KPM patch completed successfully."
+        PATCH
+
+        chmod +x scripts/patch_kpm.sh
+
+        python3 <<'PY'
+        from pathlib import Path
+
+        path = Path("arch/arm64/Makefile")
+        lines = path.read_text().splitlines()
+
+        if any("scripts/patch_kpm.sh" in line for line in lines):
+            raise SystemExit("KPM integration already exists")
+
+        target = next(
+            (i for i, line in enumerate(lines)
+             if line.strip() == "Image: vmlinux"),
+            None
+        )
+
+        if target is None:
+            raise SystemExit("Image: vmlinux target not found")
+
+        inserted = False
+
+        for i in range(target + 1, len(lines)):
+            line = lines[i]
+
+            if line.strip() and not line.startswith(("\t", " ")):
+                break
+
+            if line.strip() == "$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@":
+                lines.insert(
+                    i + 1,
+                    "\t$(Q)bash $(srctree)/scripts/patch_kpm.sh $(boot)/$@"
+                )
+                inserted = True
+                break
+
+        if not inserted:
+            raise SystemExit("Image generation recipe not found")
+
+        path.write_text("\n".join(lines) + "\n")
+        print("KPM successfully integrated.")
+        PY
 
     - name: Build & Package Kernel
       run: |
@@ -110,5 +218,5 @@ jobs:
     - name: Upload flashable zip
       uses: actions/upload-artifact@v4
       with:
-        name: Aurora-COS17-SukiSU-Nova
+        name: Aurora-COS17-SukiSU-Nova-KPM
         path: anykernel/*.zip
