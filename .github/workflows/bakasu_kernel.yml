@@ -32,6 +32,14 @@ jobs:
       run: |
         curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
 
+    - name: Configure KernelSU Manual Hooks
+      run: |
+        cat >> arch/arm64/configs/vendor/kona-perf_defconfig << 'EOF'
+
+        # BakaSU
+        CONFIG_KSU_MANUAL_HOOK=y
+        EOF
+
     - name: Build & Package Kernel
       run: |
         echo "Cloning AnyKernel..."
