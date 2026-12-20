@@ -2,7 +2,7 @@ name: Build Aurora with BakaSU
 
 on:
   push:
-    branches: [ rui5/2100 ]
+    branches: [ oos15-4.19.157 ]
   workflow_dispatch:
 
 jobs:
@@ -97,7 +97,7 @@ jobs:
           cp out/arch/arm64/boot/dtb anykernel/
 
           cd anykernel
-          zip -r9 Aurora-RUI5-${DT}.zip *
+          zip -r9 Aurora-OOS15-${DT}.zip *
         }
 
         compile
@@ -106,5 +106,5 @@ jobs:
     - name: Upload flashable zip
       uses: actions/upload-artifact@v4
       with:
-        name: Aurora-RUI5-BakaSU
+        name: Aurora-OOS15-BakaSU
         path: anykernel/*.zip
