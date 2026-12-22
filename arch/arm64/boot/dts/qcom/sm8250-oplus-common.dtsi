@@ -12,6 +12,7 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm8250.dtsi"
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
@@ -939,6 +940,30 @@
 };
 
 &pm8150_gpios {
+	mps_otg_en_active: mps-otg-en-active-state {
+		pins = "gpio3";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		output-high;
+	};
+
+	mps_otg_en_sleep: mps-otg-en-sleep-state {
+		pins = "gpio3";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		output-low;
+	};
+
+	mps_otg_en_default: mps-otg-en-default-state {
+		pins = "gpio3";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		output-low;
+	};
+
 	vol_up_n: vol-up-n-state {
 		pins = "gpio6";
 		function = "normal";
@@ -1027,16 +1052,83 @@
 	status = "okay";
 };
 
+&soc {
+	discrete_charger: discrete_charger {
+		compatible = "oplus,sm8250-usbin-bridge";
+		qcom,typec = <&pm8150b_typec>;
+		qcom,usbin-base = <0x1300>;
+		status = "okay";
+	};
+};
+
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+	vdd-vbus-supply = <&mp2650_charger>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		op-sink-microwatt = <10000000>;
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		source-pdos = <PDO_FIXED(5000, 1250,
+					 PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM |
+					 PDO_FIXED_DATA_SWAP)>;
+
+		sink-pdos = <PDO_FIXED(5000, 3000,
+				       PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_USB_COMM |
+				       PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 3000, 0)
+			     PDO_FIXED(12000, 2250, 0)>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm8150b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				pm8150b_ss_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+
+				pm8150b_sbu_in: endpoint {
+					remote-endpoint = <&fsa4480_sbu_mux>;
+				};
+			};
+		};
+	};
+};
+
 &usb_1 {
-	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm8150b_hs_in>;
 };
 
 &usb_1_hsphy {
@@ -1044,6 +1136,16 @@
 	vdda18-supply = <&vreg_l12a_1p8>;
 	vdda33-supply = <&vreg_l2a_3p1>;
 	status = "okay";
+};
+
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l9a_1p2>;
+	vdda-pll-supply = <&vreg_l18a_0p92>;
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pm8150b_ss_in>;
 };
 
 &i2c1 {
@@ -1067,6 +1169,23 @@
 	};
 };
 
+&i2c5 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	mp2650_charger: mp2650-charger@5c {
+		compatible = "oplus,mp2650-charger";
+		reg = <0x5c>;
+		qcom,mps_otg_en-gpio = <&pm8150_gpios 3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "mps_otg_en_active", "mps_otg_en_sleep", "mps_otg_en_default";
+		pinctrl-0 = <&mps_otg_en_active>;
+		pinctrl-1 = <&mps_otg_en_sleep>;
+		pinctrl-2 = <&mps_otg_en_default>;
+		regulator-name = "mp2650-vbus";
+		status = "okay";
+	};
+};
+
 &i2c15 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -1074,6 +1193,14 @@
 	fsa4480: fsa4480@42 {
 		compatible = "fcs,fsa4480";
 		reg = <0x42>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&pm8150b_sbu_in>;
+			};
+		};
 	};
 
 	tfa98xx_34: tfa98xx@34 {
@@ -1107,9 +1234,17 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	battery@55 {
-		compatible = "ti,bq28z610";
+	bq27541-battery@55 {
+		compatible = "oplus,bq27541-battery";
 		reg = <0x55>;
+		qcom,batt_bq28z610;
+		status = "okay";
+	};
+
+	da9313-divider@68 {
+		compatible = "oplus,da9313-divider";
+		reg = <0x68>;
+		status = "okay";
 	};
 };
 
