@@ -1428,8 +1428,14 @@ static void uclamp_fork(struct task_struct *p)
 	for_each_clamp_id(clamp_id)
 		p->uclamp[clamp_id].active = false;
 
+#ifdef CONFIG_OPLUS_FEATURE_QOS_SCHED
+	if (likely(!p->sched_reset_on_fork && !p->qos_uclamp))
+		return;
+	p->qos_uclamp = false;
+#else
 	if (likely(!p->sched_reset_on_fork))
 		return;
+#endif
 
 	for_each_clamp_id(clamp_id) {
 		uclamp_se_set(&p->uclamp_req[clamp_id],

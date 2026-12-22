@@ -81,6 +81,7 @@ static int qs_set_task_uclamp(struct task_struct *task, int min, int max)
 {
 	u64 uclamp_flag = SCHED_FLAG_UTIL_CLAMP;
 	struct sched_attr attr = { };
+	int ret;
 
 	if (QOS_SCHED_UCLAMP_DEFAULT == min)
 		uclamp_flag &= ~SCHED_FLAG_UTIL_CLAMP_MIN;
@@ -103,7 +104,12 @@ static int qs_set_task_uclamp(struct task_struct *task, int min, int max)
 	if (rt_policy(task->policy))
 		attr.sched_priority = task->rt_priority;
 	attr.sched_flags = SCHED_FLAG_KEEP_ALL | uclamp_flag;
-	return sched_setattr_nocheck(task, &attr);
+	ret = sched_setattr_nocheck(task, &attr);
+	if (!ret)
+		WRITE_ONCE(task->qos_uclamp,
+			   min != QOS_SCHED_UCLAMP_RESET || max != QOS_SCHED_UCLAMP_RESET);
+
+	return ret;
 }
 
 static int qs_set_task_prio(struct task_struct *p, int prio, int policy)
