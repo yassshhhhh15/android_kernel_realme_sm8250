@@ -95,9 +95,9 @@ static int qs_set_task_uclamp(struct task_struct *task, int min, int max)
 	if (!task || !pid_alive(task))
 		return -ESRCH;
 
-	/* This 4.19 backport has no unsigned -1 reset sentinel. */
-	attr.sched_util_min = min == QOS_SCHED_UCLAMP_RESET ? 0 : min;
-	attr.sched_util_max = max == QOS_SCHED_UCLAMP_RESET ? 1024 : max;
+	/* QOS_SCHED_UCLAMP_RESET is -1, which drops the clamp of the task */
+	attr.sched_util_min = min;
+	attr.sched_util_max = max;
 	/* nocheck bypasses the syscall's KEEP_POLICY translation in 4.19. */
 	attr.sched_policy = -1;
 	if (rt_policy(task->policy))
