@@ -39,7 +39,7 @@ ColorOS vendor compatibility:
 | `OPLUS_TARGET` | Device | Project ID | Slots | Crash Partition | 6.18 DTS | Status |
 |---|---|---|---|---|---|---|
 | `kebab` | OnePlus 8T (`KB2000`) | `19805` | A/B | `kernel_log` | `sm8250-oplus-19805.dts` | Active bring-up (`Enforcing` desktop) |
-| `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | `sm8250-oplus-20061.dts` | Multi-DTB embedded (S6E3HC3 panel pending) |
+| `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | `sm8250-oplus-20061.dts` | Multi-DTB + S6E3HC3 + SSC + AW8697 wired (awaiting live test) |
 
 Additional SM8250 family projects registered in `tools/sm8250/target_profiles.json`:
 `19811` (OnePlus 8 Pro), `19821` (OnePlus 8), `19855` (OnePlus 8 TMO),

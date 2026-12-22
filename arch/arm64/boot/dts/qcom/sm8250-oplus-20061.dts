@@ -254,6 +254,7 @@
 	display_panel: panel@0 {
 		compatible = "samsung,s6e3hc3";
 		oplus,sdm-panel-name = "samsung S6E3HC3 dsc cmd mode panel";
+		oplus,sdm-bit-clk-rate = /bits/ 64 <1372000000>;
 		oplus,sdm-transfer-time-us = <7700>;
 		reg = <0>;
 
@@ -263,6 +264,7 @@
 		avdd-supply = <&panel_avdd_5p5>;
 
 		reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
+		vout-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&panel_reset_pins &panel_vsync_pins &panel_vout_pins>;
