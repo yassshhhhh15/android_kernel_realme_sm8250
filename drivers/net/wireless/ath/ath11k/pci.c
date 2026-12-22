@@ -4,12 +4,16 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/firmware.h>
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
 #include <linux/of.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 
 #include "pci.h"
 #include "core.h"
@@ -889,8 +893,12 @@ static int ath11k_pci_start(struct ath11k_base *ab)
 
 	/* TODO: for now don't restore ASPM in case of single MSI
 	 * vector as MHI register reading in M2 causes system hang.
+	 * On SM8250 QCA6390, restoring PCIe ASPM L0s/L1 causes TX queue
+	 * flush timeouts and AP disconnects.
 	 */
-	if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags))
+	if (of_machine_is_compatible("qcom,sm8250"))
+		ath11k_info(ab, "leaving PCI ASPM disabled on SM8250\n");
+	else if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags))
 		ath11k_pci_aspm_restore(ab_pci);
 	else
 		ath11k_info(ab, "leaving PCI ASPM disabled to avoid MHI M2 problems\n");
@@ -944,6 +952,94 @@ static int ath11k_pci_set_irq_affinity_hint(struct ath11k_pci *ab_pci,
 		return 0;
 
 	return irq_set_affinity_and_hint(ab_pci->pdev->irq, m);
+}
+
+static ssize_t ath11k_wlan_misc_read(struct file *file, char __user *buf,
+				     size_t count, loff_t *ppos)
+{
+	return 0;
+}
+
+static ssize_t ath11k_wlan_misc_write(struct file *file, const char __user *buf,
+				      size_t count, loff_t *ppos)
+{
+	return count;
+}
+
+static long ath11k_wlan_misc_ioctl(struct file *file, unsigned int cmd,
+				   unsigned long arg)
+{
+	return 0;
+}
+
+static const struct file_operations ath11k_wlan_misc_fops = {
+	.owner = THIS_MODULE,
+	.read = ath11k_wlan_misc_read,
+	.write = ath11k_wlan_misc_write,
+	.unlocked_ioctl = ath11k_wlan_misc_ioctl,
+	.compat_ioctl = ath11k_wlan_misc_ioctl,
+};
+
+static struct miscdevice ath11k_wlan_miscdev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "wlan",
+	.fops = &ath11k_wlan_misc_fops,
+};
+
+static bool ath11k_wlan_misc_registered;
+
+static void ath11k_pci_register_wlan_dev(struct ath11k_base *ab)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("qcom,sm8250") ||
+	    ath11k_wlan_misc_registered)
+		return;
+
+	ret = misc_register(&ath11k_wlan_miscdev);
+	if (ret)
+		ath11k_warn(ab, "failed to register /dev/wlan miscdev: %d\n", ret);
+	else
+		ath11k_wlan_misc_registered = true;
+}
+
+static void ath11k_pci_unregister_wlan_dev(void)
+{
+	if (ath11k_wlan_misc_registered) {
+		misc_deregister(&ath11k_wlan_miscdev);
+		ath11k_wlan_misc_registered = false;
+	}
+}
+
+static void ath11k_pci_delayed_core_init(struct work_struct *work)
+{
+	struct ath11k_pci *ab_pci = container_of(to_delayed_work(work),
+						 struct ath11k_pci,
+						 delayed_init_work);
+	struct ath11k_base *ab = ab_pci->ab;
+	const struct firmware *fw;
+	int ret;
+
+	if (test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
+		return;
+
+	ret = firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev);
+	if (ret == -ENOENT && time_before(jiffies, ab_pci->delayed_init_deadline)) {
+		schedule_delayed_work(&ab_pci->delayed_init_work,
+				      msecs_to_jiffies(500));
+		return;
+	}
+	if (!ret)
+		release_firmware(fw);
+
+	ret = ath11k_core_init(ab);
+	if (ret) {
+		ath11k_err(ab, "delayed ath11k_core_init failed: %d\n", ret);
+		return;
+	}
+	ab_pci->core_inited = true;
+	ath11k_pci_register_wlan_dev(ab);
+	ath11k_qmi_fwreset_from_cold_boot(ab);
 }
 
 static int ath11k_pci_probe(struct pci_dev *pdev,
@@ -1137,11 +1233,31 @@ unsupported_wcn6855_soc:
 		goto err_free_irq;
 	}
 
+	INIT_DELAYED_WORK(&ab_pci->delayed_init_work,
+			  ath11k_pci_delayed_core_init);
+
+	if (of_machine_is_compatible("qcom,sm8250") && ab_pci->amss_path[0]) {
+		const struct firmware *fw;
+
+		if (firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev) == -ENOENT) {
+			ath11k_info(ab, "deferring core init until %s is mounted\n",
+				    ab_pci->amss_path);
+			ab_pci->delayed_init_deadline =
+				jiffies + msecs_to_jiffies(45000);
+			schedule_delayed_work(&ab_pci->delayed_init_work,
+					      msecs_to_jiffies(1000));
+			return 0;
+		}
+		release_firmware(fw);
+	}
+
 	ret = ath11k_core_init(ab);
 	if (ret) {
 		ath11k_err(ab, "failed to init core: %d\n", ret);
 		goto err_free_irq;
 	}
+	ab_pci->core_inited = true;
+	ath11k_pci_register_wlan_dev(ab);
 	ath11k_qmi_fwreset_from_cold_boot(ab);
 	return 0;
 
@@ -1179,7 +1295,14 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
 	struct ath11k_base *ab = pci_get_drvdata(pdev);
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 
+	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
+	cancel_delayed_work_sync(&ab_pci->delayed_init_work);
+	ath11k_pci_unregister_wlan_dev();
+
 	ath11k_pci_set_irq_affinity_hint(ab_pci, NULL);
+
+	if (!ab_pci->core_inited)
+		goto qmi_fail;
 
 	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
 		ath11k_pci_power_down(ab, false);
@@ -1188,8 +1311,6 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
 		ath11k_core_pm_notifier_unregister(ab);
 		goto qmi_fail;
 	}
-
-	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
 
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);
@@ -1219,18 +1340,21 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
 	spin_unlock_bh(&ab->base_lock);
 
+	cancel_delayed_work_sync(&ab_pci->delayed_init_work);
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);
 
-	ath11k_pci_power_down(ab, false);
+	if (ab_pci->core_inited)
+		ath11k_pci_power_down(ab, false);
 }
 
 static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
 {
 	struct ath11k_base *ab = dev_get_drvdata(dev);
+	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
 
-	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+	if (!ab_pci->core_inited || test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci suspend as qmi is not initialised\n");
 		return 0;
 	}
@@ -1245,9 +1369,10 @@ static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
 static __maybe_unused int ath11k_pci_pm_resume(struct device *dev)
 {
 	struct ath11k_base *ab = dev_get_drvdata(dev);
+	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
 
-	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+	if (!ab_pci->core_inited || test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci resume as qmi is not initialised\n");
 		return 0;
 	}
@@ -1262,7 +1387,11 @@ static __maybe_unused int ath11k_pci_pm_resume(struct device *dev)
 static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 {
 	struct ath11k_base *ab = dev_get_drvdata(dev);
+	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
+
+	if (!ab_pci->core_inited)
+		return 0;
 
 	ret = ath11k_core_suspend_late(ab);
 	if (ret)
@@ -1277,7 +1406,11 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 static __maybe_unused int ath11k_pci_pm_resume_early(struct device *dev)
 {
 	struct ath11k_base *ab = dev_get_drvdata(dev);
+	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
+
+	if (!ab_pci->core_inited)
+		return 0;
 
 	ret = ath11k_core_resume_early(ab);
 	if (ret)

@@ -701,4 +701,11 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
+config SM8250_BTPOWER
+	bool "SM8250 QCA6390 /dev/btpower compatibility bridge"
+	depends on POWER_SEQUENCING && RFKILL
+	help
+	  Exposes /dev/btpower and rfkill control backed by mainline
+	  pwrseq-qcom-wcn for legacy Android QTI Bluetooth HALs on SM8250.
+
 endmenu

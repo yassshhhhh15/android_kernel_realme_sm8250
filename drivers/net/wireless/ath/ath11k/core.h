@@ -1328,6 +1328,30 @@ static inline void ath11k_core_create_firmware_path(struct ath11k_base *ab,
 {
 	const char *fw_name = NULL;
 
+	/*
+	 * Stock SM8250 Android partitions store QCA6390 hw2.0 blobs directly
+	 * under /vendor/firmware_mnt/image/qca6390/ and /vendor/firmware/qca6390/.
+	 */
+	if (ab->hw_rev == ATH11K_HW_QCA6390_HW20 &&
+	    of_machine_is_compatible("qcom,sm8250")) {
+		if (!strcmp(filename, ATH11K_AMSS_FILE)) {
+			strscpy(buf, "qca6390/amss20.bin", buf_len);
+			return;
+		}
+		if (!strcmp(filename, ATH11K_M3_FILE)) {
+			strscpy(buf, "qca6390/m3.bin", buf_len);
+			return;
+		}
+		if (!strcmp(filename, ATH11K_DEFAULT_BOARD_FILE)) {
+			strscpy(buf, "qca6390/bdwlan.elf", buf_len);
+			return;
+		}
+		if (!strcmp(filename, ATH11K_REGDB_FILE_NAME)) {
+			strscpy(buf, "qca6390/regdb.bin", buf_len);
+			return;
+		}
+	}
+
 	of_property_read_string(ab->dev->of_node, "firmware-name", &fw_name);
 
 	if (!fw_name)
