@@ -73,6 +73,9 @@ int scm_get_wq_ctx(u32 *wq_ctx, u32 *flags, u32 *more_pending);
 int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		   enum qcom_scm_convention qcom_convention,
 		   struct qcom_scm_res *res, bool atomic);
+int __scm_smc_call_opts(struct device *dev, const struct qcom_scm_desc *desc,
+			enum qcom_scm_convention qcom_convention,
+			struct qcom_scm_res *res, bool atomic, bool retry_busy);
 #define scm_smc_call(dev, desc, res, atomic) \
 	__scm_smc_call((dev), (desc), qcom_scm_convention, (res), (atomic))
 

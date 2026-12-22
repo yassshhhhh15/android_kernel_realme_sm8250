@@ -125,7 +125,7 @@ static int __scm_smc_do_quirk_handle_waitq(struct device *dev, struct arm_smccc_
 }
 
 static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
-			struct arm_smccc_res *res, bool atomic)
+			struct arm_smccc_res *res, bool atomic, bool retry_busy)
 {
 	int ret, retry_count = 0;
 
@@ -145,7 +145,7 @@ static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
 			return ret;
 
 		if (res->a0 == QCOM_SCM_V2_EBUSY) {
-			if (retry_count++ > QCOM_SCM_EBUSY_MAX_RETRY)
+			if (!retry_busy || retry_count++ > QCOM_SCM_EBUSY_MAX_RETRY)
 				break;
 			msleep(QCOM_SCM_EBUSY_WAIT_MS);
 		}
@@ -155,9 +155,9 @@ static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
 }
 
 
-int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
-		   enum qcom_scm_convention qcom_convention,
-		   struct qcom_scm_res *res, bool atomic)
+int __scm_smc_call_opts(struct device *dev, const struct qcom_scm_desc *desc,
+			enum qcom_scm_convention qcom_convention,
+			struct qcom_scm_res *res, bool atomic, bool retry_busy)
 {
 	int arglen = desc->arginfo & 0xf;
 	int i, ret;
@@ -207,7 +207,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		smc.args[SCM_SMC_LAST_REG_IDX] = qcom_tzmem_to_phys(args_virt);
 	}
 
-	ret = __scm_smc_do(dev, &smc, &smc_res, atomic);
+	ret = __scm_smc_do(dev, &smc, &smc_res, atomic, retry_busy);
 
 	trace_scm_smc_done(ret, smc.args[0], &smc_res);
 
@@ -222,4 +222,11 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 
 	return (long)smc_res.a0 ? qcom_scm_remap_error(smc_res.a0) : 0;
 
+}
+
+int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
+		   enum qcom_scm_convention qcom_convention,
+		   struct qcom_scm_res *res, bool atomic)
+{
+	return __scm_smc_call_opts(dev, desc, qcom_convention, res, atomic, true);
 }

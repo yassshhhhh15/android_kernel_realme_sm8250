@@ -2676,3 +2676,7 @@ subsys_initcall(qcom_scm_init);
 
 MODULE_DESCRIPTION("Qualcomm Technologies, Inc. SCM driver");
 MODULE_LICENSE("GPL v2");
+
+#ifdef CONFIG_QCOM_LEGACY_QSEECOM
+#include "qseecom-legacy-scm.inc"
+#endif

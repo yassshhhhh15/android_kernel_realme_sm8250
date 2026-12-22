@@ -75,3 +75,12 @@ config QCOM_QSEECOM_UEFISECAPP
 	  platforms.
 
 endmenu
+
+config QCOM_LEGACY_QSEECOM
+	bool "Qualcomm legacy /dev/qseecom driver for SM8250 Android vendor"
+	depends on ARM64 && OF && QCOM_SCM=y && QCOM_TZMEM_MODE_SHMBRIDGE
+	depends on ION=y && ION_CMA_HEAP=y
+	help
+	  Build the legacy Qualcomm SecureMSM /dev/qseecom driver for SM8250
+	  Android vendor stacks (qseecomd, keymaster, gatekeeper, FOD TA).
+	  Buffers are restricted to the board's registered ION CMA pools.
