@@ -692,6 +692,10 @@ show_one(cpuinfo_transition_latency, cpuinfo.transition_latency);
 show_one(scaling_min_freq, min);
 show_one(scaling_max_freq, max);
 
+#ifdef CONFIG_OPLUS_FEATURE_GAME_OPT
+extern unsigned int g_show_cpuinfo_max_freq(unsigned int cpu, unsigned int max_freq);
+#endif
+
 unsigned int cpuinfo_max_freq_cached;
 
 static bool should_use_cached_freq(int cpu)
@@ -713,6 +717,10 @@ static ssize_t show_cpuinfo_max_freq(struct cpufreq_policy *policy, char *buf)
 		freq = cpuinfo_max_freq_cached << 1;
 	else
 		freq = policy->cpuinfo.max_freq;
+
+#ifdef CONFIG_OPLUS_FEATURE_GAME_OPT
+	freq = g_show_cpuinfo_max_freq(policy->cpu, freq);
+#endif
 
 	return scnprintf(buf, PAGE_SIZE, "%u\n", freq);
 }
