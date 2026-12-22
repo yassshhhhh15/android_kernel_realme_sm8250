@@ -665,18 +665,6 @@
 		};
 	};
 
-	tert-mi2s-playback-dai-link {
-		link-name = "Tertiary MI2S Playback";
-		cpu {
-			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
-		};
-		codec {
-			sound-dai = <&tfa98xx_34>, <&tfa98xx_35>;
-		};
-		platform {
-			sound-dai = <&q6routing>;
-		};
-	};
 };
 
 &cdsp {
