@@ -4307,7 +4307,42 @@ static int selinux_kernel_read_file(struct file *file,
 
 	switch (id) {
 	case READING_FIRMWARE:
-		rc = selinux_kernel_load_from_file(file, SYSTEM__FIRMWARE_LOAD);
+		if (file) {
+			struct av_decision avd;
+			struct inode_security_struct *isec =
+				inode_security(file_inode(file));
+			struct file_security_struct *fsec = selinux_file(file);
+			u32 sid = current_sid();
+
+			if (sid != fsec->sid) {
+				struct common_audit_data ad;
+
+				ad.type = LSM_AUDIT_DATA_FILE;
+				ad.u.file = file;
+				rc = avc_has_perm(sid, fsec->sid,
+						  SECCLASS_FD, FD__USE, &ad);
+				if (rc)
+					break;
+			}
+			/*
+			 * Legacy Android vendor sepolicy (API 30) only grants
+			 * `allow kernel self:system firmware_load;` without
+			 * per-label firmware_load on vendor_firmware_file.
+			 * Try file-scoped check silently first, then fall back
+			 * to self-scoped firmware_load (open/read are already
+			 * enforced by VFS/SELinux).
+			 */
+			rc = avc_has_perm_noaudit(sid, isec->sid,
+						  SECCLASS_SYSTEM,
+						  SYSTEM__FIRMWARE_LOAD,
+						  0, &avd);
+			if (rc == -EACCES)
+				rc = selinux_kernel_load_from_file(NULL,
+						SYSTEM__FIRMWARE_LOAD);
+		} else {
+			rc = selinux_kernel_load_from_file(NULL,
+						SYSTEM__FIRMWARE_LOAD);
+		}
 		break;
 	case READING_MODULE:
 	case READING_MODULE_COMPRESSED:

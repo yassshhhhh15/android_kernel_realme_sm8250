@@ -38,6 +38,7 @@
  * Copyright (C) 2003 Red Hat, Inc., James Morris <jmorris@redhat.com>
  */
 #include <linux/kernel.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/spinlock.h>
@@ -2811,6 +2812,55 @@ static inline int __security_genfs_sid(struct selinux_policy *policy,
 
 	if (!c)
 		return -ENOENT;
+
+	/*
+	 * Legacy API-30 SM8250 vendor sepolicy genfscon only covers downstream
+	 * SPMI power_supply paths; map mainline I2C /power_supply/battery nodes
+	 * to sysfs_batteryinfo when only the root "/" genfscon matched.
+	 */
+	if (c->u.name[0] == '/' && c->u.name[1] == '\0' &&
+	    !strcmp(fstype, "sysfs") &&
+	    strstr(path, "/power_supply/battery") &&
+	    !strstr(path, "/wakeup") &&
+	    of_machine_is_compatible("qcom,sm8250")) {
+		static const char legacy_batt_path[] =
+			"/devices/soc/800f000.qcom,spmi/spmi-0/spmi0-02/800f000.qcom,spmi:qcom,pmi8998@2:qcom,qpnp-smb2/power_supply/battery/capacity";
+
+		return __security_genfs_sid(policy, fstype, legacy_batt_path,
+					    orig_sclass, sid);
+	}
+
+	/*
+	 * Legacy API-30 SM8250 vendor sepolicy labels downstream mdss_mdp
+	 * backlight nodes as vendor_sysfs_graphics; map only files inside
+	 * panel0-backlight (never the directory itself) so domains without
+	 * vendor_sysfs_graphics dir:search (e.g. oplus_hal_displaypanelfeature)
+	 * can traverse /sys/class/backlight/panel0-backlight cleanly.
+	 */
+	if (c->u.name[0] == '/' && c->u.name[1] == '\0' &&
+	    !strcmp(fstype, "sysfs") &&
+	    orig_sclass != SECCLASS_DIR &&
+	    strstr(path, "/backlight/panel0-backlight/") &&
+	    !strstr(path, "/wakeup") &&
+	    of_machine_is_compatible("qcom,sm8250")) {
+		static const char legacy_gfx_path[] =
+			"/devices/platform/soc/ae00000.qcom,mdss_mdp/power/control";
+
+		return __security_genfs_sid(policy, fstype, legacy_gfx_path,
+					    orig_sclass, sid);
+	}
+
+	if (c->u.name[0] == '/' && c->u.name[1] == '\0' &&
+	    !strcmp(fstype, "sysfs") &&
+	    strstr(path, "/bt-qca6390/rfkill/") &&
+	    !strstr(path, "/wakeup") &&
+	    of_machine_is_compatible("qcom,sm8250")) {
+		static const char legacy_bt_rfkill_path[] =
+			"/devices/platform/vendor/vendor:bt_qca6390/rfkill/rfkill0/state";
+
+		return __security_genfs_sid(policy, fstype, legacy_bt_rfkill_path,
+					    orig_sclass, sid);
+	}
 
 	return ocontext_to_sid(sidtab, c, 0, sid);
 }
