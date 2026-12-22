@@ -380,3 +380,138 @@
 		bias-pull-up;
 	};
 };
+
+&i2c16 {
+	rk826_fastcg@a {
+		compatible = "oplus,rk826-fastcg";
+		reg = <0x0a>;
+		qcom,oplus_batt_4400mv;
+		qcom,support_vooc_by_normal_charger_path;
+		qcom,vooc_fw_update_newmethod;
+		qcom,vooc-version = <5>;
+		qcom,vooc_reply_mcu_bits = <7>;
+		qcom,vooc-fw-type = <5>;
+		qcom,vooc-low-temp = <0>;
+		qcom,vooc-high-temp = <500>;
+		qcom,vooc-normal-high-temp = <430>;
+		qcom,vooc-low-soc = <1>;
+		qcom,vooc-high-soc = <90>;
+		qcom,vooc-warm-allow-soc = <50>;
+		qcom,vooc-warm-allow-vol = <4130>;
+		qcom,vooc-max-input-volt-support = <10000>;
+		qcom,vooc-max-input-current-support = <6500>;
+		qcom,vooc_multistep_adjust_current_support;
+		qcom,vooc_multistep_initial_batt_temp = <1000>;
+		qcom,vooc_strategy_normal_current = <12>;
+		qcom,vooc_batt_over_high_temp = <510>;
+		qcom,vooc_strategy1_batt_high_temp0 = <400>;
+		qcom,vooc_strategy1_batt_high_temp1 = <420>;
+		qcom,vooc_strategy1_batt_high_temp2 = <430>;
+		qcom,vooc_strategy1_batt_low_temp2 = <420>;
+		qcom,vooc_strategy1_batt_low_temp1 = <410>;
+		qcom,vooc_strategy1_batt_low_temp0 = <390>;
+		qcom,vooc_strategy1_high_current0 = <9>;
+		qcom,vooc_strategy1_high_current1 = <7>;
+		qcom,vooc_strategy1_high_current2 = <5>;
+		qcom,vooc_strategy1_low_current2 = <7>;
+		qcom,vooc_strategy1_low_current1 = <9>;
+		qcom,vooc_strategy1_low_current0 = <12>;
+		pinctrl-names = "switch1_act_switch3_act", "switch1_sleep_switch3_sleep",
+				"clock_active", "clock_sleep",
+				"data_active", "data_sleep",
+				"reset_active", "reset_sleep",
+				"vooc_asic_id_active", "vooc_asic_id_sleep";
+		pinctrl-0 = <&charging_switch1_active>;
+		pinctrl-1 = <&charging_switch1_sleep>;
+		pinctrl-2 = <&charging_clock_active>;
+		pinctrl-3 = <&charging_clock_sleep>;
+		pinctrl-4 = <&charging_data_active>;
+		pinctrl-5 = <&charging_data_sleep>;
+		pinctrl-6 = <&charging_reset_active>;
+		pinctrl-7 = <&charging_reset_sleep>;
+		pinctrl-8 = <&vooc_asic_id_active>;
+		pinctrl-9 = <&vooc_asic_id_sleep>;
+		qcom,charging_switch1-gpio = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		qcom,charging_switch1_ctr1-gpio = <&tlmm 120 GPIO_ACTIVE_HIGH>;
+		qcom,charging_reset-gpio = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		qcom,charging_clock-gpio = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		qcom,charging_data-gpio = <&tlmm 122 GPIO_ACTIVE_HIGH>;
+		qcom,vooc_asic_id-gpio = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		qcom,chargerid_switch-gpio = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	charging_switch1_active: charging-switch1-active-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_switch1_sleep: charging-switch1-sleep-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_reset_active: charging-reset-active-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_reset_sleep: charging-reset-sleep-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_clock_active: charging-clock-active-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_clock_sleep: charging-clock-sleep-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_active: charging-data-active-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_sleep: charging-data-sleep-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	vooc_asic_id_active: vooc-asic-id-active-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vooc_asic_id_sleep: vooc-asic-id-sleep-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+};

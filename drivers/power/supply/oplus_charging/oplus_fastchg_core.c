@@ -25,9 +25,9 @@ bool oplus_enable_mp2650_ctrl = true;
 module_param_named(enable_mp2650_ctrl, oplus_enable_mp2650_ctrl, bool, 0644);
 MODULE_PARM_DESC(enable_mp2650_ctrl, "Enable MP2650 2S charger register control (default: 1)");
 
-bool oplus_enable_svooc = false;
+bool oplus_enable_svooc = true;
 module_param_named(enable_svooc, oplus_enable_svooc, bool, 0644);
-MODULE_PARM_DESC(enable_svooc, "Enable RK826 SuperVOOC/VOOC handshake (T2.1 default: 0)");
+MODULE_PARM_DESC(enable_svooc, "Enable RK826 SuperVOOC/VOOC handshake (default: 1)");
 
 int oplus_svooc_max_lvl = 12;
 module_param_named(svooc_max_lvl, oplus_svooc_max_lvl, int, 0644);

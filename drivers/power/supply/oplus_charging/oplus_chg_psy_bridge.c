@@ -88,29 +88,6 @@ struct oplus_psy_bridge {
 
 static struct oplus_psy_bridge *g_bridge;
 
-/* ---------------- T2.1 RK826 SuperVOOC No-Op Stubs (Target T2.2) ---------------- */
-int oplus_rk826_init(void)
-{
-	return 0;
-}
-
-void oplus_rk826_exit(void)
-{
-}
-
-void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
-{
-}
-
-void oplus_rk826_abort_fastchg(const char *reason)
-{
-}
-
-int oplus_rk826_dump_summary(char *buf, size_t len)
-{
-	return scnprintf(buf, len, "rk826: disabled (T2.1 basic charging mode)\n");
-}
-
 /* ---------------- Dynamic TCPM Source PSY Lookup ---------------- */
 struct tcpm_find_ctx {
 	struct power_supply *psy;
@@ -171,6 +148,10 @@ static int compute_batt_status(struct oplus_psy_bridge *b,
 
 	if (!g_oplus_chg.mmi_charging_enable)
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+
+	/* During direct-charge SuperVOOC/VOOC, MP2650 is intentionally suspended */
+	if (g_oplus_chg.sv_active || g_oplus_chg.sv_ing)
+		return POWER_SUPPLY_STATUS_CHARGING;
 
 	if (g_oplus_chg.mp2650_ready && !g_oplus_chg.mp2650_chg_enabled)
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
@@ -233,16 +214,30 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	/* 4. Resolve VBUS presence (mask out when OTG 5V boost is active) */
 	present = !g_oplus_chg.otg_active &&
 		  (usbin_plugin || mp_vin_pg || (tcpm_online > 0) ||
-		   typec_vbus || mp_vbus_mv >= 3800);
+		   typec_vbus || mp_vbus_mv >= 3800 ||
+		   g_oplus_chg.sv_active || g_oplus_chg.sv_ing ||
+		   g_oplus_chg.sv_transition_keep);
 
 	vbus_mv = mp_vbus_mv > 0 ? mp_vbus_mv : (tcpm_vnow_uv / 1000);
 	vmax_mv = tcpm_vmax_uv > 0 ? (tcpm_vmax_uv / 1000) : 5000;
 
-	/* 5. Classify charger type: PD > DCP/QC > CDP > SDP */
+	/* 5. Classify charger type: SuperVOOC/VOOC > PD > DCP/QC > CDP > SDP */
 	if (!present) {
 		ptype = POWER_SUPPLY_TYPE_USB;
 		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		imax_ma = 0;
+		pc_on = false;
+	} else if (g_oplus_chg.sv_active || g_oplus_chg.sv_ing ||
+		   g_oplus_chg.sv_transition_keep) {
+		bool is_svooc = (g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC);
+
+		ptype = POWER_SUPPLY_TYPE_USB_DCP;
+		utype = POWER_SUPPLY_USB_TYPE_DCP;
+		vmax_mv = is_svooc ? 10000 : 5000;
+		if (vbus_mv < vmax_mv)
+			vbus_mv = vmax_mv;
+		imax_ma = (g_oplus_chg.adapter_power_mw > 0 && vmax_mv > 0) ?
+			  (g_oplus_chg.adapter_power_mw * 1000 / vmax_mv) : 6500;
 		pc_on = false;
 	} else if (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
 		   tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS ||
