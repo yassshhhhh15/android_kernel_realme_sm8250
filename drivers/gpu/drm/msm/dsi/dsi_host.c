@@ -659,13 +659,26 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	unsigned long pclk_rate;
 
 	/*
-	 * CMD+DSC on SM8250 AMB655X uses fixed 1100 Mbps HS clock (matching
-	 * panel FFC 0xE4/0xE9 and stock DT qcom,mdss-dsi-panel-clockrate =
-	 * 0x4190ab00) for both 60 Hz and 120 Hz modes.
+	 * CMD+DSC on SM8250 OPLUS panels uses a fixed panel HS bit clock
+	 * (e.g. 1100 Mbps for AMB655X, 1372 Mbps for S6E3HC3) read from the
+	 * panel DT node's oplus,sdm-bit-clk-rate property.
 	 */
 	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) && msm_host->dsc &&
-	    of_machine_is_compatible("qcom,sm8250"))
-		return 137500000UL;
+	    of_machine_is_compatible("qcom,sm8250")) {
+		u64 bit_clk_rate = 1100000000ULL;
+
+		if (msm_host->pdev && msm_host->pdev->dev.of_node) {
+			struct device_node *panel_np;
+
+			panel_np = of_get_child_by_name(msm_host->pdev->dev.of_node, "panel");
+			if (panel_np) {
+				of_property_read_u64(panel_np, "oplus,sdm-bit-clk-rate",
+						     &bit_clk_rate);
+				of_node_put(panel_np);
+			}
+		}
+		return (unsigned long)(bit_clk_rate / 8);
+	}
 
 	/* CMD mode: do not scale HS by DSC bpp. AMB655X FFC is 1100 Mbps. */
 	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))

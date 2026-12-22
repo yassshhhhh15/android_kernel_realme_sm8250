@@ -988,27 +988,40 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	}
 
 	if (!phy->cphy_mode) {
-		pr_info("dsi 7nm phy calc clk_z=%u clk_prep=%u clk_tr=%u hs_ex=%u hs_z=%u hs_prep=%u hs_tr=%u hs_rq=%u clk_pre=%u clk_post=%u\n",
+		pr_info("dsi 7nm phy calc bitclk=%lu clk_z=%u clk_prep=%u clk_tr=%u hs_ex=%u hs_z=%u hs_prep=%u hs_tr=%u hs_rq=%u clk_pre=%u clk_post=%u\n",
+			clk_req->bitclk_rate,
 			timing->clk_zero, timing->clk_prepare, timing->clk_trail,
 			timing->hs_exit, timing->hs_zero, timing->hs_prepare,
 			timing->hs_trail, timing->hs_rqst,
 			timing->shared_timings.clk_pre,
 			timing->shared_timings.clk_post);
-		/* SM8250 DSI: #52: Lineage 1.1G phy-timings:
-		 * 00 24 0A 0A 26 25 09 0A 06 02 04 00 1E 1A
-		 * Analog is 1.1 G; ABL 825 M UI counts were the wrong pairing.
-		 */
-		timing->clk_zero = 0x24;
-		timing->clk_prepare = 0x0a;
-		timing->clk_trail = 0x0a;
-		timing->hs_exit = 0x26;
-		timing->hs_zero = 0x25;
-		timing->hs_prepare = 0x09;
-		timing->hs_trail = 0x0a;
-		timing->hs_rqst = 0x06;
-		timing->shared_timings.clk_pre = 0x1e;
-		timing->shared_timings.clk_post = 0x1a;
-		pr_info("dsi 7nm phy force Lineage 1.1G timings\n");
+		if (clk_req->bitclk_rate == 1100000000UL) {
+			/* SM8250 AMB655X 1.1G phy-timings: 00 24 0A 0A 26 25 09 0A 06 02 04 00 1E 1A */
+			timing->clk_zero = 0x24;
+			timing->clk_prepare = 0x0a;
+			timing->clk_trail = 0x0a;
+			timing->hs_exit = 0x26;
+			timing->hs_zero = 0x25;
+			timing->hs_prepare = 0x09;
+			timing->hs_trail = 0x0a;
+			timing->hs_rqst = 0x06;
+			timing->shared_timings.clk_pre = 0x1e;
+			timing->shared_timings.clk_post = 0x1a;
+			pr_info("dsi 7nm phy apply SM8250 1.1G timings\n");
+		} else if (clk_req->bitclk_rate == 1372000000UL) {
+			/* SM8250 S6E3HC3 1.372G phy-timings: 00 2C 0C 0C 1D 27 09 0C 0B 02 04 00 24 11 */
+			timing->clk_zero = 0x2c;
+			timing->clk_prepare = 0x0c;
+			timing->clk_trail = 0x0c;
+			timing->hs_exit = 0x1d;
+			timing->hs_zero = 0x27;
+			timing->hs_prepare = 0x09;
+			timing->hs_trail = 0x0c;
+			timing->hs_rqst = 0x0b;
+			timing->shared_timings.clk_pre = 0x24;
+			timing->shared_timings.clk_post = 0x11;
+			pr_info("dsi 7nm phy apply SM8250 1.372G timings\n");
+		}
 	}
 
 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
