@@ -10,6 +10,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/unaligned.h>
 
 #include <linux/power/bq27xxx_battery.h>
@@ -171,7 +172,10 @@ static int bq27xxx_battery_i2c_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	name = devm_kasprintf(&client->dev, GFP_KERNEL, "%s-%ld", id->name, num);
+	if (of_machine_is_compatible("qcom,sm8250") && num == 0)
+		name = "battery";
+	else
+		name = devm_kasprintf(&client->dev, GFP_KERNEL, "%s-%ld", id->name, num);
 	if (!name)
 		return -ENOMEM;
 

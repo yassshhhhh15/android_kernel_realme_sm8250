@@ -12,6 +12,13 @@ menuconfig INPUT_TOUCHSCREEN
 
 if INPUT_TOUCHSCREEN
 
+config TOUCHSCREEN_SYNAPTICS_TCM_ONCELL
+	tristate "Synaptics S3908 TouchComm on-cell touchscreen"
+	depends on I2C && OF && GPIOLIB && REGULATOR
+	help
+	  Say Y here if you have a Synaptics S3908 TouchComm on-cell
+	  I2C touchscreen (used on OnePlus 8T / 9RT).
+
 config TOUCHSCREEN_88PM860X
 	tristate "Marvell 88PM860x touchscreen"
 	depends on MFD_88PM860X
