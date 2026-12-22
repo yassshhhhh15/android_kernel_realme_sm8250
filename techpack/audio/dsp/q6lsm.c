@@ -477,6 +477,13 @@ static int q6lsm_apr_send_pkt(struct lsm_client *client, void *handle,
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_ARCH_EXTENDS
+	/* Apply CR#3538938 to address use after free for mmap handle */
+	if (mmap_handle_p) {
+		pr_debug("%s: Invalid mmap_handle\n", __func__);
+		return -EINVAL;
+	}
+#endif /*OPLUS_ARCH_EXTENDS*/
 	pr_debug("%s: enter wait %d\n", __func__, wait);
 	if (mmap_handle_p) {
 		pr_debug("%s: Invalid mmap_handle\n", __func__);
