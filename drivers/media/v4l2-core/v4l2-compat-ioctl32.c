@@ -334,7 +334,7 @@ struct v4l2_buffer32_time32 {
 
 static int get_v4l2_plane32(struct v4l2_plane *p64,
 			    struct v4l2_plane32 __user *p32,
-			    enum v4l2_memory memory)
+			    enum v4l2_memory memory, bool keep_reserved)
 {
 	struct v4l2_plane32 plane32;
 	typeof(p64->m) m = {};
@@ -363,12 +363,15 @@ static int get_v4l2_plane32(struct v4l2_plane *p64,
 		.data_offset	= plane32.data_offset,
 	};
 
+	if (keep_reserved)
+		memcpy(p64->reserved, plane32.reserved, sizeof(p64->reserved));
+
 	return 0;
 }
 
 static int put_v4l2_plane32(struct v4l2_plane *p64,
 			    struct v4l2_plane32 __user *p32,
-			    enum v4l2_memory memory)
+			    enum v4l2_memory memory, bool keep_reserved)
 {
 	struct v4l2_plane32 plane32;
 
@@ -391,6 +394,9 @@ static int put_v4l2_plane32(struct v4l2_plane *p64,
 		plane32.m.fd = p64->m.fd;
 		break;
 	}
+
+	if (keep_reserved)
+		memcpy(plane32.reserved, p64->reserved, sizeof(plane32.reserved));
 
 	if (copy_to_user(p32, &plane32, sizeof(plane32)))
 		return -EFAULT;
@@ -1054,7 +1060,9 @@ int v4l2_compat_get_array_args(struct file *file, void *mbuf,
 				return 0;
 
 			while (num_planes--) {
-				err = get_v4l2_plane32(p64, p32, b64->memory);
+				err = get_v4l2_plane32(p64, p32, b64->memory,
+					test_bit(V4L2_FL_QUIRK_PLANE_RESERVED,
+						 &video_devdata(file)->flags));
 				if (err)
 					return err;
 				++p64;
@@ -1124,7 +1132,9 @@ int v4l2_compat_put_array_args(struct file *file, void __user *user_ptr,
 				return 0;
 
 			while (num_planes--) {
-				err = put_v4l2_plane32(p64, p32, b64->memory);
+				err = put_v4l2_plane32(p64, p32, b64->memory,
+					test_bit(V4L2_FL_QUIRK_PLANE_RESERVED,
+						 &video_devdata(file)->flags));
 				if (err)
 					return err;
 				++p64;
