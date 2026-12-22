@@ -254,7 +254,7 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 			smem->flags & SMEM_SECURE ? "secure" : "non-secure",
 			inst->flags & VIDC_SECURE ? "secure" : "non-secure");
 		rc = -EINVAL;
-		goto exit;
+		goto put_dma_buf;
 	}
 	buffer_size = smem->size;
 
@@ -264,18 +264,25 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 			inst->sid);
 	if (rc) {
 		s_vpr_e(inst->sid, "Failed to get device address: %d\n", rc);
-		goto exit;
+		goto put_dma_buf;
 	}
 	temp = (u32)iova;
 	if ((dma_addr_t)temp != iova) {
 		s_vpr_e(inst->sid, "iova(%pa) truncated to %#x", &iova, temp);
+		msm_dma_put_device_address(smem->flags, &smem->mapping_info,
+			smem->buffer_type, inst->sid);
 		rc = -EINVAL;
-		goto exit;
+		goto put_dma_buf;
 	}
 
 	smem->device_addr = (u32)iova + smem->offset;
 
 	smem->refcount++;
+	return 0;
+
+put_dma_buf:
+	msm_smem_put_dma_buf(dbuf, inst->sid);
+	smem->dma_buf = NULL;
 exit:
 	return rc;
 }
@@ -481,7 +488,8 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags,
 	if ((dma_addr_t)mem->device_addr != iova) {
 		s_vpr_e(sid, "iova(%pa) truncated to %#x",
 			&iova, mem->device_addr);
-		goto fail_device_address;
+		rc = -EINVAL;
+		goto fail_put_address;
 	}
 
 	if (map_kernel) {
@@ -507,8 +515,13 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags,
 fail_map:
 	if (map_kernel)
 		dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+fail_put_address:
+	msm_dma_put_device_address(flags, &mem->mapping_info, buffer_type,
+		sid);
+	mem->device_addr = 0x0;
 fail_device_address:
 	dma_buf_put(dbuf);
+	mem->dma_buf = NULL;
 fail_shared_mem_alloc:
 	return rc;
 }
