@@ -4,7 +4,26 @@
 #include "dynamic_readhead.h"
 #include <linux/fs.h>
 #include <linux/vmstat.h>
+#include <linux/cgroup.h>
+#ifdef OPLUS_FEATURE_SCHED_ASSIST
+#include <linux/sched_assist/sched_assist_common.h>
+#endif
 int dynamic_readahead_enable = 1;
+
+static bool task_is_top_app(struct task_struct *tsk)
+{
+	bool ret = false;
+#if defined(OPLUS_FEATURE_SCHED_ASSIST) && defined(CONFIG_CGROUP_SCHED)
+	struct cgroup_subsys_state *css;
+
+	rcu_read_lock();
+	css = task_css(tsk, cpu_cgrp_id);
+	ret = css && css->id == SA_CGROUP_TOP_APP;
+	rcu_read_unlock();
+#endif
+	return ret;
+}
+
 static bool is_key_task(struct task_struct *tsk)
 {
 	return (
@@ -12,21 +31,24 @@ static bool is_key_task(struct task_struct *tsk)
 		test_task_ux(tsk) ||
 #endif
 		task_is_fg(tsk) ||
+		task_is_top_app(tsk) ||
 		rt_task(tsk));
 }
 
-bool is_lowmem(void)
+/*
+ * Low when the free pages of all zones together are below the sum of the
+ * high watermarks.
+ */
+static bool is_lowmem(void)
 {
-	struct zone *zone = NULL;
+	unsigned long high_wm = 0;
+	struct zone *zone;
 
-	for_each_zone(zone) {
-		if (zone_watermark_ok(zone, 0, high_wmark_pages(zone), 0, 0))
-			return false;
-	}
-	return true;
+	for_each_populated_zone(zone)
+		high_wm += high_wmark_pages(zone);
+
+	return global_zone_page_state(NR_FREE_PAGES) < high_wm;
 }
-EXPORT_SYMBOL(is_lowmem);
-
 
 void adjust_readaround(struct file_ra_state *ra, pgoff_t offset)
 {
