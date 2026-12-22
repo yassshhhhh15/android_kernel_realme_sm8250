@@ -39,6 +39,7 @@
 #define ASM_PARAM_ID_ENCDEC_ENC_CFG_BLK_V2	0x00010DA3
 #define ASM_SESSION_CMD_RUN_V2			0x00010DAA
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2	0x00010DA5
+#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V3	0x00010DDC
 #define ASM_MEDIA_FMT_MP3			0x00010BE9
 #define ASM_MEDIA_FMT_FLAC			0x00010C16
 #define ASM_MEDIA_FMT_WMA_V9			0x00010DA8
@@ -57,6 +58,8 @@
 
 
 #define ASM_LEGACY_STREAM_SESSION	0
+#define ASM_LOW_LATENCY_STREAM_SESSION	0x10000000
+#define ASM_LOW_LATENCY_TX_STREAM_SESSION	1
 /* Bit shift for the stream_perf_mode subfield. */
 #define ASM_SHIFT_STREAM_PERF_MODE_FLAG_IN_OPEN_READ              29
 #define ASM_END_POINT_DEVICE_MATRIX	0
@@ -533,6 +536,7 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
 		}
 	}
 	ac->port[dir].num_periods = periods;
+	ac->port[dir].dsp_buf = 0;
 
 	spin_unlock_irqrestore(&ac->lock, flags);
 
@@ -950,9 +954,13 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
 
 	pkt->hdr.opcode = ASM_STREAM_CMD_OPEN_WRITE_V3;
 	open->mode_flags = 0x00;
-	open->mode_flags |= ASM_LEGACY_STREAM_SESSION;
-	if (is_gapless)
-		open->mode_flags |= BIT(ASM_SHIFT_GAPLESS_MODE_FLAG);
+	if (ac->perf_mode == LOW_LATENCY_PCM_MODE) {
+		open->mode_flags |= ASM_LOW_LATENCY_STREAM_SESSION;
+	} else {
+		open->mode_flags |= ASM_LEGACY_STREAM_SESSION;
+		if (is_gapless)
+			open->mode_flags |= BIT(ASM_SHIFT_GAPLESS_MODE_FLAG);
+	}
 
 	/* source endpoint : matrix */
 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
@@ -965,6 +973,9 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
 		break;
 	case FORMAT_LINEAR_PCM:
 		open->dec_fmt_id = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2;
+		break;
+	case FORMAT_LINEAR_PCM_V3:
+		open->dec_fmt_id = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V3;
 		break;
 	case SND_AUDIOCODEC_FLAC:
 		open->dec_fmt_id = ASM_MEDIA_FMT_FLAC;
@@ -1142,6 +1153,57 @@ err:
 	return rc;
 }
 EXPORT_SYMBOL_GPL(q6asm_media_format_block_multi_ch_pcm);
+
+int q6asm_media_format_block_multi_ch_pcm_v3(struct audio_client *ac,
+					     uint32_t stream_id,
+					     uint32_t rate, uint32_t channels,
+					     u8 channel_map[PCM_MAX_NUM_CHANNEL],
+					     uint16_t bits_per_sample,
+					     uint16_t sample_word_size)
+{
+	struct asm_multi_channel_pcm_fmt_blk_v2 *fmt;
+	struct apr_pkt *pkt;
+	u8 *channel_mapping;
+	void *p;
+	int rc, pkt_size;
+
+	pkt_size = APR_HDR_SIZE + sizeof(*fmt);
+	p = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	fmt = p + APR_HDR_SIZE;
+
+	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
+
+	pkt->hdr.opcode = ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2;
+	fmt->fmt_blk.fmt_blk_size = sizeof(*fmt) - sizeof(fmt->fmt_blk);
+	fmt->num_channels = channels;
+	fmt->bits_per_sample = bits_per_sample;
+	fmt->sample_rate = rate;
+	fmt->is_signed = 1;
+	/* In V3, the reserved u16 holds sample_word_size (16, 24, or 32) */
+	fmt->reserved = sample_word_size;
+
+	channel_mapping = fmt->channel_mapping;
+
+	if (channel_map) {
+		memcpy(channel_mapping, channel_map, PCM_MAX_NUM_CHANNEL);
+	} else {
+		if (q6dsp_map_channels(channel_mapping, channels)) {
+			dev_err(ac->dev, " map channels failed %d\n", channels);
+			rc = -EINVAL;
+			goto err;
+		}
+	}
+
+	rc = q6asm_ac_send_cmd_sync(ac, pkt);
+err:
+	kfree(pkt);
+	return rc;
+}
+EXPORT_SYMBOL_GPL(q6asm_media_format_block_multi_ch_pcm_v3);
 
 int q6asm_stream_media_format_block_flac(struct audio_client *ac,
 					 uint32_t stream_id,
@@ -1528,7 +1590,11 @@ static int __q6asm_open_read(struct audio_client *ac, uint32_t stream_id,
 	open->bits_per_sample = bits_per_sample;
 	open->mode_flags = 0x0;
 
-	open->mode_flags |= ASM_LEGACY_STREAM_SESSION <<
+	if (ac->perf_mode == LOW_LATENCY_PCM_MODE)
+		open->mode_flags |= ASM_LOW_LATENCY_TX_STREAM_SESSION <<
+				ASM_SHIFT_STREAM_PERF_MODE_FLAG_IN_OPEN_READ;
+	else
+		open->mode_flags |= ASM_LEGACY_STREAM_SESSION <<
 				ASM_SHIFT_STREAM_PERF_MODE_FLAG_IN_OPEN_READ;
 
 	switch (format) {

@@ -1467,6 +1467,9 @@ int wcd_dt_parse_mbhc_data(struct device *dev, struct wcd_mbhc_config *cfg)
 	else
 		cfg->gnd_swh = true;
 
+	if (of_property_read_bool(np, "qcom,typec-analog-mux"))
+		cfg->typec_analog_mux = true;
+
 	ret = of_property_read_u32(np, "qcom,mbhc-headset-vthreshold-microvolt",
 				   &microvolt);
 	if (ret)

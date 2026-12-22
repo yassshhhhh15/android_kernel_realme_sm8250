@@ -2825,4 +2825,11 @@ config SND_SOC_LPASS_TX_MACRO
 	select SND_SOC_LPASS_MACRO_COMMON
 	tristate "Qualcomm TX Macro in LPASS(Low Power Audio SubSystem)"
 
+config SND_SOC_TFA98XX_V6
+	bool "NXP/Oplus TFA98xx-v6 SmartPA speaker amplifiers"
+	depends on I2C
+	help
+	  Support for dual NXP TFA9874/TFA98xx-v6 SmartPA amplifiers used
+	  on SM8250 OPLUS / OnePlus devices over TERT_MI2S.
+
 endmenu
