@@ -19,6 +19,7 @@ struct ovl_config {
 	bool metacopy;
 	bool userxattr;
 	int fsync_mode;
+	bool override_creds;
 };
 
 struct ovl_sb {
