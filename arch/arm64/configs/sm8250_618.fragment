@@ -243,3 +243,9 @@ CONFIG_OPLUS_TRI_STATE_KEY=y
 # Phase 2.7 (T1.1): TFA98xx-v6 Dual SmartPA + FSA4480 Type-C audio switch
 CONFIG_SND_SOC_TFA98XX_V6=y
 CONFIG_TYPEC_MUX_FSA4480=y
+
+# Linear Haptics (Awinic AW8697 + RichTap)
+CONFIG_OPLUS_HAPTIC_AW8697=y
+# Prevent vibrator-default.rc `trigger=transient` from colliding with and deleting
+# AW8697's native activate/duration/state sysfs attributes on -EEXIST unwind.
+# CONFIG_LEDS_TRIGGER_TRANSIENT is not set

@@ -737,4 +737,11 @@ config OPLUS_TRI_STATE_KEY
 	  Support for OnePlus alert slider using IST8801 or MXM1120 dual
 	  Hall-effect sensors (/proc/tristatekey/*).
 
+config OPLUS_HAPTIC_AW8697
+	bool "Awinic AW8697 linear resonant actuator haptic driver"
+	depends on I2C && LEDS_CLASS
+	help
+	  Support for SM8250 OPLUS / OnePlus AW8697 LRA haptic motors with
+	  AAC RichTap (/dev/awinic_haptic) and /sys/class/leds/vibrator.
+
 endmenu
