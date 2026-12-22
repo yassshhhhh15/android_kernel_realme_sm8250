@@ -15,6 +15,7 @@
 
 #include <linux/atomic.h>
 #include <linux/device.h>
+#include <linux/jiffies.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -54,6 +55,9 @@
 #define BQ28Z610_FLAG_FC			BIT(9)
 
 #define BRIDGE_POLL_MS				2000
+#define BRIDGE_FAST_POLL_MS			150
+#define BRIDGE_APSD_WAIT_MS			1500
+#define BRIDGE_SDP_SETTLE_MS			350
 
 struct oplus_psy_bridge {
 	struct device *dev;
@@ -70,6 +74,8 @@ struct oplus_psy_bridge {
 	struct delayed_work poll_work;
 
 	/* Cached live USB / PD / APSD state */
+	unsigned long plugin_jiffies;
+	bool apsd_pending;
 	bool usb_present;
 	bool usb_online;
 	bool pc_online;
@@ -137,7 +143,7 @@ static int read_psy_int(struct power_supply *psy,
 static int compute_batt_status(struct oplus_psy_bridge *b,
 			       const struct oplus_bms_snapshot *snap)
 {
-	if (!b->usb_present || g_oplus_chg.otg_active)
+	if (!b->usb_online || g_oplus_chg.otg_active)
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 
 	if (snap && snap->valid) {
@@ -169,7 +175,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
 	bool mp_vin_pg = false, usbin_plugin = false, typec_vbus = false;
-	bool present, pc_on;
+	bool present, online = false, pc_on = false, pending = false;
+	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
 	int vbus_mv, vmax_mv, imax_ma, bstat, soc;
@@ -218,12 +225,34 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		   g_oplus_chg.sv_active || g_oplus_chg.sv_ing ||
 		   g_oplus_chg.sv_transition_keep);
 
+	if (!present) {
+		b->plugin_jiffies = 0;
+	} else if (!b->plugin_jiffies) {
+		b->plugin_jiffies = jiffies;
+	}
+
+	apsd_done = !!(apsd_sts & PM8150B_APSD_DTC_DONE_BIT);
+	enum_done = !!(apsd_sts & PM8150B_APSD_ENUM_DONE_BIT);
+	apsd_expired = b->plugin_jiffies &&
+		       time_after_eq(jiffies,
+				     b->plugin_jiffies + msecs_to_jiffies(BRIDGE_APSD_WAIT_MS));
+	sdp_settled = enum_done ||
+		      (b->plugin_jiffies &&
+		       time_after_eq(jiffies,
+				     b->plugin_jiffies + msecs_to_jiffies(BRIDGE_SDP_SETTLE_MS)));
+
 	vbus_mv = mp_vbus_mv > 0 ? mp_vbus_mv : (tcpm_vnow_uv / 1000);
 	vmax_mv = tcpm_vmax_uv > 0 ? (tcpm_vmax_uv / 1000) : 5000;
 
-	/* 5. Classify charger type: SuperVOOC/VOOC > PD > DCP/QC > CDP > SDP */
+	/*
+	 * 5. Classify charger type: SuperVOOC/VOOC > PD > DCP/QC/OCP > CDP > SDP.
+	 *    Wait for PM8150B APSD completion before declaring online as USB/SDP
+	 *    so wall/SuperVOOC chargers never transiently emit PlugType=2 (USB)
+	 *    and pop up the Android USB mode selection dialog.
+	 */
 	if (!present) {
-		ptype = POWER_SUPPLY_TYPE_USB;
+		online = false;
+		ptype = POWER_SUPPLY_TYPE_UNKNOWN;
 		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		imax_ma = 0;
 		pc_on = false;
@@ -231,6 +260,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		   g_oplus_chg.sv_transition_keep) {
 		bool is_svooc = (g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC);
 
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_DCP;
 		utype = POWER_SUPPLY_USB_TYPE_DCP;
 		vmax_mv = is_svooc ? 10000 : 5000;
@@ -242,49 +272,79 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	} else if (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
 		   tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS ||
 		   vbus_mv >= 7500) {
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_PD;
 		utype = (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS) ?
 			POWER_SUPPLY_USB_TYPE_PD_PPS : POWER_SUPPLY_USB_TYPE_PD;
 		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : OPLUS_ICL_PD_9V_MA;
 		pc_on = false;
-	} else if (apsd_res & (PM8150B_APSD_DCP_BIT | PM8150B_APSD_QC2_BIT |
-			       PM8150B_APSD_QC3_BIT | PM8150B_APSD_FLOAT_BIT |
-			       PM8150B_APSD_OCP_BIT)) {
+	} else if (apsd_done && (apsd_res & (PM8150B_APSD_DCP_BIT | PM8150B_APSD_QC2_BIT |
+					     PM8150B_APSD_QC3_BIT | PM8150B_APSD_FLOAT_BIT |
+					     PM8150B_APSD_OCP_BIT))) {
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_DCP;
 		utype = POWER_SUPPLY_USB_TYPE_DCP;
 		imax_ma = OPLUS_ICL_DCP_MA;
 		pc_on = false;
-	} else if (apsd_res & PM8150B_APSD_CDP_BIT) {
+	} else if (apsd_done && (apsd_res & PM8150B_APSD_CDP_BIT)) {
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_CDP;
 		utype = POWER_SUPPLY_USB_TYPE_CDP;
 		imax_ma = OPLUS_ICL_CDP_MA;
 		pc_on = false;
-	} else if (apsd_res & PM8150B_APSD_SDP_BIT) {
-		ptype = POWER_SUPPLY_TYPE_USB;
-		utype = POWER_SUPPLY_USB_TYPE_SDP;
+	} else if (apsd_done && (apsd_res & PM8150B_APSD_SDP_BIT)) {
+		if (!sdp_settled) {
+			online = false;
+			pending = true;
+			ptype = POWER_SUPPLY_TYPE_UNKNOWN;
+			utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			imax_ma = OPLUS_ICL_SDP_MA;
+			pc_on = false;
+		} else {
+			online = true;
+			ptype = POWER_SUPPLY_TYPE_USB;
+			utype = POWER_SUPPLY_USB_TYPE_SDP;
+			imax_ma = OPLUS_ICL_SDP_MA;
+			pc_on = true;
+		}
+	} else if (!apsd_done && !apsd_expired) {
+		online = false;
+		pending = true;
+		ptype = POWER_SUPPLY_TYPE_UNKNOWN;
+		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		imax_ma = OPLUS_ICL_SDP_MA;
-		pc_on = true;
+		pc_on = false;
 	} else if (tcpm_imax_ua >= 1500000) {
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_DCP;
 		utype = POWER_SUPPLY_USB_TYPE_C;
 		imax_ma = tcpm_imax_ua / 1000;
 		pc_on = false;
-	} else {
+	} else if (enum_done) {
+		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB;
 		utype = POWER_SUPPLY_USB_TYPE_SDP;
-		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : OPLUS_ICL_SDP_MA;
+		imax_ma = OPLUS_ICL_SDP_MA;
 		pc_on = true;
+	} else {
+		/* Unclassified / floating wall charger after APSD timeout: treat as AC, not PC USB */
+		online = true;
+		ptype = POWER_SUPPLY_TYPE_USB_DCP;
+		utype = POWER_SUPPLY_USB_TYPE_DCP;
+		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : 1000;
+		pc_on = false;
 	}
 
 	oplus_bms_get_cached_snapshot(&snap);
 
 	mutex_lock(&b->lock);
-	if (b->usb_present != present || b->usb_psy_type != ptype ||
+	if (b->usb_online != online || b->usb_psy_type != ptype ||
 	    b->pc_online != pc_on)
 		changed = true;
 
+	b->apsd_pending = pending;
 	b->usb_present = present;
-	b->usb_online = present;
+	b->usb_online = online;
 	b->pc_online = pc_on;
 	b->usb_psy_type = ptype;
 	b->usb_sub_type = utype;
@@ -305,7 +365,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	b->last_soc = soc;
 	mutex_unlock(&b->lock);
 
-	if (changed) {
+	if (changed && (!pending || !present)) {
 		if (b->usb_psy)
 			power_supply_changed(b->usb_psy);
 		if (b->pc_psy)
@@ -555,10 +615,12 @@ static void bridge_poll_work_fn(struct work_struct *work)
 {
 	struct oplus_psy_bridge *b =
 		container_of(work, struct oplus_psy_bridge, poll_work.work);
+	unsigned int next_ms;
 
 	oplus_psy_bridge_refresh(b);
+	next_ms = b->apsd_pending ? BRIDGE_FAST_POLL_MS : BRIDGE_POLL_MS;
 	queue_delayed_work(system_freezable_wq, &b->poll_work,
-			   msecs_to_jiffies(BRIDGE_POLL_MS));
+			   msecs_to_jiffies(next_ms));
 }
 
 static int oplus_psy_bridge_probe(struct platform_device *pdev)
@@ -599,13 +661,13 @@ static int oplus_psy_bridge_probe(struct platform_device *pdev)
 		dev_warn(dev, "PM8150B regmap unavailable; APSD fallback to TCPM/MP2650\n");
 
 	mutex_init(&b->lock);
-	b->usb_psy_type = POWER_SUPPLY_TYPE_USB;
+	b->usb_psy_type = POWER_SUPPLY_TYPE_UNKNOWN;
 	b->usb_sub_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	b->last_batt_status = -1;
 	b->last_soc = -1;
 
 	b->usb_desc.name = "usb";
-	b->usb_desc.type = POWER_SUPPLY_TYPE_USB;
+	b->usb_desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
 	b->usb_desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
 				BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 				BIT(POWER_SUPPLY_USB_TYPE_CDP) |
