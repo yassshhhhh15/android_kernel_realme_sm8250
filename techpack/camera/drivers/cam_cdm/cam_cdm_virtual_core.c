@@ -144,6 +144,11 @@ int cam_virtual_cdm_submit_bl(struct cam_hw_info *cdm_hw,
 			CAM_ERR(CAM_CDM,
 				"Sanity check failed for cmd_count=%d cnt=%d",
 				i, req->data->cmd_arrary_count);
+			/* there is nothing to put if getting the buffer failed */
+			if (rc) {
+				rc = -EINVAL;
+				break;
+			}
 			rc = -EINVAL;
 			goto end;
 		}
