@@ -17,6 +17,7 @@
 #include "node.h"
 #include "segment.h"
 #include "xattr.h"
+#include "oplus-inode-compat.h"
 
 #include <trace/events/f2fs.h>
 #include <trace/hooks/fs.h>
@@ -317,7 +318,8 @@ static bool sanity_check_inode(struct inode *inode,
 				  __func__, inode->i_ino);
 			return false;
 		}
-		if (fi->i_extra_isize > F2FS_TOTAL_EXTRA_ATTR_SIZE ||
+		if ((fi->i_extra_isize > F2FS_TOTAL_EXTRA_ATTR_SIZE &&
+		     !f2fs_is_oplus_extra_isize(fi->i_extra_isize)) ||
 			fi->i_extra_isize < F2FS_MIN_EXTRA_ATTR_SIZE ||
 			fi->i_extra_isize % sizeof(__le32)) {
 			f2fs_warn(sbi, "%s: inode (ino=%lx) has corrupted i_extra_isize: %d, max: %zu",
@@ -429,6 +431,7 @@ static int do_read_inode(struct inode *inode)
 	struct f2fs_cached_block *node_entry;
 	struct f2fs_inode *ri;
 	projid_t i_projid;
+	int err;
 
 	/* Check if ino is within scope */
 	if (f2fs_check_nid_range(sbi, inode->i_ino))
@@ -489,12 +492,21 @@ static int do_read_inode(struct inode *inode)
 		fi->i_inline_xattr_size = 0;
 	}
 
+	err = f2fs_check_oplus_inode(sbi, ri, inode->i_ino);
+	if (err) {
+		f2fs_put_cache(node_entry, true);
+		return err;
+	}
+
 	if (!sanity_check_inode(inode, node_entry)) {
 		f2fs_put_cache(node_entry, true);
 		set_sbi_flag(sbi, SBI_NEED_FSCK);
 		f2fs_handle_error(sbi, ERROR_CORRUPTED_INODE);
 		return -EFSCORRUPTED;
 	}
+
+	if (f2fs_is_oplus_extra_isize(fi->i_extra_isize))
+		pr_notice_once("F2FS: accepted ColorOS 48-byte extra_isize inode\n");
 
 	/* check data exist */
 	if (f2fs_has_inline_data(inode) && !f2fs_exist_data(inode))

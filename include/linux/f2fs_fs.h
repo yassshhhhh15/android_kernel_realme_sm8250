@@ -339,6 +339,10 @@ struct f2fs_inode {
 						 * [8,15] bits: compress level
 						 */
 			__le32 i_extra_end[0];	/* for attribute size calculation */
+			__le32 i_inner_ino;	/* ColorOS layered inode */
+			__le32 i_dedup_flags;
+			__le32 i_dedup_rsvd;
+			__le32 i_oplus_extra_end[0];
 		} __packed;
 		DECLARE_FLEX_ARRAY(__le32, i_addr); /* data block pointers */
 	};

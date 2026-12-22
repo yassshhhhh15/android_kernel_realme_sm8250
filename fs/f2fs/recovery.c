@@ -300,6 +300,8 @@ static void recover_inline_flags(struct inode *inode, struct f2fs_inode *ri)
 		clear_inode_flag(inode, FI_DATA_EXIST);
 }
 
+#include "oplus-inode-compat.h"
+
 static int recover_inode(struct inode *inode, struct f2fs_cached_block *entry)
 {
 	struct f2fs_inode *raw = &CACHED_NODE(entry)->i;
@@ -307,6 +309,10 @@ static int recover_inode(struct inode *inode, struct f2fs_cached_block *entry)
 	const char *name;
 	int name_len;
 	int err;
+
+	err = f2fs_check_oplus_inode(F2FS_I_SB(inode), raw, inode->i_ino);
+	if (err)
+		return err;
 
 	inode->i_mode = le16_to_cpu(raw->i_mode);
 
@@ -453,6 +459,15 @@ static int find_fsync_dnodes(struct f2fs_sb_info *sbi, struct list_head *head,
 
 		if (!is_fsync_dnode(sbi, entry))
 			goto next;
+
+		if (IS_INODE(sbi, entry)) {
+			err = f2fs_check_oplus_inode(sbi, F2FS_INODE(entry),
+						     ino_of_node(sbi, entry));
+			if (err) {
+				f2fs_put_cache(entry, true);
+				break;
+			}
+		}
 
 		fsync_entry = get_fsync_inode(head, ino_of_node(sbi, entry));
 		if (!fsync_entry) {
