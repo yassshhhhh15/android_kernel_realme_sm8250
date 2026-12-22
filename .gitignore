@@ -202,3 +202,4 @@ sphinx_*/
 ._.DS_Store
 tools/sm8250/__pycache__/
 arch/arm64/kernel/sm8250-dtb-table.inc
+PORTING_PLAN.md

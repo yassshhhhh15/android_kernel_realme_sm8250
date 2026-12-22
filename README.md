@@ -78,7 +78,6 @@ OPLUS_TARGET=kebab ./build.sh package-dlkm \
 
 ## Documentation
 
-- [PORTING_PLAN.md](PORTING_PLAN.md) — Current bring-up status matrix and roadmap
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Commit message format and repository rules
 
 ## Credits & Acknowledgements
