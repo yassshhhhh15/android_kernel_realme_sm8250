@@ -2928,7 +2928,7 @@
 			};
 		};
 
-		gpu: gpu@3d00000 {
+		gpu: qcom,kgsl-3d0@3d00000 {
 			compatible = "qcom,adreno-650.2",
 				     "qcom,adreno";
 

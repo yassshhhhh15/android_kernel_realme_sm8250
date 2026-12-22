@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Shared OnePlus SM8250 (8 / 8 Pro / 8T / 9R) Linux 6.18 peripheral DTSI.
+ *
+ * Wires shared OnePlus I2C peripherals: SN100T NFC, dual-Hall alert slider
+ * (&i2c1), dual TFA98xx speaker amplifiers, and FSA4480 audio switch (&i2c15).
+ */
+
+#include "sm8250-oplus-common.dtsi"
+
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nq@28 {
+		compatible = "qcom,nq-nci";
+		reg = <0x28>;
+		enable-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
+		clock-request-gpios = <&tlmm 7 GPIO_ACTIVE_HIGH>;
+		irq-gpios = <&tlmm 111 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <111 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rpmhcc RPMH_LN_BB_CLK2>;
+		clock-names = "ref_clk";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&nfc_int_active &nfc_enable_active &nfc_clk_req_active>;
+		pinctrl-1 = <&nfc_int_suspend &nfc_enable_suspend &nfc_clk_req_suspend>;
+	};
+
+	ist8801@19 {
+		compatible = "oplus,hall-ist8801,up";
+		reg = <0x19>;
+		dhall,id = <1>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vio-supply = <&vreg_s4a_1p8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <157 IRQ_TYPE_EDGE_FALLING>;
+		dhall,irq-gpio = <&tlmm 157 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "ist8801_hall_up_active";
+		pinctrl-0 = <&ist8801_hall_up_active>;
+	};
+
+	ist8801@18 {
+		compatible = "oplus,hall-ist8801,down";
+		reg = <0x18>;
+		dhall,id = <2>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vio-supply = <&vreg_s4a_1p8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <138 IRQ_TYPE_EDGE_FALLING>;
+		dhall,irq-gpio = <&tlmm 138 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "ist8801_hall_down_active";
+		pinctrl-0 = <&ist8801_hall_down_active>;
+	};
+
+	magnachip@0d {
+		compatible = "oplus,hall-mxm1120,up";
+		reg = <0x0d>;
+		dhall,id = <1>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vio-supply = <&vreg_s4a_1p8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <157 IRQ_TYPE_EDGE_FALLING>;
+		dhall,irq-gpio = <&tlmm 157 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "uphall_tri_state_key_active";
+		pinctrl-0 = <&uphall_tri_state_key_active>;
+	};
+
+	magnachip@0c {
+		compatible = "oplus,hall-mxm1120,down";
+		reg = <0x0c>;
+		dhall,id = <2>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vio-supply = <&vreg_s4a_1p8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <138 IRQ_TYPE_EDGE_FALLING>;
+		dhall,irq-gpio = <&tlmm 138 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "downhall_tri_state_key_active";
+		pinctrl-0 = <&downhall_tri_state_key_active>;
+	};
+};
+
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fsa4480@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+	};
+
+	tfa98xx_34: tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		tfa9874_vdd-supply = <&vreg_s4a_1p8>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		tfa_min_range = <5000>;
+		tfa_max_range = <8000>;
+		tfa_channel = <0>;
+		tfa_mi2s_id = <2>;
+		status = "okay";
+	};
+
+	tfa98xx_35: tfa98xx@35 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		tfa9874_vdd-supply = <&vreg_s4a_1p8>;
+		reset-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+		tfa_min_range = <5000>;
+		tfa_max_range = <8000>;
+		tfa_channel = <1>;
+		tfa_mi2s_id = <2>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	nfc_int_active: nfc-int-active-state {
+		pins = "gpio111";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_int_suspend: nfc-int-suspend-state {
+		pins = "gpio111";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_enable_active: nfc-enable-active-state {
+		pins = "gpio83", "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_enable_suspend: nfc-enable-suspend-state {
+		pins = "gpio83", "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_clk_req_active: nfc-clk-req-active-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_clk_req_suspend: nfc-clk-req-suspend-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ist8801_hall_up_active: ist8801-hall-up-active-state {
+		pins = "gpio157";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	ist8801_hall_down_active: ist8801-hall-down-active-state {
+		pins = "gpio138";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	uphall_tri_state_key_active: uphall-tri-state-key-active-state {
+		pins = "gpio157";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	downhall_tri_state_key_active: downhall-tri-state-key-active-state {
+		pins = "gpio138";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
