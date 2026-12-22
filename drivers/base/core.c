@@ -1171,6 +1171,10 @@ int device_links_check_suppliers(struct device *dev)
 	return ret ? ret : fwnode_ret;
 }
 
+/* Keep the resources that the bootloader left on for the whole uptime. */
+bool skip_sync_state;
+core_param(skip_sync_state, skip_sync_state, bool, 0444);
+
 /**
  * __device_links_queue_sync_state - Queue a device for sync_state() callback
  * @dev: Device to call sync_state() on
