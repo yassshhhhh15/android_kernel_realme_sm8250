@@ -716,4 +716,25 @@ config SM8250_SSC
 	  before SLPI boot, enables sensor LDO rails, and exposes /dev/sensors
 	  slow-timer ioctl for Android QTI sensor HALs.
 
+config SM8250_GOODIX_FP
+	bool "SM8250 OPLUS oplus_fp_common and Goodix optical fingerprint"
+	depends on INPUT && NET && GPIOLIB && REGULATOR
+	help
+	  Provides /proc/fp_id, /dev/goodix_fp, Netlink 25 Goodix optical
+	  fingerprint ABI, and OFP display/touch notifier bridge for SM8250.
+
+config NFC_NQ
+	bool "NXP SN100T / QCOM nq-nci NFC controller"
+	depends on I2C
+	help
+	  Support for NXP SN100T / QCOM nq-nci NFC controller (/dev/nq-nci
+	  and /proc/oplus_nfc/chipset) on SM8250 OPLUS devices.
+
+config OPLUS_TRI_STATE_KEY
+	bool "OPLUS dual-Hall tri-state alert slider"
+	depends on I2C && INPUT && EXTCON
+	help
+	  Support for OnePlus alert slider using IST8801 or MXM1120 dual
+	  Hall-effect sensors (/proc/tristatekey/*).
+
 endmenu

@@ -82,3 +82,6 @@ obj-$(CONFIG_OPLUS_KMSG_WB)	+= oplus_kmsg_wb.o
 obj-$(CONFIG_OPLUS_MANIFEST)	+= oplus_manifest.o
 obj-$(CONFIG_SM8250_BTPOWER)	+= sm8250_btpower.o
 obj-$(CONFIG_SM8250_SSC)	+= sm8250_ssc.o
+obj-$(CONFIG_SM8250_GOODIX_FP)	+= oplus_fp_common.o goodix_optical_fp.o
+obj-$(CONFIG_NFC_NQ)		+= nq-nci.o
+obj-$(CONFIG_OPLUS_TRI_STATE_KEY) += tri_state_key/
