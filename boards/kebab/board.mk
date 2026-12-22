@@ -4,7 +4,7 @@
 OPLUS_BOARD_NAME            ?= kebab
 OPLUS_PROJECT_ID            ?= 19805
 OPLUS_AB_SLOTS              ?= 1
-OPLUS_DTB_NAME              ?= qcom/sm8250-oneplus-kebab.dtb
+OPLUS_DTB_NAME              ?= qcom/sm8250-oplus-19805.dtb
 OPLUS_KMSG_WB_PART          ?= kernel_log
 OPLUS_PANEL_FAMILY          ?= amb655x
 

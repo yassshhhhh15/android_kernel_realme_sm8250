@@ -26,7 +26,7 @@ ColorOS vendor compatibility:
 3. **Layered Device Trees (`arch/arm64/boot/dts/qcom/`)**:
    - `sm8250-oplus-common.dtsi`: Shared SM8250 OPLUS SoC baseline.
    - `sm8250-oneplus-common.dtsi`: Shared OnePlus 8/8T/9R peripherals.
-   - `sm8250-<vendor>-<board>.dts`: Board-specific memory map and peripherals.
+   - `sm8250-oplus-<project_id>.dts`: Per-project board DTS matching stock `oplus,dtsi_no` (e.g. `sm8250-oplus-19805.dts`, `sm8250-oplus-20061.dts`).
 4. **Minimal Out-of-Tree Modules (`modules/`)**:
    Houses legacy-ABI modules (currently `modules/msm_vidc/` for `msm-vidc.ko`),
    built via `./build.sh modules` and packaged with a `6.18.*`-gated loader.
@@ -38,8 +38,8 @@ ColorOS vendor compatibility:
 
 | `OPLUS_TARGET` | Device | Project ID | Slots | Crash Partition | 6.18 DTS | Status |
 |---|---|---|---|---|---|---|
-| `kebab` | OnePlus 8T (`KB2000`) | `19805` | A/B | `kernel_log` | `sm8250-oneplus-kebab.dts` | Active bring-up (`Enforcing` desktop) |
-| `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | *(planned)* | Target profile registered |
+| `kebab` | OnePlus 8T (`KB2000`) | `19805` | A/B | `kernel_log` | `sm8250-oplus-19805.dts` | Active bring-up (`Enforcing` desktop) |
+| `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | `sm8250-oplus-20061.dts` *(planned)* | Target profile registered |
 
 Additional SM8250 family projects registered in `tools/sm8250/target_profiles.json`:
 `19811` (OnePlus 8 Pro), `19821` (OnePlus 8), `19855` (OnePlus 8 TMO),

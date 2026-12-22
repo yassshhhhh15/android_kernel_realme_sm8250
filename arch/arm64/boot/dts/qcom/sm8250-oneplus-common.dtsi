@@ -54,7 +54,7 @@
 		pinctrl-0 = <&ist8801_hall_down_active>;
 	};
 
-	magnachip@0d {
+	magnachip@d {
 		compatible = "oplus,hall-mxm1120,up";
 		reg = <0x0d>;
 		dhall,id = <1>;
@@ -67,7 +67,7 @@
 		pinctrl-0 = <&uphall_tri_state_key_active>;
 	};
 
-	magnachip@0c {
+	magnachip@c {
 		compatible = "oplus,hall-mxm1120,down";
 		reg = <0x0c>;
 		dhall,id = <2>;

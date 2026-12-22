@@ -4,7 +4,7 @@
 OPLUS_BOARD_NAME            ?= findx3
 OPLUS_PROJECT_ID            ?= 20061
 OPLUS_AB_SLOTS              ?= 0
-OPLUS_DTB_NAME              ?= qcom/sm8250-oppo-findx3.dtb
+OPLUS_DTB_NAME              ?= qcom/sm8250-oplus-20061.dtb
 OPLUS_KMSG_WB_PART          ?= oplusreserve5
 OPLUS_PANEL_FAMILY          ?= s6e3hc3
 
