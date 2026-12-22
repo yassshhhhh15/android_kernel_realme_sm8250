@@ -1097,4 +1097,13 @@ config FUEL_GAUGE_MM8013
 	  the state of charge, temperature, cycle count, actual and design
 	  capacity, etc.
 
+config OPLUS_SM8250_CHARGING
+	bool "OPLUS SM8250 2S charging stack (BQ28Z610 + MP2650 + DA9313 + PSY bridge)"
+	depends on I2C && IIO && REGULATOR && REGMAP
+	help
+	  Support for SM8250 OPLUS / OnePlus 2S battery gauge (BQ28Z610),
+	  MP2650 2S buck-boost charger with OTG VBUS regulator, DA9313
+	  divider, /sys/class/oplus_chg HAL bridge, and PM8150B/TCPM
+	  power_supply aggregation.
+
 endif # POWER_SUPPLY

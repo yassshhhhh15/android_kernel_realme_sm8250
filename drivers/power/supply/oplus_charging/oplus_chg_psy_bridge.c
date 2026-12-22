@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * SM8250 OPLUS Linux 6.18 Charging Power-Supply Bridge.
+ *
+ * Bridges:
+ *  - PM8150B USBIN (0x1300) read-only APSD / PLUGIN registers (via SPMI regmap)
+ *  - Mainline qcom_pmic_typec / TCPM source power_supply (tcpm-source-psy-*)
+ *  - MP2650 2S buck-boost charger live VBUS/IBUS/VIN_PG telemetry
+ *  - BQ28Z610 2S gauge telemetry (oplus_bq28z610_bms)
+ *
+ * Publishes standard Android power_supply devices ("usb", "pc_port", "battery")
+ * for android.hardware.health@2.1, android.hardware.usb@1.2-service-qti, and
+ * oplus_fastchg_core. NEVER writes to PM8150B single-cell charger registers.
+ */
+
+#include <linux/atomic.h>
+#include <linux/device.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/notifier.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/power_supply.h>
+#include <linux/regmap.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/workqueue.h>
+
+#include "oplus_bms_api.h"
+#include "oplus_fastchg.h"
+
+/* PM8150B USBIN (0x1300) read-only status registers */
+#define PM8150B_APSD_STATUS_REG			0x07
+#define PM8150B_APSD_DTC_DONE_BIT		BIT(0)
+#define PM8150B_APSD_ENUM_DONE_BIT		BIT(4)
+
+#define PM8150B_APSD_RESULT_REG			0x08
+#define PM8150B_APSD_QC3_BIT			BIT(6)
+#define PM8150B_APSD_QC2_BIT			BIT(5)
+#define PM8150B_APSD_FLOAT_BIT			BIT(4)
+#define PM8150B_APSD_DCP_BIT			BIT(3)
+#define PM8150B_APSD_CDP_BIT			BIT(2)
+#define PM8150B_APSD_OCP_BIT			BIT(1)
+#define PM8150B_APSD_SDP_BIT			BIT(0)
+
+#define PM8150B_USBIN_INT_RT_STS_REG		0x10
+#define PM8150B_USBIN_PLUGIN_RT_STS_BIT		BIT(4)
+
+#define PM8150B_TYPEC_MISC_STATUS_REG		0x150b
+#define PM8150B_TYPEC_VBUS_DETECT_BIT		BIT(5)
+
+#define BQ28Z610_FLAG_FC			BIT(9)
+
+#define BRIDGE_POLL_MS				2000
+
+struct oplus_psy_bridge {
+	struct device *dev;
+	struct regmap *regmap;
+	u32 usbin_base;
+	struct mutex lock;
+
+	struct power_supply_desc usb_desc;
+	struct power_supply *usb_psy;
+	struct power_supply *pc_psy;
+	struct power_supply *batt_psy;
+
+	struct notifier_block psy_nb;
+	struct delayed_work poll_work;
+
+	/* Cached live USB / PD / APSD state */
+	bool usb_present;
+	bool usb_online;
+	bool pc_online;
+	enum power_supply_type usb_psy_type;
+	enum power_supply_usb_type usb_sub_type;
+	int vbus_mv;
+	int vmax_mv;
+	int ibus_ma;
+	int imax_ma;
+	u8 apsd_status;
+	u8 apsd_result;
+	u8 usbin_rt_sts;
+	int last_batt_status;
+	int last_soc;
+};
+
+static struct oplus_psy_bridge *g_bridge;
+
+/* ---------------- T2.1 RK826 SuperVOOC No-Op Stubs (Target T2.2) ---------------- */
+int oplus_rk826_init(void)
+{
+	return 0;
+}
+
+void oplus_rk826_exit(void)
+{
+}
+
+void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
+{
+}
+
+void oplus_rk826_abort_fastchg(const char *reason)
+{
+}
+
+int oplus_rk826_dump_summary(char *buf, size_t len)
+{
+	return scnprintf(buf, len, "rk826: disabled (T2.1 basic charging mode)\n");
+}
+
+/* ---------------- Dynamic TCPM Source PSY Lookup ---------------- */
+struct tcpm_find_ctx {
+	struct power_supply *psy;
+};
+
+static int match_tcpm_psy(struct power_supply *psy, void *data)
+{
+	struct tcpm_find_ctx *ctx = data;
+	struct power_supply *ref;
+
+	if (!psy || !psy->desc || !psy->desc->name)
+		return 0;
+	if (strncmp(psy->desc->name, "tcpm-source-psy-", 16))
+		return 0;
+
+	ref = power_supply_get_by_name(psy->desc->name);
+	if (ref) {
+		ctx->psy = ref;
+		return 1;
+	}
+	return 0;
+}
+
+static struct power_supply *find_tcpm_psy(void)
+{
+	struct tcpm_find_ctx ctx = { };
+
+	power_supply_for_each_psy(&ctx, match_tcpm_psy);
+	return ctx.psy;
+}
+
+static int read_psy_int(struct power_supply *psy,
+			enum power_supply_property prop, int *val)
+{
+	union power_supply_propval pv = { 0 };
+	int rc;
+
+	if (!psy)
+		return -ENODEV;
+	rc = power_supply_get_property(psy, prop, &pv);
+	if (rc)
+		return rc;
+	*val = pv.intval;
+	return 0;
+}
+
+static int compute_batt_status(struct oplus_psy_bridge *b,
+			       const struct oplus_bms_snapshot *snap)
+{
+	if (!b->usb_present || g_oplus_chg.otg_active)
+		return POWER_SUPPLY_STATUS_DISCHARGING;
+
+	if (snap && snap->valid) {
+		if (snap->soc >= 100 ||
+		    ((snap->flags & BQ28Z610_FLAG_FC) && snap->ibatt_ma <= 100))
+			return POWER_SUPPLY_STATUS_FULL;
+	}
+
+	if (!g_oplus_chg.mmi_charging_enable)
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+
+	if (g_oplus_chg.mp2650_ready && !g_oplus_chg.mp2650_chg_enabled)
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+
+	return POWER_SUPPLY_STATUS_CHARGING;
+}
+
+static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
+{
+	struct power_supply *tcpm = NULL;
+	struct oplus_bms_snapshot snap = { };
+	unsigned int regval = 0;
+	u8 apsd_sts = 0, apsd_res = 0, rt_sts = 0, typec_misc = 0;
+	int tcpm_online = 0, tcpm_utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
+	int mp_vbus_mv = 0, mp_ibus_ma = 0;
+	bool mp_vin_pg = false, usbin_plugin = false, typec_vbus = false;
+	bool present, pc_on;
+	enum power_supply_type ptype;
+	enum power_supply_usb_type utype;
+	int vbus_mv, vmax_mv, imax_ma, bstat, soc;
+	bool changed = false;
+
+	/* 1. Read-only PM8150B USBIN / APSD / Type-C status */
+	if (b->regmap) {
+		if (!regmap_read(b->regmap, b->usbin_base + PM8150B_APSD_STATUS_REG, &regval))
+			apsd_sts = regval;
+		if (!regmap_read(b->regmap, b->usbin_base + PM8150B_APSD_RESULT_REG, &regval))
+			apsd_res = regval;
+		if (!regmap_read(b->regmap, b->usbin_base + PM8150B_USBIN_INT_RT_STS_REG, &regval))
+			rt_sts = regval;
+		if (!regmap_read(b->regmap, PM8150B_TYPEC_MISC_STATUS_REG, &regval))
+			typec_misc = regval;
+	}
+	usbin_plugin = !!(rt_sts & PM8150B_USBIN_PLUGIN_RT_STS_BIT);
+	typec_vbus = !!(typec_misc & PM8150B_TYPEC_VBUS_DETECT_BIT);
+
+	/* 2. Query mainline TCPM source power_supply */
+	tcpm = find_tcpm_psy();
+	if (tcpm) {
+		read_psy_int(tcpm, POWER_SUPPLY_PROP_ONLINE, &tcpm_online);
+		read_psy_int(tcpm, POWER_SUPPLY_PROP_USB_TYPE, &tcpm_utype);
+		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_NOW, &tcpm_vnow_uv);
+		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_MAX, &tcpm_vmax_uv);
+		read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_MAX, &tcpm_imax_ua);
+		power_supply_put(tcpm);
+	}
+
+	/* 3. Query MP2650 live hardware VBUS/IBUS/VIN_PG */
+	if (g_oplus_chg.mp2650_ready) {
+		mp_vbus_mv = oplus_mp2650_get_vbus_mv();
+		mp_ibus_ma = oplus_mp2650_get_ibus_ma();
+		mp_vin_pg = oplus_mp2650_is_vin_pg();
+		if (mp_vbus_mv < 0)
+			mp_vbus_mv = 0;
+		if (mp_ibus_ma < 0)
+			mp_ibus_ma = 0;
+	}
+
+	/* 4. Resolve VBUS presence (mask out when OTG 5V boost is active) */
+	present = !g_oplus_chg.otg_active &&
+		  (usbin_plugin || mp_vin_pg || (tcpm_online > 0) ||
+		   typec_vbus || mp_vbus_mv >= 3800);
+
+	vbus_mv = mp_vbus_mv > 0 ? mp_vbus_mv : (tcpm_vnow_uv / 1000);
+	vmax_mv = tcpm_vmax_uv > 0 ? (tcpm_vmax_uv / 1000) : 5000;
+
+	/* 5. Classify charger type: PD > DCP/QC > CDP > SDP */
+	if (!present) {
+		ptype = POWER_SUPPLY_TYPE_USB;
+		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		imax_ma = 0;
+		pc_on = false;
+	} else if (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
+		   tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS ||
+		   vbus_mv >= 7500) {
+		ptype = POWER_SUPPLY_TYPE_USB_PD;
+		utype = (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS) ?
+			POWER_SUPPLY_USB_TYPE_PD_PPS : POWER_SUPPLY_USB_TYPE_PD;
+		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : OPLUS_ICL_PD_9V_MA;
+		pc_on = false;
+	} else if (apsd_res & (PM8150B_APSD_DCP_BIT | PM8150B_APSD_QC2_BIT |
+			       PM8150B_APSD_QC3_BIT | PM8150B_APSD_FLOAT_BIT |
+			       PM8150B_APSD_OCP_BIT)) {
+		ptype = POWER_SUPPLY_TYPE_USB_DCP;
+		utype = POWER_SUPPLY_USB_TYPE_DCP;
+		imax_ma = OPLUS_ICL_DCP_MA;
+		pc_on = false;
+	} else if (apsd_res & PM8150B_APSD_CDP_BIT) {
+		ptype = POWER_SUPPLY_TYPE_USB_CDP;
+		utype = POWER_SUPPLY_USB_TYPE_CDP;
+		imax_ma = OPLUS_ICL_CDP_MA;
+		pc_on = false;
+	} else if (apsd_res & PM8150B_APSD_SDP_BIT) {
+		ptype = POWER_SUPPLY_TYPE_USB;
+		utype = POWER_SUPPLY_USB_TYPE_SDP;
+		imax_ma = OPLUS_ICL_SDP_MA;
+		pc_on = true;
+	} else if (tcpm_imax_ua >= 1500000) {
+		ptype = POWER_SUPPLY_TYPE_USB_DCP;
+		utype = POWER_SUPPLY_USB_TYPE_C;
+		imax_ma = tcpm_imax_ua / 1000;
+		pc_on = false;
+	} else {
+		ptype = POWER_SUPPLY_TYPE_USB;
+		utype = POWER_SUPPLY_USB_TYPE_SDP;
+		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : OPLUS_ICL_SDP_MA;
+		pc_on = true;
+	}
+
+	oplus_bms_get_cached_snapshot(&snap);
+
+	mutex_lock(&b->lock);
+	if (b->usb_present != present || b->usb_psy_type != ptype ||
+	    b->pc_online != pc_on)
+		changed = true;
+
+	b->usb_present = present;
+	b->usb_online = present;
+	b->pc_online = pc_on;
+	b->usb_psy_type = ptype;
+	b->usb_sub_type = utype;
+	b->usb_desc.type = ptype;
+	b->vbus_mv = present ? vbus_mv : 0;
+	b->vmax_mv = present ? vmax_mv : 0;
+	b->ibus_ma = present ? mp_ibus_ma : 0;
+	b->imax_ma = imax_ma;
+	b->apsd_status = apsd_sts;
+	b->apsd_result = apsd_res;
+	b->usbin_rt_sts = rt_sts;
+
+	bstat = compute_batt_status(b, &snap);
+	soc = snap.valid ? snap.soc : b->last_soc;
+	if (b->last_batt_status != bstat || b->last_soc != soc)
+		changed = true;
+	b->last_batt_status = bstat;
+	b->last_soc = soc;
+	mutex_unlock(&b->lock);
+
+	if (changed) {
+		if (b->usb_psy)
+			power_supply_changed(b->usb_psy);
+		if (b->pc_psy)
+			power_supply_changed(b->pc_psy);
+		if (b->batt_psy)
+			power_supply_changed(b->batt_psy);
+		oplus_chg_kick_monitor_now();
+	}
+}
+
+/* ---------------- "usb" Power Supply ---------------- */
+static enum power_supply_property bridge_usb_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_TYPE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+};
+
+static int bridge_usb_get_prop(struct power_supply *psy,
+			       enum power_supply_property psp,
+			       union power_supply_propval *val)
+{
+	struct oplus_psy_bridge *b = power_supply_get_drvdata(psy);
+
+	mutex_lock(&b->lock);
+	switch (psp) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = b->usb_present ? 1 : 0;
+		break;
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = b->usb_online ? 1 : 0;
+		break;
+	case POWER_SUPPLY_PROP_TYPE:
+		val->intval = b->usb_psy_type;
+		break;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		val->intval = b->usb_sub_type;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = b->vbus_mv * 1000;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		val->intval = b->vmax_mv * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		val->intval = b->ibus_ma * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = b->imax_ma * 1000;
+		break;
+	default:
+		mutex_unlock(&b->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&b->lock);
+	return 0;
+}
+
+/* ---------------- "pc_port" Power Supply ---------------- */
+static enum power_supply_property bridge_pc_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_TYPE,
+};
+
+static int bridge_pc_get_prop(struct power_supply *psy,
+			      enum power_supply_property psp,
+			      union power_supply_propval *val)
+{
+	struct oplus_psy_bridge *b = power_supply_get_drvdata(psy);
+
+	mutex_lock(&b->lock);
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = b->pc_online ? 1 : 0;
+		break;
+	case POWER_SUPPLY_PROP_TYPE:
+		val->intval = POWER_SUPPLY_TYPE_USB;
+		break;
+	default:
+		mutex_unlock(&b->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&b->lock);
+	return 0;
+}
+
+static const struct power_supply_desc bridge_pc_desc = {
+	.name = "pc_port",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = bridge_pc_props,
+	.num_properties = ARRAY_SIZE(bridge_pc_props),
+	.get_property = bridge_pc_get_prop,
+};
+
+/* ---------------- "battery" Power Supply ---------------- */
+static enum power_supply_property bridge_batt_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+};
+
+static int bridge_batt_get_prop(struct power_supply *psy,
+				enum power_supply_property psp,
+				union power_supply_propval *val)
+{
+	struct oplus_psy_bridge *b = power_supply_get_drvdata(psy);
+	struct oplus_bms_snapshot snap = { };
+	int rc;
+
+	rc = oplus_bms_get_cached_snapshot(&snap);
+	if (rc || !snap.valid)
+		oplus_bms_sync_refresh(&snap);
+
+	mutex_lock(&b->lock);
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		val->intval = compute_batt_status(b, &snap);
+		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		if (snap.valid && snap.temp_deci > OPLUS_TEMP_MAX_CHARGE_DECI)
+			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+		else if (snap.valid && snap.temp_deci < OPLUS_TEMP_MIN_CHARGE_DECI)
+			val->intval = POWER_SUPPLY_HEALTH_COLD;
+		else if (snap.valid && snap.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV)
+			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+		else
+			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		break;
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		break;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY:
+		val->intval = snap.valid ? snap.soc : 50;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+		if (!snap.valid)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		else if (snap.soc >= 100)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
+		else if (snap.soc >= 80)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_HIGH;
+		else if (snap.soc >= 20)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		else if (snap.soc >= 5)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_LOW;
+		else
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = snap.valid ? (snap.vpack_mv * 1000) : 7600000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		/* Positive = charging, negative = discharging */
+		val->intval = snap.valid ? (snap.ibatt_ma * 1000) : 0;
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		val->intval = snap.valid ? snap.temp_deci : 250;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		val->intval = (snap.valid && snap.fcc_uah > 0) ? snap.fcc_uah : 2220000;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		val->intval = 2220000;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		val->intval = snap.valid ? snap.rm_uah : 0;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		{
+			bool sv_active = false;
+			int vbus_mv = 0;
+
+			oplus_bms_get_fastchg_state(&sv_active, &vbus_mv);
+			if (sv_active)
+				val->intval = 10000;
+			else if (b->usb_present && b->vbus_mv > 0)
+				val->intval = b->vbus_mv;
+			else if (b->usb_present && vbus_mv > 0)
+				val->intval = vbus_mv;
+			else
+				val->intval = 0;
+		}
+		break;
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+		val->intval = (snap.valid && snap.cycle_count >= 0) ? snap.cycle_count : 0;
+		break;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+		val->intval = (g_oplus_chg.last_fcc_ma > 0 ?
+			       g_oplus_chg.last_fcc_ma : OPLUS_FCC_NORMAL_5V_MA) * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		val->intval = OPLUS_VFLOAT_NORMAL_MV * OPLUS_CELL_COUNT * 1000;
+		break;
+	default:
+		mutex_unlock(&b->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&b->lock);
+	return 0;
+}
+
+static const struct power_supply_desc bridge_batt_desc = {
+	.name = "battery",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = bridge_batt_props,
+	.num_properties = ARRAY_SIZE(bridge_batt_props),
+	.get_property = bridge_batt_get_prop,
+};
+
+static int bridge_psy_notifier(struct notifier_block *nb,
+			       unsigned long event, void *data)
+{
+	struct oplus_psy_bridge *b = container_of(nb, struct oplus_psy_bridge, psy_nb);
+	struct power_supply *psy = data;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc || !psy->desc->name)
+		return NOTIFY_OK;
+
+	if (!strncmp(psy->desc->name, "tcpm-source-psy-", 16) ||
+	    !strcmp(psy->desc->name, "bms"))
+		mod_delayed_work(system_freezable_wq, &b->poll_work, msecs_to_jiffies(100));
+
+	return NOTIFY_OK;
+}
+
+static void bridge_poll_work_fn(struct work_struct *work)
+{
+	struct oplus_psy_bridge *b =
+		container_of(work, struct oplus_psy_bridge, poll_work.work);
+
+	oplus_psy_bridge_refresh(b);
+	queue_delayed_work(system_freezable_wq, &b->poll_work,
+			   msecs_to_jiffies(BRIDGE_POLL_MS));
+}
+
+static int oplus_psy_bridge_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct oplus_psy_bridge *b;
+	struct power_supply_config cfg = { };
+	int rc;
+
+	b = devm_kzalloc(dev, sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+
+	b->dev = dev;
+	b->usbin_base = 0x1300;
+	if (of_property_read_u32(dev->of_node, "qcom,usbin-base", &b->usbin_base))
+		of_property_read_u32(dev->of_node, "reg", &b->usbin_base);
+
+	if (of_property_present(dev->of_node, "qcom,typec")) {
+		struct device_node *typec_np = of_parse_phandle(dev->of_node, "qcom,typec", 0);
+		struct platform_device *typec_pdev;
+
+		if (typec_np) {
+			typec_pdev = of_find_device_by_node(typec_np);
+			of_node_put(typec_np);
+			if (!typec_pdev)
+				return -EPROBE_DEFER;
+			b->regmap = typec_pdev->dev.parent ?
+				    dev_get_regmap(typec_pdev->dev.parent, NULL) : NULL;
+			put_device(&typec_pdev->dev);
+			if (!b->regmap)
+				return -EPROBE_DEFER;
+		}
+	} else {
+		b->regmap = dev_get_regmap(dev->parent, NULL);
+	}
+	if (!b->regmap)
+		dev_warn(dev, "PM8150B regmap unavailable; APSD fallback to TCPM/MP2650\n");
+
+	mutex_init(&b->lock);
+	b->usb_psy_type = POWER_SUPPLY_TYPE_USB;
+	b->usb_sub_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	b->last_batt_status = -1;
+	b->last_soc = -1;
+
+	b->usb_desc.name = "usb";
+	b->usb_desc.type = POWER_SUPPLY_TYPE_USB;
+	b->usb_desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+				BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+				BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+				BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+				BIT(POWER_SUPPLY_USB_TYPE_C) |
+				BIT(POWER_SUPPLY_USB_TYPE_PD) |
+				BIT(POWER_SUPPLY_USB_TYPE_PD_PPS);
+	b->usb_desc.properties = bridge_usb_props;
+	b->usb_desc.num_properties = ARRAY_SIZE(bridge_usb_props);
+	b->usb_desc.get_property = bridge_usb_get_prop;
+
+	cfg.drv_data = b;
+	cfg.fwnode = dev_fwnode(dev);
+
+	b->usb_psy = devm_power_supply_register(dev, &b->usb_desc, &cfg);
+	if (IS_ERR(b->usb_psy))
+		return dev_err_probe(dev, PTR_ERR(b->usb_psy), "failed to register usb psy\n");
+
+	b->pc_psy = devm_power_supply_register(dev, &bridge_pc_desc, &cfg);
+	if (IS_ERR(b->pc_psy))
+		return dev_err_probe(dev, PTR_ERR(b->pc_psy), "failed to register pc_port psy\n");
+
+	b->batt_psy = devm_power_supply_register(dev, &bridge_batt_desc, &cfg);
+	if (IS_ERR(b->batt_psy))
+		return dev_err_probe(dev, PTR_ERR(b->batt_psy), "failed to register battery psy\n");
+
+	INIT_DELAYED_WORK(&b->poll_work, bridge_poll_work_fn);
+	b->psy_nb.notifier_call = bridge_psy_notifier;
+	rc = power_supply_reg_notifier(&b->psy_nb);
+	if (rc)
+		dev_warn(dev, "power_supply_reg_notifier failed: %d\n", rc);
+
+	platform_set_drvdata(pdev, b);
+	g_bridge = b;
+
+	oplus_psy_bridge_refresh(b);
+	queue_delayed_work(system_freezable_wq, &b->poll_work, msecs_to_jiffies(500));
+
+	dev_info(dev, "SM8250 6.18 charging PSY bridge online (usbin=0x%x present=%d type=%d vbus=%dmV apsd=0x%02x)\n",
+		 b->usbin_base, b->usb_present ? 1 : 0, b->usb_psy_type,
+		 b->vbus_mv, b->apsd_result);
+	return 0;
+}
+
+static void oplus_psy_bridge_remove(struct platform_device *pdev)
+{
+	struct oplus_psy_bridge *b = platform_get_drvdata(pdev);
+
+	power_supply_unreg_notifier(&b->psy_nb);
+	cancel_delayed_work_sync(&b->poll_work);
+	if (g_bridge == b)
+		g_bridge = NULL;
+}
+
+static const struct of_device_id oplus_psy_bridge_of_match[] = {
+	{ .compatible = "oplus,sm8250-usbin-bridge" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, oplus_psy_bridge_of_match);
+
+static struct platform_driver oplus_psy_bridge_driver = {
+	.driver = {
+		.name = "oplus-sm8250-usbin-bridge",
+		.of_match_table = oplus_psy_bridge_of_match,
+	},
+	.probe = oplus_psy_bridge_probe,
+	.remove = oplus_psy_bridge_remove,
+};
+module_platform_driver(oplus_psy_bridge_driver);
+
+MODULE_DESCRIPTION("SM8250 6.18 PM8150B/TCPM/MP2650/BQ28Z610 Power Supply Bridge");
+MODULE_LICENSE("GPL");
