@@ -24,6 +24,7 @@
 
 #define SMEM_SENSOR		130
 #define SSC_USE_REGISTRY	0xff
+#define SM8250_SSC_SOFT_MAG_LEN	18
 
 struct sm8250_sensor_hw {
 	u8 name, bus, direction, irq;
@@ -308,6 +309,129 @@ static const struct sm8250_sensor_info findx3_20061_board = {
 	},
 };
 
+/* Project 21623 (realme GT Neo 3T / RMX3371) stock dtbo oplus,sensor-devinfo. */
+static const struct sm8250_sensor_info rmx3371_21623_board = {
+	.sensor[0] = {
+		.id = 0, /* OPLUS_ACCEL */
+		.hw[0] = {
+			.name = 0x40,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 3,
+			.irq = SSC_USE_REGISTRY,
+		},
+		.hw[1] = {
+			.name = 0x04,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 3,
+			.irq = SSC_USE_REGISTRY,
+		},
+	},
+	.sensor[2] = {
+		.id = 2, /* OPLUS_MAG */
+		.hw[0] = {
+			.name = 1,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 5,
+			.irq = SSC_USE_REGISTRY,
+			.parameter = {
+				0x29a0, 0, 0xd1, 0, 0xb6, 1,
+				0x11e, 0, 0x24ae, 0, 0x137, 1,
+				0x161, 0, 0x55, 0, 0x28e4, 0,
+			},
+		},
+		.hw[1] = {
+			.name = 2,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 5,
+			.irq = SSC_USE_REGISTRY,
+			.parameter = {
+				0x270b, 0, 0x10c, 1, 0xb9, 1,
+				0x30, 1, 0x2326, 0, 0x133, 1,
+				0xc3, 1, 0x9e, 1, 0x26cc, 0,
+			},
+		},
+	},
+	.sensor[3] = {
+		.id = 3, /* OPLUS_LIGHT */
+		.hw[0] = {
+			.name = 0x10,
+			.bus = 5,
+			.direction = SSC_USE_REGISTRY,
+			.irq = 0x81,
+			.parameter[6] = 1001, /* gold-reset-scale, parser default */
+			.feature = {
+				1,	/* als-type */
+				1,	/* is-unit-device */
+				0,	/* is-als-dri */
+				0x6e,	/* als-factor */
+				0,	/* is_als_initialed */
+				0x0a,	/* als_buffer_length */
+				1057,	/* normalization_value, parser default */
+			},
+		},
+	},
+	.sensor[4] = {
+		.id = 4, /* OPLUS_PROXIMITY */
+		.hw[0] = {
+			.name = 0x10,
+			.bus = 5,
+			.direction = SSC_USE_REGISTRY,
+			.irq = 0x81,
+			.parameter = {
+				300, 400,	/* low_step, high_step */
+				700, 900,	/* low_limit, high_limit */
+				500, 700,	/* dirty_low_step, dirty_high_step */
+				1800, 2000,	/* ps_dirty_limit, ps_ir_limit */
+				0, 0x73a,	/* ps_adjust_min, ps_adjust_max */
+				5,		/* sampling_count */
+				400, 100, 2000,	/* step_max, step_min, step_div */
+				70,		/* anti_shake_delta */
+				5000,		/* dynamic_cali_max */
+				1000,		/* raw2offset_radio */
+				60000,		/* offset_max */
+				0, 0xfffe,	/* offset_range_min, offset_range_max */
+				2000,		/* force_cali_limit */
+				30,		/* cali_jitter_limit */
+				3000,		/* cal_offset_margin */
+			},
+			.feature = { 1 }, /* ps-type */
+		},
+	},
+	.sensor[7] = {
+		.id = 7, /* OPLUS_CCT_REAR */
+		.hw[0] = {
+			.name = 1,
+			.bus = 4,
+			.direction = SSC_USE_REGISTRY,
+			.irq = SSC_USE_REGISTRY,
+			.parameter[0] = 3, /* para-matrix */
+			.feature = {
+				0,	/* decoupled-driver */
+				7,	/* publish-sensors */
+				0,	/* is-ch-dri */
+				0x19,	/* timer-size */
+				2,	/* fac-cali-sensor */
+			},
+		},
+	},
+	.algorithm[0] = {
+		.id = 0, /* OPLUS_PICKUP_DETECT */
+		.parameter = { 0 },
+		.feature = { 1 },
+	},
+	.algorithm[1] = {
+		.id = 1, /* OPLUS_LUX_AOD */
+		.parameter = { 0x0c, 0x32, 0 },
+	},
+	.algorithm[3] = {
+		.id = 3, /* OPLUS_FP_DISPLAY */
+		.parameter = { 0 },
+	},
+	.algorithm[4] = {
+		.id = 4, /* OPLUS_FREE_FALL */
+	},
+};
+
 struct sm8250_ssc_ctx {
 	struct regulator *vdd;
 	struct regulator *vddio;
@@ -323,6 +447,8 @@ struct sm8250_ssc_board_entry {
 static const struct sm8250_ssc_board_entry sm8250_ssc_boards[] = {
 	{ .project_id = 19805, .info = &kebab_19805_board },
 	{ .project_id = 20061, .info = &findx3_20061_board },
+	{ .project_id = 21623, .info = &rmx3371_21623_board },
+	{ .project_id = 21733, .info = &rmx3371_21623_board },
 };
 
 static const struct sm8250_sensor_info *sm8250_ssc_lookup_board(struct device *dev, u32 *out_proj)
@@ -351,6 +477,7 @@ static int sm8250_ssc_populate_smem(struct device *dev)
 	struct sm8250_sensor_info *info;
 	struct device_node *node;
 	struct rproc *slpi = NULL;
+	u32 soft_mag[SM8250_SSC_SOFT_MAG_LEN];
 	size_t size = 0;
 	u32 proj = 0;
 	int ret = 0;
@@ -394,6 +521,11 @@ static int sm8250_ssc_populate_smem(struct device *dev)
 	}
 
 	memcpy(info, board, sizeof(*info));
+	/* A region variant can bring its own values for the second compass. */
+	if (!of_property_read_u32_array(dev->of_node, "oplus,soft-mag-parameter",
+					soft_mag, ARRAY_SIZE(soft_mag)))
+		memcpy(info->sensor[2].hw[1].parameter, soft_mag,
+		       sizeof(soft_mag));
 	wmb();
 	dev_info(dev, "sm8250_ssc: populated SMEM_SENSOR(130) %zu bytes for project %u before SLPI boot\n",
 		 size, proj);
