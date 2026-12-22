@@ -62,14 +62,22 @@ static int a6xx_rb_context_switch(struct adreno_device *adreno_dev,
 		adreno_drawctxt_get_pagetable(drawctxt);
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	int count = 0;
-	u32 cmds[41];
+	u32 cmds[48];
 
 	if (adreno_drawctxt_get_pagetable(rb->drawctxt_active) != pagetable) {
 
 		/* Clear performance counters during context switches */
 		if (!adreno_dev->perfcounter) {
+			if (adreno_is_a650(adreno_dev) &&
+			    ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+				count += cp_protected_mode(adreno_dev,
+					&cmds[count], 0);
 			cmds[count++] = cp_type4_packet(A6XX_RBBM_PERFCTR_SRAM_INIT_CMD, 1);
 			cmds[count++] = 0x1;
+			if (adreno_is_a650(adreno_dev) &&
+			    ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+				count += cp_protected_mode(adreno_dev,
+					&cmds[count], 1);
 		}
 
 		count += a6xx_rb_pagetable_switch(adreno_dev, rb, drawctxt,

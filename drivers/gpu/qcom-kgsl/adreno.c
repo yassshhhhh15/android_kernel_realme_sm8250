@@ -34,7 +34,7 @@
 #endif
 
 #include "adreno.h"
-#include <trace/events/martini_kgsl.h>
+#include <trace/events/qcom_kgsl_init.h>
 #include "adreno_a6xx.h"
 #include "adreno_compat.h"
 #include "adreno_pm4types.h"

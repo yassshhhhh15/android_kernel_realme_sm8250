@@ -28,7 +28,7 @@
 #include <soc/qcom/secure_buffer.h>
 
 #include "adreno.h"
-#include <trace/events/martini_kgsl.h>
+#include <trace/events/qcom_kgsl_init.h>
 
 #include "kgsl_compat.h"
 #include "kgsl_debugfs.h"
@@ -1516,6 +1516,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 	struct kgsl_device_private *dev_priv;
 	struct kgsl_device *device;
 	unsigned int minor = iminor(inodep);
+	bool pm_get = false;
 
 	device = kgsl_get_minor(minor);
 	if (device == NULL) {
@@ -1532,6 +1533,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 
 			return result;
 		}
+		pm_get = true;
 	}
 	result = 0;
 
@@ -1564,7 +1566,8 @@ err:
 	if (result) {
 		filep->private_data = NULL;
 		kfree(dev_priv);
-		pm_runtime_put(&device->pdev->dev);
+		if (pm_get)
+			pm_runtime_put(&device->pdev->dev);
 	}
 	return result;
 }

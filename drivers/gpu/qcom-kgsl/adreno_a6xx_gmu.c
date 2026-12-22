@@ -19,7 +19,7 @@
 #include <soc/qcom/cmd-db.h>
 
 #include "adreno.h"
-#include <trace/events/martini_kgsl.h>
+#include <trace/events/qcom_kgsl_init.h>
 #include "adreno_a6xx.h"
 #include "adreno_trace.h"
 #include "kgsl_bus.h"

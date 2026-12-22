@@ -190,13 +190,13 @@ msm_kgsl-$(CONFIG_QCOM_KGSL_CORESIGHT) += adreno_gen7_coresight.o
 msm_kgsl-$(CONFIG_QCOM_KGSL_CORESIGHT) += adreno_gen8_coresight.o
 msm_kgsl-$(CONFIG_DEBUG_FS) += adreno_debugfs.o adreno_profile.o
 msm_kgsl-y += sm8250_kgsl_trace.o
-ccflags-y += -Da6xx_fenced_write=martini_kgsl_a6xx_fenced_write
-ccflags-y += -Da6xx_gmu_gx_is_on=martini_kgsl_a6xx_gmu_gx_is_on
-ccflags-y += -Da6xx_gmu_remove=martini_kgsl_a6xx_gmu_remove
-ccflags-y += -Da6xx_gmu_sptprac_is_on=martini_kgsl_a6xx_gmu_sptprac_is_on
-ccflags-y += -Da6xx_gmu_wait_for_idle=martini_kgsl_a6xx_gmu_wait_for_idle
-ccflags-y += -Da6xx_hfi_init=martini_kgsl_a6xx_hfi_init
-ccflags-y += -Da6xx_hfi_start=martini_kgsl_a6xx_hfi_start
-ccflags-y += -Da6xx_hfi_stop=martini_kgsl_a6xx_hfi_stop
-ccflags-y += -Dadreno_zap_shader_load=martini_kgsl_adreno_zap_shader_load
+ccflags-y += -Da6xx_fenced_write=qcom_kgsl_a6xx_fenced_write
+ccflags-y += -Da6xx_gmu_gx_is_on=qcom_kgsl_a6xx_gmu_gx_is_on
+ccflags-y += -Da6xx_gmu_remove=qcom_kgsl_a6xx_gmu_remove
+ccflags-y += -Da6xx_gmu_sptprac_is_on=qcom_kgsl_a6xx_gmu_sptprac_is_on
+ccflags-y += -Da6xx_gmu_wait_for_idle=qcom_kgsl_a6xx_gmu_wait_for_idle
+ccflags-y += -Da6xx_hfi_init=qcom_kgsl_a6xx_hfi_init
+ccflags-y += -Da6xx_hfi_start=qcom_kgsl_a6xx_hfi_start
+ccflags-y += -Da6xx_hfi_stop=qcom_kgsl_a6xx_hfi_stop
+ccflags-y += -Dadreno_zap_shader_load=qcom_kgsl_adreno_zap_shader_load
 ccflags-y += -Wno-error=unused-function -Wno-error=unused-label -Wno-error=unused-variable -Wno-error=missing-prototypes
