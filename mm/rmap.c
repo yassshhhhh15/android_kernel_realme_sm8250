@@ -940,7 +940,8 @@ static bool page_referenced_one(struct page *page, struct vm_area_struct *vma,
 			 * Exploit the spatial locality in the reclaim path. If a page
 			 * is young, its neighbours are likely to be young as well.
 			 */
-			if (!PageActive(page) && pte_young(*pvmw.pte) &&
+			if (!lru_gen_enabled() &&
+				!PageActive(page) && pte_young(*pvmw.pte) &&
 				!(vma->vm_flags & (VM_SEQ_READ | VM_RAND_READ))) {
 				page_referenced_look_around(&pvmw);
 				referenced++;
