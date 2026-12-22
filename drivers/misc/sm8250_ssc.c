@@ -186,6 +186,128 @@ static const struct sm8250_sensor_info kebab_19805_board = {
 	},
 };
 
+/* Project 20061 (OPPO Find X3 / PEDM00) stock DTBO oplus,sensor-devinfo. */
+static const struct sm8250_sensor_info findx3_20061_board = {
+	.sensor[0] = {
+		.id = 0, /* OPLUS_ACCEL */
+		.hw[0] = {
+			.name = 0x10,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 7,
+			.irq = SSC_USE_REGISTRY,
+		},
+		.hw[1] = {
+			.name = 0x20,
+			.bus = SSC_USE_REGISTRY,
+			.direction = 7,
+			.irq = SSC_USE_REGISTRY,
+			.feature = { 1 }, /* use-sois */
+		},
+	},
+	.sensor[2] = {
+		.id = 2, /* OPLUS_MAG */
+		.hw[0] = {
+			.name = 1, /* AKM09918 */
+			.bus = SSC_USE_REGISTRY,
+			.direction = 2,
+			.irq = SSC_USE_REGISTRY,
+			.parameter = {
+				10000, 0, 0, 0, 0, 0,
+				0, 0, 10000, 0, 0, 0,
+				0, 0, 0, 0, 10000, 0,
+			},
+		},
+		.hw[1] = {
+			.name = 2, /* MMC5603 */
+			.bus = SSC_USE_REGISTRY,
+			.direction = 1,
+			.irq = SSC_USE_REGISTRY,
+			.parameter = {
+				0x26b8, 0, 0x51a, 0, 0xae, 0,
+				0x392, 0, 0x2661, 0, 0x1bc, 1,
+				0x150, 0, 0x1e2, 1, 0x2e7b, 0,
+			},
+		},
+	},
+	.sensor[3] = {
+		.id = 3, /* OPLUS_LIGHT */
+		.hw[0] = {
+			.name = 0,
+			.bus = SSC_USE_REGISTRY,
+			.direction = SSC_USE_REGISTRY,
+			.irq = SSC_USE_REGISTRY,
+			.feature = {
+				1,    /* als-type */
+				0,    /* is-unit-device */
+				0,    /* is-als-dri */
+				0x6e, /* als-factor = 110 */
+				0,    /* is_als_initialed */
+				0x0a, /* als_buffer_length = 10 */
+			},
+		},
+	},
+	.sensor[4] = {
+		.id = 4, /* OPLUS_PROXIMITY */
+		.hw[0] = {
+			.name = 1,
+			.bus = 5,
+			.direction = SSC_USE_REGISTRY,
+			.irq = 0x81,
+			.reg = { 4, 0x01, 0x31, 0xdb, 0x00 },
+			.feature = { 1 }, /* ps-type */
+		},
+	},
+	.sensor[6] = {
+		.id = 6, /* OPLUS_CCT */
+		.hw[0] = {
+			.name = 1,
+			.bus = 5,
+			.direction = SSC_USE_REGISTRY,
+			.irq = SSC_USE_REGISTRY,
+			.feature = {
+				1,    /* decoupled-driver */
+				7,    /* publish-sensors */
+				0,    /* is-ch-dri */
+				0x19, /* timer-size = 25 */
+				2,    /* fac-cali-sensor */
+			},
+		},
+	},
+	.sensor[7] = {
+		.id = 7, /* OPLUS_CCT_REAR */
+		.hw[0] = {
+			.name = 1,
+			.bus = 4,
+			.direction = SSC_USE_REGISTRY,
+			.irq = SSC_USE_REGISTRY,
+			.parameter[4] = 0x20, /* first-again = 32 */
+			.feature = {
+				1,    /* decoupled-driver */
+				7,    /* publish-sensors */
+				0,    /* is-ch-dri */
+				0x19, /* timer-size = 25 */
+				2,    /* fac-cali-sensor */
+			},
+		},
+	},
+	.algorithm[0] = {
+		.id = 0, /* OPLUS_PICKUP_DETECT */
+		.parameter = { 0 },
+		.feature = { 1 },
+	},
+	.algorithm[1] = {
+		.id = 1, /* OPLUS_LUX_AOD */
+		.parameter = { 0x0c, 0x32, 0 },
+	},
+	.algorithm[3] = {
+		.id = 3, /* OPLUS_FP_DISPLAY */
+		.parameter = { 0 },
+	},
+	.algorithm[4] = {
+		.id = 4, /* OPLUS_FREE_FALL */
+	},
+};
+
 struct sm8250_ssc_ctx {
 	struct regulator *vdd;
 	struct regulator *vddio;
@@ -200,6 +322,7 @@ struct sm8250_ssc_board_entry {
 
 static const struct sm8250_ssc_board_entry sm8250_ssc_boards[] = {
 	{ .project_id = 19805, .info = &kebab_19805_board },
+	{ .project_id = 20061, .info = &findx3_20061_board },
 };
 
 static const struct sm8250_sensor_info *sm8250_ssc_lookup_board(struct device *dev, u32 *out_proj)
