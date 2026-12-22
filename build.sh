@@ -35,6 +35,10 @@ USAGE
 setup_toolchain() {
   if [[ -n "${CLANG_PATH:-}" ]]; then
     export PATH="$CLANG_PATH:$PATH"
+    # bindgen/clang-sys expects CLANG_PATH to point to a binary, not a PATH dir list.
+    if [[ ! -x "$CLANG_PATH" || -d "$CLANG_PATH" ]]; then
+      unset CLANG_PATH
+    fi
   fi
   if [[ -n "${RUST_BIN_DIR:-}" ]]; then
     export PATH="$RUST_BIN_DIR:$PATH"
