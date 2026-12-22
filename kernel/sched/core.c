@@ -6058,6 +6058,12 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 		rcu_read_unlock();
 	}
 
+#ifdef CONFIG_OPLUS_FEATURE_GAME_OPT
+	if (g_skip_setaffinity(p, in_mask)) {
+		retval = 0;
+		goto out_free_new_mask;
+	}
+#endif
 	retval = security_task_setscheduler(p);
 	if (retval)
 		goto out_free_new_mask;

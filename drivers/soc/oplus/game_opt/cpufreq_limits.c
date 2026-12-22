@@ -26,6 +26,10 @@ static DEFINE_PER_CPU(struct cpu_freq_status, game_cpu_stats);
 static cpumask_var_t limit_mask_min;
 static cpumask_var_t limit_mask_max;
 
+/* Set through /proc/game_opt/disable_cpufreq_limit to ignore the game limits */
+static int disable_cpufreq_limit;
+static DEFINE_MUTEX(disable_mutex);
+
 static ssize_t set_cpu_min_freq(const char *buf, size_t count)
 {
 	int i, j, ntokens = 0;
@@ -105,7 +109,8 @@ static int cpu_min_freq_show(struct seq_file *m, void *v)
 	int cpu;
 
 	for_each_present_cpu(cpu)
-		seq_printf(m, "%d:%u ", cpu, per_cpu(game_cpu_stats, cpu).min);
+		seq_printf(m, "%d:%u ", cpu, READ_ONCE(disable_cpufreq_limit) ?
+				0 : per_cpu(game_cpu_stats, cpu).min);
 	seq_printf(m, "\n");
 
 	return 0;
@@ -195,7 +200,8 @@ static int cpu_max_freq_show(struct seq_file *m, void *v)
 	int cpu;
 
 	for_each_present_cpu(cpu)
-		seq_printf(m, "%d:%u ", cpu, per_cpu(game_cpu_stats, cpu).max);
+		seq_printf(m, "%d:%u ", cpu, READ_ONCE(disable_cpufreq_limit) ?
+				UINT_MAX : per_cpu(game_cpu_stats, cpu).max);
 	seq_printf(m, "\n");
 
 	return 0;
@@ -225,6 +231,9 @@ static int game_stat_adjust_notify(struct notifier_block *nb, unsigned long val,
 	if (val != CPUFREQ_ADJUST)
 		return NOTIFY_OK;
 
+	if (READ_ONCE(disable_cpufreq_limit))
+		return NOTIFY_OK;
+
 	pr_debug("game_cpu_stats: CPU%u policy before: %u:%u kHz\n", cpu,
 						policy->min, policy->max);
 	pr_debug("game_cpu_stats: CPU%u seting min:max %u:%u kHz\n", cpu, min, max);
@@ -239,6 +248,54 @@ static int game_stat_adjust_notify(struct notifier_block *nb, unsigned long val,
 
 static struct notifier_block game_stat_cpufreq_nb = {
 	.notifier_call = game_stat_adjust_notify,
+};
+
+static ssize_t disable_cpufreq_limit_proc_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
+{
+	struct cpufreq_policy policy;
+	int ret, disable, cpu;
+
+	ret = kstrtoint_from_user(buf, count, 10, &disable);
+	if (ret)
+		return ret;
+
+	if (disable != 0 && disable != 1)
+		return -EINVAL;
+
+	mutex_lock(&disable_mutex);
+	if (disable_cpufreq_limit == disable)
+		goto unlock;
+
+	WRITE_ONCE(disable_cpufreq_limit, disable);
+
+	/* Have every policy evaluated again, with or without the game limits */
+	get_online_cpus();
+	for_each_online_cpu(cpu) {
+		if (cpufreq_get_policy(&policy, cpu) || policy.cpu != cpu)
+			continue;
+		cpufreq_update_policy(cpu);
+	}
+	put_online_cpus();
+
+unlock:
+	mutex_unlock(&disable_mutex);
+	return count;
+}
+
+static ssize_t disable_cpufreq_limit_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
+{
+	char page[8];
+	int len;
+
+	len = scnprintf(page, sizeof(page), "%d\n", READ_ONCE(disable_cpufreq_limit));
+
+	return simple_read_from_buffer(buf, count, ppos, page, len);
+}
+
+static const struct file_operations disable_cpufreq_limit_proc_ops = {
+	.write		= disable_cpufreq_limit_proc_write,
+	.read		= disable_cpufreq_limit_proc_read,
+	.llseek		= default_llseek,
 };
 
 int cpufreq_limits_init()
@@ -264,6 +321,7 @@ int cpufreq_limits_init()
 
 	proc_create_data("cpu_min_freq", 0664, game_opt_dir, &cpu_min_freq_proc_ops, NULL);
 	proc_create_data("cpu_max_freq", 0664, game_opt_dir, &cpu_max_freq_proc_ops, NULL);
+	proc_create_data("disable_cpufreq_limit", 0664, game_opt_dir, &disable_cpufreq_limit_proc_ops, NULL);
 
 	return 0;
 }

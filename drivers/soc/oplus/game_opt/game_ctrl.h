@@ -81,10 +81,15 @@ int task_util_init(void);
 int rt_info_init(void);
 void rt_task_dead(struct task_struct *task);
 int dstate_dump_init(void);
+int fake_cpufreq_init(void);
+int affinity_ctrl_init(void);
+pid_t get_game_tgid(void);
 void rt_set_dstate_interested_threads(pid_t *tids, int num);
 extern void g_time_in_state_update_idle(int cpu, unsigned int new_idle_index);
 extern void g_rt_try_to_wake_up(struct task_struct *task);
 extern void g_update_task_runtime(struct task_struct *task, u64 runtime);
 extern void g_rt_task_dead(struct task_struct *task);
 extern void g_sched_stat_blocked(struct task_struct *task, u64 delay_ns);
+extern bool g_skip_setaffinity(struct task_struct *p, const struct cpumask *in_mask);
+extern unsigned int g_show_cpuinfo_max_freq(unsigned int cpu, unsigned int max_freq);
 #endif /*__GAME_CTRL_H__*/

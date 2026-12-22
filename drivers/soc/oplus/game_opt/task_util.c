@@ -34,6 +34,8 @@ static DEFINE_RAW_SPINLOCK(g_lock);
 
 static atomic_t need_stat_runtime = ATOMIC_INIT(0);
 static struct task_struct *game_leader = NULL;
+/* tgid of game_leader, readable without g_lock */
+static pid_t game_tgid = -1;
 static u64 window_start;
 
 static struct task_runtime_info *g_rinfo_mempool = NULL;
@@ -110,6 +112,7 @@ static ssize_t game_pid_proc_write(struct file *file, const char __user *buf, si
 	atomic_set(&need_stat_runtime, 0);
 
 	raw_spin_lock_irqsave(&g_lock, flags);
+	WRITE_ONCE(game_tgid, -1);
 
 	/* release */
 	if (pid <= 0) {
@@ -152,6 +155,7 @@ static ssize_t game_pid_proc_write(struct file *file, const char __user *buf, si
 
 	INIT_LIST_HEAD(&running_task_list);
 	window_start = ktime_get_ns();
+	WRITE_ONCE(game_tgid, game_leader->tgid);
 	atomic_set(&need_stat_runtime, 1);
 
 	ret = count;
@@ -405,12 +409,92 @@ rsunlock:
 	}
 }
 
+pid_t get_game_tgid(void)
+{
+	return READ_ONCE(game_tgid);
+}
+
+/*
+ * ui_assist_thread and key_tasks are part of the ColorOS game_opt interface.
+ * They only keep what userspace writes, nothing in the kernel acts on it.
+ */
+static atomic_t ui_assist_enabled = ATOMIC_INIT(0);
+static DEFINE_MUTEX(key_tasks_mutex);
+static char key_tasks_buf[256];
+
+static ssize_t ui_assist_thread_proc_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
+{
+	int ret, val;
+
+	ret = kstrtoint_from_user(buf, count, 10, &val);
+	if (ret)
+		return ret;
+
+	atomic_set(&ui_assist_enabled, val == 1);
+
+	return count;
+}
+
+static int ui_assist_thread_show(struct seq_file *m, void *v)
+{
+	if (!atomic_read(&need_stat_runtime) || !atomic_read(&ui_assist_enabled))
+		return -ESRCH;
+
+	return 0;
+}
+
+static int ui_assist_thread_proc_open(struct inode *inode, struct file *filp)
+{
+	return single_open(filp, ui_assist_thread_show, inode);
+}
+
+static const struct file_operations ui_assist_thread_proc_ops = {
+	.open		= ui_assist_thread_proc_open,
+	.write		= ui_assist_thread_proc_write,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static ssize_t key_tasks_proc_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos)
+{
+	char tmp[sizeof(key_tasks_buf)] = {0};
+
+	if (copy_from_user(tmp, buf, min(count, sizeof(tmp) - 1)))
+		return -EFAULT;
+
+	mutex_lock(&key_tasks_mutex);
+	memcpy(key_tasks_buf, tmp, sizeof(key_tasks_buf));
+	mutex_unlock(&key_tasks_mutex);
+
+	return count;
+}
+
+static ssize_t key_tasks_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
+{
+	char tmp[sizeof(key_tasks_buf)];
+
+	mutex_lock(&key_tasks_mutex);
+	memcpy(tmp, key_tasks_buf, sizeof(tmp));
+	mutex_unlock(&key_tasks_mutex);
+
+	return simple_read_from_buffer(buf, count, ppos, tmp, strlen(tmp));
+}
+
+static const struct file_operations key_tasks_proc_ops = {
+	.write		= key_tasks_proc_write,
+	.read		= key_tasks_proc_read,
+	.llseek		= default_llseek,
+};
+
 int task_util_init(void)
 {
 	if (unlikely(!game_opt_dir))
 		return -ENOTDIR;
 	proc_create_data("game_pid", 0664, game_opt_dir, &game_pid_proc_ops, NULL);
 	proc_create_data("heavy_task_info", 0444, game_opt_dir, &heavy_task_info_proc_ops, NULL);
+	proc_create_data("ui_assist_thread", 0664, game_opt_dir, &ui_assist_thread_proc_ops, NULL);
+	proc_create_data("key_tasks", 0660, game_opt_dir, &key_tasks_proc_ops, NULL);
 
 	return 0;
 }

@@ -25,6 +25,8 @@ static int __init game_ctrl_init(void)
 	task_util_init();
 	rt_info_init();
 	dstate_dump_init();
+	fake_cpufreq_init();
+	affinity_ctrl_init();
 
 	return 0;
 }

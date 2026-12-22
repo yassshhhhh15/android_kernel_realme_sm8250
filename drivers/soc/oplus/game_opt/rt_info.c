@@ -434,6 +434,7 @@ int rt_info_init()
 	if (unlikely(!game_opt_dir))
 		return -ENOTDIR;
 
+	proc_create_data("rt_info", 0664, game_opt_dir, &rt_info_proc_ops, NULL);
 	proc_create_data("render_thread_info", 0664, game_opt_dir, &rt_info_proc_ops, NULL);
 	proc_create_data("rt_num", 0444, game_opt_dir, &rt_num_proc_ops, NULL);
 
