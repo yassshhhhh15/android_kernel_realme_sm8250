@@ -749,6 +749,19 @@ int efi_partition(struct parsed_partitions *state)
 		label_max = min(ARRAY_SIZE(info->volname) - 1,
 				ARRAY_SIZE(ptes[i].partition_name));
 		utf16_le_to_7bit(ptes[i].partition_name, label_max, info->volname);
+		/*
+		 * OPLUS userspace (fstab, init scripts) names the GPT
+		 * "opporeserveN" partitions "oplusreserveN", as the vendor
+		 * kernel renames them; do the same so by-name links match.
+		 */
+		if (IS_ENABLED(CONFIG_ARCH_QCOM) &&
+		    !strncmp((char *)info->volname, "opporeserve", 11)) {
+			char tail[PARTITION_META_INFO_VOLNAMELTH];
+
+			strscpy(tail, (char *)info->volname + 11, sizeof(tail));
+			snprintf((char *)info->volname, sizeof(info->volname),
+				 "oplusreserve%s", tail);
+		}
 		state->parts[i + 1].has_info = true;
 	}
 	kfree(ptes);
