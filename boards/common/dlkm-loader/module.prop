@@ -1,0 +1,6 @@
+id=sm8250_618_dlkm
+name=SM8250 Linux 6.18 DLKM Auto-Loader
+version=v1
+versionCode=1
+author=sm8250_618
+description=Auto-loads Linux 6.18 external modules (msm-vidc.ko) and sets runtime compat labels; strict no-op on non-6.18 kernels.
