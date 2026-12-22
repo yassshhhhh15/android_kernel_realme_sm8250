@@ -2,7 +2,7 @@
 # Layered on top of ACK arch/arm64/configs/gki_defconfig.
 
 CONFIG_LOCALVERSION="-android17-0-sm8250"
-# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_LOCALVERSION_AUTO=y
 
 
 
