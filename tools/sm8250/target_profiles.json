@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "targets": {
+    "kebab": {
+      "board_name": "kebab",
+      "device_model": "KB2000",
+      "device_name": "OnePlus 8T",
+      "project_id": 19805,
+      "ab_slots": 1,
+      "partition": "kernel_log",
+      "panel_family": "amb655x",
+      "dtb_name": "qcom/sm8250-oneplus-kebab.dtb",
+      "dts_ready": true
+    },
+    "findx3": {
+      "board_name": "findx3",
+      "device_model": "PEDM00",
+      "device_name": "OPPO Find X3",
+      "project_id": 20061,
+      "ab_slots": 0,
+      "partition": "oplusreserve5",
+      "panel_family": "s6e3hc3",
+      "dtb_name": "qcom/sm8250-oppo-findx3.dtb",
+      "dts_ready": false
+    }
+  },
+  "family_projects": {
+    "19805": {"codename": "kebab", "device": "OnePlus 8T"},
+    "19811": {"codename": "instantnoodlep", "device": "OnePlus 8 Pro"},
+    "19821": {"codename": "instantnoodle", "device": "OnePlus 8"},
+    "19855": {"codename": "instantnoodle_tmo", "device": "OnePlus 8 T-Mobile"},
+    "20061": {"codename": "findx3", "device": "OPPO Find X3"},
+    "20809": {"codename": "kebab_tmo", "device": "OnePlus 8T T-Mobile"},
+    "20828": {"codename": "lemonades", "device": "OnePlus 9R"},
+    "21615": {"codename": "rmx3366", "device": "Realme GT Master Explorer"},
+    "21619": {"codename": "bitra", "device": "Realme GT Neo 2"}
+  }
+}
