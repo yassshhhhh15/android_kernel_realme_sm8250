@@ -928,6 +928,14 @@ static int hid_scan_report(struct hid_device *hid)
 		break;
 	}
 
+#ifdef OPLUS_BUG_STABILITY
+	/* BLE-M1 uhid group: fall back to the generic driver */
+	if (hid->vendor == 0x248a && hid->group == HID_GROUP_MULTITOUCH) {
+		hid_warn(hid, "scan_report change to GENERIC %u\n", hid->group);
+		hid->group = HID_GROUP_GENERIC;
+	}
+#endif /* OPLUS_BUG_STABILITY */
+
 	kfree(parser->collection_stack);
 	vfree(parser);
 	return 0;
