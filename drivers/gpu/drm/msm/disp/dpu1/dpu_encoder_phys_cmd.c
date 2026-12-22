@@ -5,6 +5,7 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/string_choices.h>
 #include "dpu_encoder_phys.h"
 #include "dpu_hw_interrupts.h"
@@ -680,6 +681,19 @@ static int dpu_encoder_phys_cmd_wait_for_commit_done(
 	/* only required for master controller */
 	if (!dpu_encoder_phys_cmd_is_master(phys_enc))
 		return 0;
+
+	/*
+	 * On SM8250 CMD mode, CTL_START auto-clears so is_started() is false
+	 * on every frame. Returning at CTL_START signals Release/Retire fences
+	 * while DPU is still scanning out the UBWC buffer, causing GPU/DPU
+	 * races (local flicker/tile corruption). Wait for PP_TX_DONE instead.
+	 */
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		if (phys_enc->enable_state == DPU_ENC_DISABLED &&
+		    !atomic_read(&phys_enc->pending_kickoff_cnt))
+			return 0;
+		return dpu_encoder_phys_cmd_wait_for_tx_complete(phys_enc);
+	}
 
 	if (phys_enc->irq[INTR_IDX_CTL_START] &&
 	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl))

@@ -3,7 +3,11 @@
  * Copyright (c) 2015, The Linux Foundation. All rights reserved.
  */
 
-#include "drm/drm_bridge_connector.h"
+#include <linux/of.h>
+
+#include <drm/drm_bridge_connector.h>
+#include <drm/drm_managed.h>
+#include <drm/drm_property.h>
 
 #include "msm_kms.h"
 #include "dsi.h"
@@ -452,6 +456,8 @@ static const struct drm_bridge_funcs dsi_mgr_bridge_funcs = {
 	.mode_valid = dsi_mgr_bridge_mode_valid,
 };
 
+#include "sm8250-dsi-connector-caps.inc"
+
 /* initialize bridge */
 int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 				   struct drm_encoder *encoder)
@@ -489,7 +495,7 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 	if (ret < 0)
 		return ret;
 
-	return 0;
+	return sm8250_dsi_add_connector_caps(msm_dsi, connector);
 }
 
 int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)

@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * ColorOS SDM / libsdedrm DSI connector capabilities for SM8250 devices.
+ */
+
+#include <drm/display/drm_dsc.h>
+
+static void sm8250_dsi_put_connector_caps(struct drm_device *dev, void *data)
+{
+	drm_property_blob_put(data);
+}
+
+static int sm8250_dsi_add_blob(struct drm_connector *connector,
+			       const char *name, const char *data, size_t len)
+{
+	struct drm_device *dev = connector->dev;
+	struct drm_property_blob *blob;
+	struct drm_property *property;
+	int ret;
+
+	blob = drm_property_create_blob(dev, len, data);
+	if (IS_ERR(blob))
+		return PTR_ERR(blob);
+	ret = drmm_add_action_or_reset(dev, sm8250_dsi_put_connector_caps, blob);
+	if (ret)
+		return ret;
+	property = drm_property_create(dev, DRM_MODE_PROP_BLOB |
+				       DRM_MODE_PROP_IMMUTABLE, name, 0);
+	if (!property)
+		return -ENOMEM;
+	drm_object_attach_property(&connector->base, property, blob->base.id);
+	return 0;
+}
+
+static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
+					 struct drm_connector *connector)
+{
+	struct drm_device *dev = connector->dev;
+	struct device_node *dsi_np = dsi->pdev ? dsi->pdev->dev.of_node : NULL;
+	struct device_node *panel_np = NULL;
+	struct drm_dsc_config *dsc;
+	struct drm_display_mode mode = { };
+	struct drm_property *property;
+	const char *panel_name = "samsung amb655x fhd cmd mode dsc dsi panel";
+	u64 bit_clk_rate = 1100000000ULL;
+	u32 transfer_time_us = 12000;
+	char caps[256];
+	int len, ret;
+
+	if (!of_machine_is_compatible("qcom,sm8250") ||
+	    dsi->id != DSI_0 || connector->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return 0;
+
+	if (dsi_np) {
+		panel_np = of_get_child_by_name(dsi_np, "panel");
+		if (panel_np) {
+			of_property_read_string(panel_np, "oplus,sdm-panel-name", &panel_name);
+			of_property_read_u64(panel_np, "oplus,sdm-bit-clk-rate", &bit_clk_rate);
+			of_property_read_u32(panel_np, "oplus,sdm-transfer-time-us", &transfer_time_us);
+			of_node_put(panel_np);
+		}
+	}
+
+	len = scnprintf(caps, sizeof(caps),
+			"display type=primary\ndisplay config=single display\n"
+			"panel name=%s\npanel mode=%s\n"
+			"qsync support=false\ndfps support=false\n",
+			panel_name, msm_dsi_is_cmd_mode(dsi) ? "command" : "video");
+	ret = sm8250_dsi_add_blob(connector, "capabilities", caps, len);
+	if (ret)
+		return ret;
+
+	dsc = msm_dsi_get_dsc_config(dsi);
+	if (msm_dsi_is_cmd_mode(dsi) && dsc && dsc->pic_width && dsc->pic_height) {
+		mode.hdisplay = dsc->pic_width;
+		mode.vdisplay = dsc->pic_height;
+		drm_mode_set_name(&mode);
+		len = scnprintf(caps, sizeof(caps),
+				"mode_name=%s\nbit_clk_rate=%llu\n"
+				"topology=%s\nmdp_transfer_time_us=%u\n"
+				"allowed_mode_switch=1\n",
+				mode.name, bit_clk_rate,
+				dsc->slice_count >= 2 ? "sde_dualpipe_dscmerge" : "sde_singlepipe_dsc",
+				transfer_time_us);
+		ret = sm8250_dsi_add_blob(connector, "mode_properties", caps, len);
+		if (ret)
+			return ret;
+	}
+
+	{
+		static const u32 default_hdr_props[11] = {
+			1, 0x3d13, 0x4042, 0x84d0, 0x3e80, 0x33c2, 0x86c4, 0x1d4c, 0xbb8,
+			0x5265c0, 0xfa0,
+		};
+		ret = sm8250_dsi_add_blob(connector, "hdr_properties",
+					  (const char *)default_hdr_props,
+					  sizeof(default_hdr_props));
+		if (ret)
+			return ret;
+	}
+
+	property = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+					     "RETIRE_FENCE", 0, U64_MAX);
+	if (!property)
+		return -ENOMEM;
+	drm_object_attach_property(&connector->base, property, 0);
+	return 0;
+}

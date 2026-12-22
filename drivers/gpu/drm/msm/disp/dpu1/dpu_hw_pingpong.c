@@ -277,9 +277,11 @@ static int dpu_hw_pp_setup_dsc(struct dpu_hw_pingpong *pp)
 	struct dpu_hw_blk_reg_map *pp_c = &pp->hw;
 	int data;
 
+	/* ABL OUT=0x6c688 has BIT18. */
 	data = DPU_REG_READ(pp_c, PP_DCE_DATA_OUT_SWAP);
 	data |= BIT(18); /* endian flip */
 	DPU_REG_WRITE(pp_c, PP_DCE_DATA_OUT_SWAP, data);
+	pr_info_once("dpu pp dsc out_swap=0x%x (ABL endian)\n", data);
 	return 0;
 }
 

@@ -568,6 +568,8 @@ static int dpu_kms_dsi_set_te_source(struct msm_display_info *info,
 		if (dpu_vsync_sources[i] &&
 		    !strcmp(dpu_vsync_sources[i], te_source)) {
 			info->vsync_source = i;
+			pr_info("dpu te-source=%s vsync_source=%d\n",
+				te_source, info->vsync_source);
 			return 0;
 		}
 	}

@@ -4,6 +4,8 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/of.h>
+
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_vblank.h>
 
@@ -208,6 +210,75 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
 		return ret;
 
 	return drm_atomic_helper_check(dev, state);
+}
+
+static int msm_atomic_wait_flip_done(struct drm_crtc_commit *commit)
+{
+	long ret;
+
+	if (!commit || try_wait_for_completion(&commit->flip_done))
+		return 0;
+
+	drm_crtc_commit_get(commit);
+	ret = wait_for_completion_interruptible_timeout(&commit->flip_done,
+							msecs_to_jiffies(500));
+	drm_crtc_commit_put(commit);
+	if (ret < 0)
+		return ret;
+
+	return 0;
+}
+
+/*
+ * Legacy QCOM SDM submits back-to-back nonblocking commits (including
+ * NullCommit/PowerOff) expecting the driver to serialize against an
+ * in-flight frame instead of failing with -EBUSY inside setup_commit().
+ */
+int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
+		      bool nonblock)
+{
+	if (nonblock && of_machine_is_compatible("qcom,sm8250")) {
+		struct drm_crtc *crtc;
+		struct drm_crtc_state *old_crtc_state;
+		struct drm_connector *conn;
+		struct drm_connector_state *old_conn_state;
+		struct drm_plane *plane;
+		struct drm_plane_state *old_plane_state;
+		int i, ret;
+
+		for_each_old_crtc_in_state(state, crtc, old_crtc_state, i) {
+			struct drm_crtc_commit *commit = NULL;
+
+			spin_lock(&crtc->commit_lock);
+			commit = list_first_entry_or_null(&crtc->commit_list,
+							  struct drm_crtc_commit,
+							  commit_entry);
+			if (commit)
+				drm_crtc_commit_get(commit);
+			spin_unlock(&crtc->commit_lock);
+
+			if (commit) {
+				ret = msm_atomic_wait_flip_done(commit);
+				drm_crtc_commit_put(commit);
+				if (ret)
+					return ret;
+			}
+		}
+
+		for_each_old_connector_in_state(state, conn, old_conn_state, i) {
+			ret = msm_atomic_wait_flip_done(old_conn_state->commit);
+			if (ret)
+				return ret;
+		}
+
+		for_each_old_plane_in_state(state, plane, old_plane_state, i) {
+			ret = msm_atomic_wait_flip_done(old_plane_state->commit);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return drm_atomic_helper_commit(dev, state, nonblock);
 }
 
 void msm_atomic_commit_tail(struct drm_atomic_state *state)

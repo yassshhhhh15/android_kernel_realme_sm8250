@@ -655,7 +655,22 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
+	const struct drm_dsc_config *clk_dsc = msm_host->dsc;
+	unsigned long pclk_rate;
+
+	/*
+	 * CMD+DSC on SM8250 AMB655X uses fixed 1100 Mbps HS clock (matching
+	 * panel FFC 0xE4/0xE9 and stock DT qcom,mdss-dsi-panel-clockrate =
+	 * 0x4190ab00) for both 60 Hz and 120 Hz modes.
+	 */
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) && msm_host->dsc &&
+	    of_machine_is_compatible("qcom,sm8250"))
+		return 137500000UL;
+
+	/* CMD mode: do not scale HS by DSC bpp. AMB655X FFC is 1100 Mbps. */
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+		clk_dsc = NULL;
+	pclk_rate = dsi_get_pclk_rate(mode, clk_dsc, is_bonded_dsi);
 	unsigned long pclk_bpp;
 
 	if (lanes == 0) {
@@ -678,8 +693,24 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
-	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
-				msm_host->byte_clk_rate);
+	/* CMD+DSC: keep byte/PHY at 1.1G (FFC). Snap pixel_clk to bit/N so
+	 * clk_pixel 1/1 accepts it (|pclk-parent|<100 kHz). STREAM0 hdisp=360
+	 * then matches the slower pclk and does not underrun the MDP FIFO.
+	 */
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) && msm_host->dsc &&
+	    msm_host->byte_clk_rate && msm_host->pixel_clk_rate) {
+		unsigned long bit = msm_host->byte_clk_rate * 8;
+		/* SM8250 DSI: #64: pclk=bit/6 (ABL). #10 used DIV_ROUND_CLOSEST → 14. */
+		unsigned int div = 6;
+
+		msm_host->pixel_clk_rate = bit / div;
+		pr_info_once("dsi pclk forced bit/6 %lu (ABL ratio)\n",
+			msm_host->pixel_clk_rate);
+	}
+
+	pr_info_once("dsi clk pclk=%lu byte=%lu dsc=%d cmd=%d\n",
+		msm_host->pixel_clk_rate, msm_host->byte_clk_rate,
+		!!msm_host->dsc, !(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO));
 }
 
 int dsi_calc_clk_rate_6g(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
@@ -842,6 +873,8 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		/* Do not swap RGB colors */
 		data = DSI_CMD_CFG0_RGB_SWAP(SWAP_RGB);
 		data |= DSI_CMD_CFG0_DST_FORMAT(dsi_get_cmd_fmt(mipi_fmt));
+		/* ABL CFG0=0x100008: INTERLEAVE_MAX=1 with RGB888. */
+		data |= DSI_CMD_CFG0_INTERLEAVE_MAX(1);
 		dsi_write(msm_host, REG_DSI_CMD_CFG0, data);
 
 		data = DSI_CMD_CFG1_WR_MEM_START(MIPI_DCS_WRITE_MEMORY_START) |
@@ -854,6 +887,11 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		if (cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) {
 			data = dsi_read(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2);
 
+			/* ABL scanout of a 32bpp stolen fb uses dst2=6. */
+			data &= ~DSI_CMD_MODE_MDP_CTRL2_DST_FORMAT2__MASK;
+			data |= DSI_CMD_MODE_MDP_CTRL2_DST_FORMAT2(
+					CMD_DST_FORMAT_RGB565);
+
 			if (cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_3)
 				data |= DSI_CMD_MODE_MDP_CTRL2_BURST_MODE;
 
@@ -861,6 +899,11 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 				data |= DSI_CMD_MODE_MDP_CTRL2_DATABUS_WIDEN;
 
 			dsi_write(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2, data);
+			pr_info_once("dsi mdp_ctrl2=%#x burst=%d wide=%d dst2=%u\n",
+				data,
+				!!(data & DSI_CMD_MODE_MDP_CTRL2_BURST_MODE),
+				!!(data & DSI_CMD_MODE_MDP_CTRL2_DATABUS_WIDEN),
+				data & 0xf);
 		}
 	}
 
@@ -868,20 +911,30 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 			DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER |
 			DSI_CMD_DMA_CTRL_LOW_POWER);
 
-	data = 0;
-	/* Always assume dedicated TE pin */
-	data |= DSI_TRIG_CTRL_TE;
-	data |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);
-	data |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);
-	data |= DSI_TRIG_CTRL_STREAM(msm_host->channel);
-	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
-		(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
-		data |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
+	/* Enable dedicated TE pin and block DMA within frame to prevent tearing */
+	data = DSI_TRIG_CTRL_TE |
+	       DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE) |
+	       DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW) |
+	       DSI_TRIG_CTRL_STREAM(0) |
+	       DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
 	dsi_write(msm_host, REG_DSI_TRIG_CTRL, data);
+	pr_info_once("dsi trig_ctrl=%#x (TE+BLOCK_DMA)\n", data);
 
-	data = DSI_CLKOUT_TIMING_CTRL_T_CLK_POST(phy_shared_timings->clk_post) |
-		DSI_CLKOUT_TIMING_CTRL_T_CLK_PRE(phy_shared_timings->clk_pre);
+	/* SM8250 DSI: #54: ABL CLKOUT_TIMING=0. Linux wrote T_CLK_POST/PRE
+	 * from PHY shared timings (live 0x1a1e). Controller clkout is
+	 * unused when the clock lane stays in HS.
+	 */
+	data = 0;
 	dsi_write(msm_host, REG_DSI_CLKOUT_TIMING_CTRL, data);
+	pr_info_once("dsi clkout_timing=0 (ABL)\n");
+	/* SM8250 DSI: #59: ABL TPG_CTRL=0. Linux reset leftover 0x4 is
+	 * TPG_DMA_FIFO_MODE. Can scramble MDP pixels into snow.
+	 */
+	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
+	pr_info_once("dsi tpg_ctrl=0 (ABL)\n");
+	/* SM8250 DSI: #60: ABL HS_TIMER=0x4ea60. Linux left reset 0xffff. */
+	dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL, 0x4ea60);
+	pr_info_once("dsi hs_timer=0x4ea60 (ABL)\n");
 
 	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
 	    (cfg_hnd->minor > MSM_DSI_6G_VER_MINOR_V1_0) &&
@@ -894,8 +947,9 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		data |= DSI_EOT_PACKET_CTRL_TX_EOT_APPEND;
 	dsi_write(msm_host, REG_DSI_EOT_PACKET_CTRL, data);
 
-	/* allow only ack-err-status to generate interrupt */
-	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
+	/* SM8250 DSI: #62: ABL ERR_INT_MASK0=0x7ffffbff. Linux 0x13ff3fe0. */
+	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x7ffffbff);
+	pr_info_once("dsi err_int_mask0=0x7ffffbff (ABL)\n");
 
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 1);
 
@@ -915,8 +969,12 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		if (msm_dsi_phy_set_continuous_clock(phy, true))
 			lane_ctrl &= ~DSI_LANE_CTRL_HS_REQ_SEL_PHY;
 
-		dsi_write(msm_host, REG_DSI_LANE_CTRL,
-			lane_ctrl | DSI_LANE_CTRL_CLKLN_HS_FORCE_REQUEST);
+		/* SM8250 DSI: #58: do not OR CLKLN_HS_FORCE. #20 dropped FORCE with
+		 * PHY LANE_CTRL1 and NON_CONTINUOUS and blacked. #57 cleared
+		 * PHY bits only. Isolated FORCE here.
+		 */
+		dsi_write(msm_host, REG_DSI_LANE_CTRL, lane_ctrl);
+		pr_info_once("dsi lane_ctrl=%#x (no FORCE)\n", lane_ctrl);
 	}
 
 	data |= DSI_CTRL_ENABLE;
@@ -927,6 +985,19 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		dsi_write(msm_host, REG_DSI_CPHY_MODE_CTRL, BIT(0));
 }
 
+
+/* Mainline has no slice_per_pkt on mipi_dsi_device yet. Dual-slice
+ * command-mode DSC panels (AMB655X: 2 x 540) need two slices in one
+ * DCS long write; spp=1 produces full-screen snow.
+ */
+static unsigned int dsi_get_slice_per_pkt(const struct drm_dsc_config *dsc,
+					  bool is_cmd_mode)
+{
+	if (is_cmd_mode && dsc && dsc->slice_count == 2)
+		return 2;
+	return 1;
+}
+
 static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mode)
 {
 	struct drm_dsc_config *dsc = msm_host->dsc;
@@ -935,6 +1006,7 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	u32 pkt_per_line;
 	u32 eol_byte_num;
 	u32 bytes_per_pkt;
+	unsigned int slice_per_pkt = dsi_get_slice_per_pkt(dsc, is_cmd_mode);
 
 	/* first calculate dsc parameters and then program
 	 * compress mode registers
@@ -942,17 +1014,14 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	slice_per_intf = dsc->slice_count;
 
 	total_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;
-	bytes_per_pkt = dsc->slice_chunk_size; /* * slice_per_pkt; */
+	bytes_per_pkt = dsc->slice_chunk_size * slice_per_pkt;
 
 	eol_byte_num = total_bytes_per_intf % 3;
 
-	/*
-	 * Typically, pkt_per_line = slice_per_intf * slice_per_pkt.
-	 *
-	 * Since the current driver only supports slice_per_pkt = 1,
-	 * pkt_per_line will be equal to slice per intf for now.
-	 */
-	pkt_per_line = slice_per_intf;
+	/* pkt_per_line = slice_per_intf / slice_per_pkt (1, 2 or 4). */
+	pkt_per_line = slice_per_intf / slice_per_pkt;
+	if (!pkt_per_line)
+		pkt_per_line = 1;
 
 	if (is_cmd_mode) /* packet data type */
 		reg = DSI_COMMAND_COMPRESSION_MODE_CTRL_STREAM0_DATATYPE(MIPI_DSI_DCS_LONG_WRITE);
@@ -972,14 +1041,10 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	reg |= DSI_VIDEO_COMPRESSION_MODE_CTRL_EN;
 
 	if (is_cmd_mode) {
-		reg_ctrl = dsi_read(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL);
-		reg_ctrl2 = dsi_read(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL2);
-
-		reg_ctrl &= ~0xffff;
-		reg_ctrl |= reg;
-
-		reg_ctrl2 &= ~DSI_COMMAND_COMPRESSION_MODE_CTRL2_STREAM0_SLICE_WIDTH__MASK;
-		reg_ctrl2 |= DSI_COMMAND_COMPRESSION_MODE_CTRL2_STREAM0_SLICE_WIDTH(dsc->slice_chunk_size);
+		/* ABL COMP=0x3901 COMP2=0x21c. Do not keep STREAM1 leftover. */
+		reg_ctrl = reg;
+		reg_ctrl2 = DSI_COMMAND_COMPRESSION_MODE_CTRL2_STREAM0_SLICE_WIDTH(
+			dsc->slice_chunk_size);
 
 		dsi_write(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL, reg_ctrl);
 		dsi_write(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL2, reg_ctrl2);
@@ -1106,14 +1171,8 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		if (!msm_host->dsc)
 			wc = hdisplay * mipi_dsi_pixel_format_to_bpp(msm_host->format) / 8 + 1;
 		else
-			/*
-			 * When DSC is enabled, WC = slice_chunk_size * slice_per_pkt + 1.
-			 * Currently, the driver only supports default value of slice_per_pkt = 1
-			 *
-			 * TODO: Expand mipi_dsi_device struct to hold slice_per_pkt info
-			 *       and adjust DSC math to account for slice_per_pkt.
-			 */
-			wc = msm_host->dsc->slice_chunk_size + 1;
+			wc = msm_host->dsc->slice_chunk_size *
+			     dsi_get_slice_per_pkt(msm_host->dsc, true) + 1;
 
 		dsi_write(msm_host, REG_DSI_CMD_MDP_STREAM0_CTRL,
 			DSI_CMD_MDP_STREAM0_CTRL_WORD_COUNT(wc) |
@@ -1556,6 +1615,17 @@ static int dsi_cmds2buf_tx(struct msm_dsi_host *msm_host,
 
 	ret = dsi_cmd_dma_tx(msm_host, len);
 	if (ret < 0) {
+		pr_err("%s: dma_timeout isr=%#x ctrl=%#x clk=%#x dma=%#x fifo=%#x timeout=%#x phy=%#x lane=%#x clkstatus=%#x\n",
+			__func__,
+			dsi_read(msm_host, REG_DSI_INTR_CTRL),
+			dsi_read(msm_host, REG_DSI_CTRL),
+			dsi_read(msm_host, REG_DSI_CLK_CTRL),
+			dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL),
+			dsi_read(msm_host, REG_DSI_FIFO_STATUS),
+			dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS),
+			dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR),
+			dsi_read(msm_host, REG_DSI_LANE_STATUS),
+			dsi_read(msm_host, REG_DSI_CLK_STATUS));
 		pr_err("%s: cmd dma tx failed, type=0x%x, data0=0x%x, len=%d, ret=%d\n",
 			__func__, msg->type, (*(u8 *)(msg->tx_buf)), len, ret);
 		return ret;

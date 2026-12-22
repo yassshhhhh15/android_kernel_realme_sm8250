@@ -296,13 +296,11 @@ static void dpu_hw_intf_bind_pingpong_blk(
 	struct dpu_hw_blk_reg_map *c = &intf->hw;
 	u32 mux_cfg;
 
-	mux_cfg = DPU_REG_READ(c, INTF_MUX);
-	mux_cfg &= ~0xf;
-
+	/* ABL live MUX=0 (PP0). Do not RMW leftover 0xf0000. */
 	if (pp)
-		mux_cfg |= (pp - PINGPONG_0) & 0x7;
+		mux_cfg = (pp - PINGPONG_0) & 0x7;
 	else
-		mux_cfg |= 0xf;
+		mux_cfg = 0xf;
 
 	DPU_REG_WRITE(c, INTF_MUX, mux_cfg);
 }
@@ -574,15 +572,26 @@ static void dpu_hw_intf_disable_autorefresh(struct dpu_hw_intf *intf,
 static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 					     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg)
 {
-	u32 intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
+	u32 intf_cfg2 = 0;
 
+	/* ABL live CONFIG2=0x100 (BIT8). DPU 6 command DSC does not
+	 * set DCE_DATA_COMPRESS BIT(12); that bit is video-mode >=7.
+	 */
 	if (cmd_mode_cfg->data_compress)
-		intf_cfg2 |= INTF_CFG2_DCE_DATA_COMPRESS;
+		intf_cfg2 |= BIT(8);
 
 	if (cmd_mode_cfg->wide_bus_en)
 		intf_cfg2 |= INTF_CFG2_DATABUS_WIDEN;
 
 	DPU_REG_WRITE(&intf->hw, INTF_CONFIG2, intf_cfg2);
+	{
+		u32 panel_format = BPC8 | (BPC8 << 2) | (BPC8 << 4) | (0x21 << 8);
+
+		DPU_REG_WRITE(&intf->hw, INTF_PANEL_FORMAT, panel_format);
+		pr_info_once("dpu intf cmd_cfg compress=%d widebus=%d cfg2=%#x fmt=%#x\n",
+			cmd_mode_cfg->data_compress, cmd_mode_cfg->wide_bus_en,
+			intf_cfg2, panel_format);
+	}
 }
 
 /**
@@ -638,18 +647,19 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 		c->ops.enable_tearcheck = dpu_hw_intf_enable_te;
 		c->ops.disable_tearcheck = dpu_hw_intf_disable_te;
 		c->ops.connect_external_te = dpu_hw_intf_connect_external_te;
-		if (mdss_rev->core_major_ver >= 8)
-			c->ops.vsync_sel = dpu_hw_intf_vsync_sel_v8;
-		else
-			c->ops.vsync_sel = dpu_hw_intf_vsync_sel;
+		/* DPU 5+ DSI INTF has WD_TIMER_0 + TEAR (len 0x2c0).
+		 * v8 helper starts the watchdog; the >=8-only path left
+		 * SM8250 (DPU 6) with VSYNC_SEL=timer0 and no ticks.
+		 */
+		c->ops.vsync_sel = dpu_hw_intf_vsync_sel_v8;
 		c->ops.disable_autorefresh = dpu_hw_intf_disable_autorefresh;
 	}
 
-	/* Technically, INTF_CONFIG2 is present for DPU 5.0+, but
-	 * we can configure it for DPU 7.0+ since the wide bus and DSC flags
-	 * would not be set for DPU < 7.0 anyways
+	/* INTF_CONFIG2 is on DPU 5+ (0x060). Command-mode DSC needs
+	 * INTF_CFG2_DCE_DATA_COMPRESS; the >=7-only path left SM8250
+	 * (DPU 6) pushing 24bpp into compressed STREAM0.
 	 */
-	if (mdss_rev->core_major_ver >= 7)
+	if (mdss_rev->core_major_ver >= 5)
 		c->ops.program_intf_cmd_cfg = dpu_hw_intf_program_intf_cmd_cfg;
 
 	return c;

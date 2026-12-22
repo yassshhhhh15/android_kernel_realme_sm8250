@@ -9,6 +9,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/of.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_uapi.h>
@@ -16,6 +17,8 @@
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_managed.h>
+#include <drm/drm_property.h>
 
 #include <linux/soc/qcom/ubwc.h>
 
@@ -86,6 +89,7 @@ struct dpu_plane {
 	bool is_error;
 	bool is_rt_pipe;
 	const struct dpu_mdss_cfg *catalog;
+	struct drm_property *sde_alpha;
 };
 
 static const uint64_t supported_format_modifiers[] = {
@@ -1688,12 +1692,56 @@ static bool dpu_plane_format_mod_supported(struct drm_plane *plane,
 	return false;
 }
 
+/* ColorOS libsdedrm uses the downstream 8-bit SDE plane alpha ABI (0..255). */
+#define SM8250_ALPHA_SCALE (DRM_BLEND_ALPHA_OPAQUE / U8_MAX)
+
+static int dpu_plane_atomic_set_property(struct drm_plane *plane,
+					 struct drm_plane_state *state,
+					 struct drm_property *property, u64 val)
+{
+	if (property != to_dpu_plane(plane)->sde_alpha || val > U8_MAX)
+		return -EINVAL;
+
+	state->alpha = val * SM8250_ALPHA_SCALE;
+	return 0;
+}
+
+static int dpu_plane_atomic_get_property(struct drm_plane *plane,
+					 const struct drm_plane_state *state,
+					 struct drm_property *property, u64 *val)
+{
+	if (property != to_dpu_plane(plane)->sde_alpha)
+		return -EINVAL;
+
+	*val = state->alpha / SM8250_ALPHA_SCALE;
+	return 0;
+}
+
+static int dpu_plane_add_alpha_property(struct dpu_plane *pdpu)
+{
+	struct drm_plane *plane = &pdpu->base;
+	struct drm_property *prop;
+
+	if (!of_machine_is_compatible("qcom,sm8250"))
+		return drm_plane_create_alpha_property(plane);
+
+	prop = drm_property_create_range(plane->dev, 0, "alpha", 0, U8_MAX);
+	if (!prop)
+		return -ENOMEM;
+
+	pdpu->sde_alpha = prop;
+	drm_object_attach_property(&plane->base, prop, U8_MAX);
+	return 0;
+}
+
 static const struct drm_plane_funcs dpu_plane_funcs = {
 		.update_plane = drm_atomic_helper_update_plane,
 		.disable_plane = drm_atomic_helper_disable_plane,
 		.reset = dpu_plane_reset,
 		.atomic_duplicate_state = dpu_plane_duplicate_state,
 		.atomic_destroy_state = dpu_plane_destroy_state,
+		.atomic_set_property = dpu_plane_atomic_set_property,
+		.atomic_get_property = dpu_plane_atomic_get_property,
 		.atomic_print_state = dpu_plane_atomic_print_state,
 		.format_mod_supported = dpu_plane_format_mod_supported,
 };
@@ -1711,6 +1759,8 @@ static const struct drm_plane_helper_funcs dpu_plane_virtual_helper_funcs = {
 	.atomic_check = dpu_plane_virtual_atomic_check,
 	.atomic_update = dpu_plane_atomic_update,
 };
+
+#include "sm8250-dpu-plane-caps.inc"
 
 /* initialize plane */
 static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
@@ -1745,7 +1795,9 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 	if (ret)
 		DPU_ERROR("failed to install zpos property, rc = %d\n", ret);
 
-	drm_plane_create_alpha_property(plane);
+	ret = dpu_plane_add_alpha_property(pdpu);
+	if (ret)
+		return ERR_PTR(ret);
 	drm_plane_create_blend_mode_property(plane,
 			BIT(DRM_MODE_BLEND_PIXEL_NONE) |
 			BIT(DRM_MODE_BLEND_PREMULTI) |
@@ -1802,6 +1854,9 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 
 	drm_plane_helper_add(plane, &dpu_plane_helper_funcs);
 
+	if (sm8250_dpu_add_plane_caps(plane, pipe_hw->cap))
+		DPU_ERROR("%s: failed to attach SDE plane caps\n", plane->name);
+
 	DPU_DEBUG("%s created for pipe:%u id:%u\n", plane->name,
 					pipe, plane->base.id);
 
@@ -1851,6 +1906,9 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 		return plane;
 
 	drm_plane_helper_add(plane, &dpu_plane_virtual_helper_funcs);
+
+	if (sm8250_dpu_add_plane_caps(plane, NULL))
+		DPU_ERROR("%s: failed to attach SDE virtual plane caps\n", plane->name);
 
 	DPU_DEBUG("%s created virtual id:%u\n", plane->name, plane->base.id);
 

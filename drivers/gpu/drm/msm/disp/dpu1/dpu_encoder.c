@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/debugfs.h>
 #include <linux/kthread.h>
+#include <linux/of.h>
 #include <linux/seq_file.h>
 
 #include <drm/drm_atomic.h>
@@ -2045,6 +2046,14 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	enc_ip_w = intf_ip_w / num_dsc;
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
 
+	pr_info_once("dpu dsc num_dsc=%d mode=%#x enc_ip_w=%d pic=%dx%d hw_pic_w=%d slice=%dx%d count=%d init_lines=%u\n",
+		num_dsc, dsc_common_mode, enc_ip_w, pic_width, dsc->pic_height,
+		dsc->pic_width, dsc->slice_width, dsc->slice_height, this_frame_slices,
+		initial_lines);
+
+	/* CAF 2:2:1 programs each engine with the full ROI pic_width.
+	 * enc_ip_w is only for initial_lines. Do not shrink DSC_PICTURE.
+	 */
 	for (i = 0; i < num_dsc; i++)
 		dpu_encoder_dsc_pipe_cfg(ctl, hw_dsc[i], hw_pp[i],
 					 dsc, dsc_common_mode, initial_lines);
@@ -2783,6 +2792,8 @@ struct drm_encoder *dpu_encoder_init(struct drm_device *dev,
 	INIT_DELAYED_WORK(&dpu_enc->delayed_off_work,
 			dpu_encoder_off_work);
 	dpu_enc->idle_timeout = IDLE_TIMEOUT;
+	if (of_machine_is_compatible("qcom,sm8250"))
+		dpu_enc->idle_pc_supported = false;
 
 	memcpy(&dpu_enc->disp_info, disp_info, sizeof(*disp_info));
 

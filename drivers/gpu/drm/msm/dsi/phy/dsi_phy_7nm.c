@@ -987,6 +987,30 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		return -EINVAL;
 	}
 
+	if (!phy->cphy_mode) {
+		pr_info("dsi 7nm phy calc clk_z=%u clk_prep=%u clk_tr=%u hs_ex=%u hs_z=%u hs_prep=%u hs_tr=%u hs_rq=%u clk_pre=%u clk_post=%u\n",
+			timing->clk_zero, timing->clk_prepare, timing->clk_trail,
+			timing->hs_exit, timing->hs_zero, timing->hs_prepare,
+			timing->hs_trail, timing->hs_rqst,
+			timing->shared_timings.clk_pre,
+			timing->shared_timings.clk_post);
+		/* SM8250 DSI: #52: Lineage 1.1G phy-timings:
+		 * 00 24 0A 0A 26 25 09 0A 06 02 04 00 1E 1A
+		 * Analog is 1.1 G; ABL 825 M UI counts were the wrong pairing.
+		 */
+		timing->clk_zero = 0x24;
+		timing->clk_prepare = 0x0a;
+		timing->clk_trail = 0x0a;
+		timing->hs_exit = 0x26;
+		timing->hs_zero = 0x25;
+		timing->hs_prepare = 0x09;
+		timing->hs_trail = 0x0a;
+		timing->hs_rqst = 0x06;
+		timing->shared_timings.clk_pre = 0x1e;
+		timing->shared_timings.clk_post = 0x1a;
+		pr_info("dsi 7nm phy force Lineage 1.1G timings\n");
+	}
+
 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
 		pr_warn("PLL turned on before configuring PHY\n");
 
@@ -1077,6 +1101,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 			glbl_rescode_top_ctrl = less_than_1500_mhz ? 0x3d :  0x00;
 			glbl_rescode_bot_ctrl = less_than_1500_mhz ? 0x39 :  0x3c;
 		}
+		pr_info_once("dsi 7nm hstx=%#x res_top=%#x res_bot=%#x cphy=%d\n",
+			     glbl_hstx_str_ctrl_0, glbl_rescode_top_ctrl,
+			     glbl_rescode_bot_ctrl, phy->cphy_mode);
 	} else {
 		if (phy->cphy_mode) {
 			glbl_str_swi_cal_sel_ctrl = 0x03;
@@ -1096,7 +1123,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	data = DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
 	       DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
 	writel(data, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+	writel(0xc0, phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+	ndelay(250);
 
 	/* Assert PLL core reset */
 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
@@ -1197,14 +1226,16 @@ static bool dsi_7nm_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
 	void __iomem *base = phy->base;
 	u32 data;
 
+	/* SM8250 DSI: #57: ABL LANE_CTRL1=0. Linux ORs BIT(5)|BIT(6)=0x60.
+	 * Still return true so dsi_host keeps CLKLN_HS_FORCE (#20 dropped
+	 * both and blacked).
+	 */
+	(void)enable;
 	data = readl(base + REG_DSI_7nm_PHY_CMN_LANE_CTRL1);
-	if (enable)
-		data |= BIT(5) | BIT(6);
-	else
-		data &= ~(BIT(5) | BIT(6));
+	data &= ~(BIT(5) | BIT(6));
 	writel(data, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL1);
-
-	return enable;
+	pr_info_once("dsi 7nm LANE_CTRL1=%#x (ABL, FORCE kept)\n", data);
+	return true;
 }
 
 static void dsi_7nm_phy_disable(struct msm_dsi_phy *phy)

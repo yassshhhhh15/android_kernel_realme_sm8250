@@ -508,7 +508,13 @@ int dpu_core_perf_init(struct dpu_core_perf *perf,
 		unsigned long max_core_clk_rate)
 {
 	perf->perf_cfg = perf_cfg;
+	/* SM8250: keep core clk >= 460 MHz to prevent 120 Hz CMD underruns. */
+	if (max_core_clk_rate < 460000000)
+		max_core_clk_rate = 460000000;
 	perf->max_core_clk_rate = max_core_clk_rate;
+	perf->fix_core_clk_rate = 460000000;
+	perf->perf_tune.mode = DPU_PERF_MODE_FIXED;
+	pr_info_once("dpu core clk fixed at 460 MHz on SM8250\n");
 
 	return 0;
 }

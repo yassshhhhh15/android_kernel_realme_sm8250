@@ -8,11 +8,13 @@
 #include <linux/dma-mapping.h>
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
+#include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_of.h>
 
@@ -788,6 +790,42 @@ static int msm_ioctl_submitqueue_close(struct drm_device *dev, void *data,
 	return msm_submitqueue_remove(file->driver_priv, id);
 }
 
+static int msm_ioctl_rmfb2(struct drm_device *dev, void *data,
+		struct drm_file *file_priv)
+{
+	struct drm_framebuffer *fb, *fbl;
+	u32 *id = data;
+	bool found = false;
+
+	if (!drm_core_check_feature(dev, DRIVER_MODESET))
+		return -EINVAL;
+
+	fb = drm_framebuffer_lookup(dev, file_priv, *id);
+	if (!fb)
+		return -ENOENT;
+
+	/* drop extra ref from drm_framebuffer_lookup */
+	drm_framebuffer_put(fb);
+
+	mutex_lock(&file_priv->fbs_lock);
+	list_for_each_entry(fbl, &file_priv->fbs, filp_head) {
+		if (fb == fbl) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		mutex_unlock(&file_priv->fbs_lock);
+		return -ENOENT;
+	}
+	list_del_init(&fb->filp_head);
+	mutex_unlock(&file_priv->fbs_lock);
+
+	/* drop ref held by file_priv->fbs without forcing modeset disable */
+	drm_framebuffer_put(fb);
+	return 0;
+}
+
 static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_GET_PARAM,    msm_ioctl_get_param,    DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SET_PARAM,    msm_ioctl_set_param,    DRM_RENDER_ALLOW),
@@ -802,6 +840,7 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_CLOSE, msm_ioctl_submitqueue_close, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_QUERY, msm_ioctl_submitqueue_query, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind,      DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MSM_RMFB2,        msm_ioctl_rmfb2,        0),
 };
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
@@ -838,7 +877,7 @@ static const struct file_operations fops = {
 		DRIVER_MODESET | \
 		0 )
 
-static const struct drm_driver msm_driver = {
+static struct drm_driver msm_driver __ro_after_init = {
 	.driver_features    = DRIVER_FEATURES_GPU | DRIVER_FEATURES_KMS,
 	.open               = msm_open,
 	.postclose          = msm_postclose,
@@ -861,7 +900,7 @@ static const struct drm_driver msm_driver = {
 	.patchlevel         = MSM_VERSION_PATCHLEVEL,
 };
 
-static const struct drm_driver msm_kms_driver = {
+static struct drm_driver msm_kms_driver __ro_after_init = {
 	.driver_features    = DRIVER_FEATURES_KMS,
 	.open               = msm_open,
 	.postclose          = msm_postclose,
@@ -1116,6 +1155,11 @@ static int __init msm_drm_register(void)
 {
 	if (!modeset)
 		return -EINVAL;
+
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		msm_driver.name = "msm_drm";
+		msm_kms_driver.name = "msm_drm";
+	}
 
 	DBG("init");
 	msm_mdp_register();
