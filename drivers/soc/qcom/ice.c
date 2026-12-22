@@ -99,6 +99,7 @@ struct qcom_ice {
 	struct clk *iface_clk;
 	bool use_hwkm;
 	bool hwkm_init_complete;
+	bool use_tz_wrapped;
 };
 
 static DEFINE_XARRAY(ice_handles);
@@ -146,6 +147,13 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
 	 * advertise support for raw keys or wrapped keys, HWKM cannot be used
 	 * unconditionally.  A module parameter is used to opt into using it.
 	 */
+	if (of_property_read_bool(dev->of_node, "qcom,tz-wrapped-keys") &&
+	    qcom_scm_tz_ice_available()) {
+		dev_info(dev, "Using legacy TZ wrapped keys (SM8250 UFS ICE).\n");
+		ice->use_tz_wrapped = true;
+		return true;
+	}
+
 	if ((major >= 4 ||
 	     (major == 3 && (minor >= 3 || (minor == 2 && step >= 1)))) &&
 	    qcom_scm_has_wrapped_key_support()) {
@@ -370,6 +378,19 @@ int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
 		return -EINVAL;
 	}
 
+	if (ice->use_tz_wrapped) {
+		if (blk_key->crypto_cfg.key_type !=
+		    BLK_CRYPTO_KEY_TYPE_HW_WRAPPED) {
+			dev_err_ratelimited(dev, "Got raw key when using TZ wrapped keys\n");
+			return -EINVAL;
+		}
+		return qcom_scm_tz_ice_set_key(slot, blk_key->bytes,
+					       blk_key->size,
+					       QCOM_SCM_ICE_CIPHER_AES_256_XTS,
+					       blk_key->crypto_cfg.data_unit_size / 512,
+					       10);
+	}
+
 	if (blk_key->crypto_cfg.key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)
 		return qcom_ice_program_wrapped_key(ice, slot, blk_key);
 
@@ -400,6 +421,8 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
+	if (ice->use_tz_wrapped)
+		return qcom_scm_tz_ice_clear_key(slot, 10);
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
 	return qcom_scm_ice_invalidate_key(slot);
@@ -416,7 +439,7 @@ EXPORT_SYMBOL_GPL(qcom_ice_evict_key);
  */
 enum blk_crypto_key_type qcom_ice_get_supported_key_type(struct qcom_ice *ice)
 {
-	if (ice->use_hwkm)
+	if (ice->use_hwkm || ice->use_tz_wrapped)
 		return BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
 	return BLK_CRYPTO_KEY_TYPE_RAW;
 }
@@ -533,7 +556,7 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 	if (!qcom_scm_is_available())
 		return ERR_PTR(-EPROBE_DEFER);
 
-	if (!qcom_scm_ice_available()) {
+	if (!qcom_scm_ice_available() && !qcom_scm_tz_ice_available()) {
 		dev_warn(dev, "ICE SCM interface not found\n");
 		return NULL;
 	}
