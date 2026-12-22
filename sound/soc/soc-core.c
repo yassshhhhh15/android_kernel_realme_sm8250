@@ -2142,7 +2142,19 @@ static void soc_cleanup_card_resources(struct snd_soc_card *card)
 	snd_soc_card_remove(card);
 
 	if (card->snd_card) {
-		snd_card_free(card->snd_card);
+		bool has_open_files;
+
+		spin_lock_irq(&card->snd_card->files_lock);
+		has_open_files = !list_empty(&card->snd_card->files_list);
+		spin_unlock_irq(&card->snd_card->files_lock);
+
+		if (has_open_files) {
+			dev_warn(card->dev,
+				 "ASoC: deferring snd_card_free while userspace holds ALSA fds\n");
+			snd_card_free_when_closed(card->snd_card);
+		} else {
+			snd_card_free(card->snd_card);
+		}
 		card->snd_card = NULL;
 	}
 }

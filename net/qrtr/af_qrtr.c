@@ -876,16 +876,29 @@ static int qrtr_bcast_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 			      struct sockaddr_qrtr *to)
 {
 	struct sk_buff *skbn;
+	struct qrtr_node *nodes[16];
+	int count = 0, i;
 
 	mutex_lock(&qrtr_node_lock);
 	list_for_each_entry(node, &qrtr_all_nodes, item) {
-		skbn = pskb_copy(skb, GFP_KERNEL);
-		if (!skbn)
-			break;
-		skb_set_owner_w(skbn, skb->sk);
-		qrtr_node_enqueue(node, skbn, type, from, to);
+		if (count < ARRAY_SIZE(nodes))
+			nodes[count++] = qrtr_node_acquire(node);
 	}
 	mutex_unlock(&qrtr_node_lock);
+
+	/*
+	 * Send without holding qrtr_node_lock so a slow or recovering remoteproc
+	 * GLINK endpoint cannot deadlock qrtr_node_lock or unrelated subsystems
+	 * (e.g. SLPI sensors).
+	 */
+	for (i = 0; i < count; i++) {
+		skbn = pskb_copy(skb, GFP_KERNEL);
+		if (skbn) {
+			skb_set_owner_w(skbn, skb->sk);
+			qrtr_node_enqueue(nodes[i], skbn, type, from, to);
+		}
+		qrtr_node_release(nodes[i]);
+	}
 
 	qrtr_local_enqueue(NULL, skb, type, from, to);
 

@@ -25,6 +25,7 @@
 #include <linux/soc/qcom/mdt_loader.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
+#include <linux/workqueue.h>
 
 #include "qcom_common.h"
 #include "qcom_pil_info.h"
@@ -66,6 +67,8 @@ struct qcom_pas {
 	struct rproc *rproc;
 
 	struct qcom_q6v5 q6v5;
+	struct delayed_work delayed_boot_work;
+	unsigned long delayed_boot_deadline;
 
 	struct clk *xo;
 	struct clk *aggre2_clk;
@@ -675,6 +678,40 @@ static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
 	}
 }
 
+static bool qcom_pas_needs_delayed_boot(struct device_node *np)
+{
+	return of_device_is_compatible(np, "qcom,sm8250-adsp-pas") ||
+	       of_device_is_compatible(np, "qcom,sm8250-cdsp-pas") ||
+	       of_device_is_compatible(np, "qcom,sm8250-slpi-pas");
+}
+
+static void qcom_pas_delayed_boot(struct work_struct *work)
+{
+	struct qcom_pas *pas = container_of(to_delayed_work(work),
+					    struct qcom_pas, delayed_boot_work);
+	const struct firmware *fw;
+	int ret;
+
+	if (pas->rproc->state != RPROC_OFFLINE)
+		return;
+
+	/* Android mounts /vendor/firmware_mnt after early kernel probe. */
+	ret = firmware_request_nowarn(&fw, pas->rproc->firmware,
+				      &pas->rproc->dev);
+	if (ret == -ENOENT && time_before(jiffies, pas->delayed_boot_deadline)) {
+		schedule_delayed_work(&pas->delayed_boot_work,
+				      msecs_to_jiffies(500));
+		return;
+	}
+	if (!ret) {
+		release_firmware(fw);
+		ret = rproc_boot(pas->rproc);
+	}
+	if (ret)
+		dev_err(pas->dev, "delayed remoteproc boot for %s failed: %d\n",
+			pas->rproc->firmware, ret);
+}
+
 static int qcom_pas_probe(struct platform_device *pdev)
 {
 	const struct qcom_pas_data *desc;
@@ -716,11 +753,14 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	}
 
 	rproc->auto_boot = desc->auto_boot;
+	if (desc->auto_boot && qcom_pas_needs_delayed_boot(pdev->dev.of_node))
+		rproc->auto_boot = false;
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
 	pas->dev = &pdev->dev;
 	pas->rproc = rproc;
+	INIT_DELAYED_WORK(&pas->delayed_boot_work, qcom_pas_delayed_boot);
 	pas->minidump_id = desc->minidump_id;
 	pas->pas_id = desc->pas_id;
 	pas->lite_pas_id = desc->lite_pas_id;
@@ -782,6 +822,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_ssr_sysmon;
 
+	if (desc->auto_boot && qcom_pas_needs_delayed_boot(pdev->dev.of_node)) {
+		pas->delayed_boot_deadline = jiffies + msecs_to_jiffies(35000);
+		schedule_delayed_work(&pas->delayed_boot_work,
+				      msecs_to_jiffies(1000));
+	}
+
 	return 0;
 
 remove_ssr_sysmon:
@@ -806,6 +852,7 @@ static void qcom_pas_remove(struct platform_device *pdev)
 {
 	struct qcom_pas *pas = platform_get_drvdata(pdev);
 
+	cancel_delayed_work_sync(&pas->delayed_boot_work);
 	rproc_del(pas->rproc);
 
 	qcom_q6v5_deinit(&pas->q6v5);

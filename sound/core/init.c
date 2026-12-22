@@ -584,12 +584,18 @@ EXPORT_SYMBOL(snd_card_disconnect);
  */
 void snd_card_disconnect_sync(struct snd_card *card)
 {
+	long rem;
+
 	snd_card_disconnect(card);
 
 	guard(spinlock_irq)(&card->files_lock);
-	wait_event_lock_irq(card->remove_sleep,
-			    list_empty(&card->files_list),
-			    card->files_lock);
+	rem = wait_event_lock_irq_timeout(card->remove_sleep,
+					  list_empty(&card->files_list),
+					  card->files_lock,
+					  2 * HZ);
+	if (rem == 0)
+		dev_warn(card->dev,
+			 "snd_card_disconnect_sync: timed out waiting for open ALSA files\n");
 }
 EXPORT_SYMBOL_GPL(snd_card_disconnect_sync);
 

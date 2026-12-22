@@ -51,6 +51,7 @@ struct pdr_handle {
 	struct mutex lock;
 
 	bool locator_init_complete;
+	bool releasing;
 
 	struct work_struct locator_work;
 	struct work_struct notifier_work;
@@ -163,29 +164,69 @@ static void pdr_notifier_work(struct work_struct *work)
 	struct pdr_service *pds;
 	int ret;
 
-	mutex_lock(&pdr->list_lock);
-	list_for_each_entry(pds, &pdr->lookups, node) {
-		if (pds->service_connected) {
-			if (!pds->need_notifier_register)
-				continue;
+	for (;;) {
+		char service_path[SERVREG_NAME_LENGTH + 1];
+		struct sockaddr_qrtr addr;
+		bool do_register = false;
+		bool found = false;
+		int state = SERVREG_SERVICE_STATE_DOWN;
 
-			pds->need_notifier_register = false;
-			ret = pdr_register_listener(pdr, pds, true);
-			if (ret < 0)
+		mutex_lock(&pdr->list_lock);
+		if (pdr->releasing) {
+			mutex_unlock(&pdr->list_lock);
+			return;
+		}
+		list_for_each_entry(pds, &pdr->lookups, node) {
+			if (pds->service_connected) {
+				if (!pds->need_notifier_register)
+					continue;
+				pds->need_notifier_register = false;
+				do_register = true;
+				addr = pds->addr;
+				strscpy(service_path, pds->service_path,
+					sizeof(service_path));
+				found = true;
+				break;
+			} else {
+				if (!pds->need_notifier_remove)
+					continue;
+				pds->need_notifier_remove = false;
 				pds->state = SERVREG_SERVICE_STATE_DOWN;
-		} else {
-			if (!pds->need_notifier_remove)
-				continue;
+				strscpy(service_path, pds->service_path,
+					sizeof(service_path));
+				found = true;
+				break;
+			}
+		}
+		mutex_unlock(&pdr->list_lock);
 
-			pds->need_notifier_remove = false;
-			pds->state = SERVREG_SERVICE_STATE_DOWN;
+		if (!found)
+			break;
+
+		if (do_register) {
+			struct pdr_service tmp_pds = { 0 };
+
+			tmp_pds.addr = addr;
+			strscpy(tmp_pds.service_path, service_path,
+				sizeof(tmp_pds.service_path));
+			ret = pdr_register_listener(pdr, &tmp_pds, true);
+			state = ret < 0 ? SERVREG_SERVICE_STATE_DOWN : tmp_pds.state;
+
+			mutex_lock(&pdr->list_lock);
+			list_for_each_entry(pds, &pdr->lookups, node) {
+				if (!strcmp(pds->service_path, service_path)) {
+					pds->state = state;
+					break;
+				}
+			}
+			mutex_unlock(&pdr->list_lock);
 		}
 
 		mutex_lock(&pdr->status_lock);
-		pdr->status(pds->state, pds->service_path, pdr->priv);
+		if (!READ_ONCE(pdr->releasing))
+			pdr->status(state, service_path, pdr->priv);
 		mutex_unlock(&pdr->status_lock);
 	}
-	mutex_unlock(&pdr->list_lock);
 }
 
 static int pdr_notifier_new_server(struct qmi_handle *qmi,
@@ -196,6 +237,10 @@ static int pdr_notifier_new_server(struct qmi_handle *qmi,
 	struct pdr_service *pds;
 
 	mutex_lock(&pdr->list_lock);
+	if (pdr->releasing) {
+		mutex_unlock(&pdr->list_lock);
+		return 0;
+	}
 	list_for_each_entry(pds, &pdr->lookups, node) {
 		if (pds->service == svc->service &&
 		    pds->instance == svc->instance) {
@@ -220,6 +265,10 @@ static void pdr_notifier_del_server(struct qmi_handle *qmi,
 	struct pdr_service *pds;
 
 	mutex_lock(&pdr->list_lock);
+	if (pdr->releasing) {
+		mutex_unlock(&pdr->list_lock);
+		return;
+	}
 	list_for_each_entry(pds, &pdr->lookups, node) {
 		if (pds->service == svc->service &&
 		    pds->instance == svc->instance) {
@@ -717,6 +766,7 @@ void pdr_handle_release(struct pdr_handle *pdr)
 		return;
 
 	mutex_lock(&pdr->list_lock);
+	WRITE_ONCE(pdr->releasing, true);
 	list_for_each_entry_safe(pds, tmp, &pdr->lookups, node) {
 		list_del(&pds->node);
 		kfree(pds);
