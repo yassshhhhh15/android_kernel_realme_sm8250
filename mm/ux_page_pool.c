@@ -77,7 +77,7 @@ static unsigned int ux_page_pool_capacity(unsigned int nr_pages,
 	return (nr_pages / UX_POOL_MIGRATETYPE_TYPES_SIZE) >> order;
 }
 
-int ux_page_pool_enable = 0;
+int ux_page_pool_enable = 1;
 
 bool get_critical_zeroslowpath_task_flag(struct task_struct *tsk)
 {
