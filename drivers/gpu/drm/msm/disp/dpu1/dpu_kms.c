@@ -1298,6 +1298,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 	}
 
 	dpu_kms_quiesce_boot_splash(dpu_kms);
+	msm_mdss_release_splash_pm(dev->dev->parent);
 
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as

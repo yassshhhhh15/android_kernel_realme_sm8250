@@ -70,6 +70,8 @@ enum msm_dsi_controller {
 
 #define MSM_GPU_MAX_RINGS 4
 
+void msm_mdss_release_splash_pm(struct device *dev);
+
 struct msm_drm_private {
 
 	struct drm_device *dev;

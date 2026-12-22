@@ -46,6 +46,7 @@ struct msm_mdss {
 	struct icc_path *mdp_path[2];
 	u32 num_mdp_paths;
 	struct icc_path *reg_bus_path;
+	bool splash_rpm_held;
 };
 
 static int msm_mdss_parse_data_bus_icc_path(struct device *dev,
@@ -347,7 +348,9 @@ static int msm_mdss_reset(struct device *dev)
 		const char *splash = strstr(saved_command_line, "msm_drm.dsi_display0=");
 
 		if (splash && splash[21] && splash[21] != ' ' &&
-		    strncmp(splash + 21, "none", 4) != 0) {
+		    strncmp(splash + 21, "none", 4) != 0 &&
+		    /* This panel is reset at probe, so its splash cannot be kept */
+		    !strstr(splash, "ams662zs01")) {
 			dev_info(dev, "handoff: skipping MDSS_CORE_BCR reset to preserve bootloader splash\n");
 			return 0;
 		}
@@ -509,6 +512,22 @@ static const struct dev_pm_ops mdss_pm_ops = {
 	SET_RUNTIME_PM_OPS(mdss_runtime_suspend, mdss_runtime_resume, NULL)
 };
 
+/*
+ * The bootloader may still send its splash frame to a command mode panel. If the
+ * probe of a child gates the display clocks during that, the MDP underflows and
+ * the panel stays black. Keep MDSS active until the DPU driver has stopped it.
+ */
+void msm_mdss_release_splash_pm(struct device *dev)
+{
+	struct msm_mdss *mdss = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!mdss || !mdss->splash_rpm_held)
+		return;
+
+	mdss->splash_rpm_held = false;
+	pm_runtime_put(dev);
+}
+
 static int mdss_probe(struct platform_device *pdev)
 {
 	struct msm_mdss *mdss;
@@ -522,6 +541,9 @@ static int mdss_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, mdss);
 
+	if (!pm_runtime_resume_and_get(dev))
+		mdss->splash_rpm_held = true;
+
 	/*
 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
 	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
@@ -531,6 +553,7 @@ static int mdss_probe(struct platform_device *pdev)
 	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
 	if (ret) {
 		DRM_DEV_ERROR(dev, "failed to populate children devices\n");
+		msm_mdss_release_splash_pm(dev);
 		msm_mdss_destroy(mdss);
 		return ret;
 	}
@@ -543,6 +566,7 @@ static void mdss_remove(struct platform_device *pdev)
 	struct msm_mdss *mdss = platform_get_drvdata(pdev);
 
 	of_platform_depopulate(&pdev->dev);
+	msm_mdss_release_splash_pm(&pdev->dev);
 
 	msm_mdss_destroy(mdss);
 }

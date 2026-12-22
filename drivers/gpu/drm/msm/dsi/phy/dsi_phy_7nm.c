@@ -1041,6 +1041,18 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 			timing->shared_timings.clk_pre = 0x18;
 			timing->shared_timings.clk_post = 0x0c;
 			pr_info("dsi 7nm phy apply SM8250 825.6M timings\n");
+		} else if (clk_req->bitclk_rate == 830000000UL) {
+			/* AMS662ZS01, as programmed by the bootloader */
+			timing->clk_zero = 0x1d;
+			timing->clk_prepare = 0x07;
+			timing->clk_trail = 0x07;
+			timing->hs_exit = 0x23;
+			timing->hs_zero = 0x22;
+			timing->hs_prepare = 0x07;
+			timing->hs_trail = 0x07;
+			timing->hs_rqst = 0x05;
+			timing->shared_timings.clk_pre = 0x18;
+			timing->shared_timings.clk_post = 0x17;
 		}
 	}
 

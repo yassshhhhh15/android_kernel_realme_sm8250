@@ -12,6 +12,8 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include <linux/mutex.h>
 #include <linux/sm8250_oplus_ofp.h>
 #include <linux/spinlock.h>
@@ -36,6 +38,7 @@ static void *g_panel_priv;
 static u32 oplus_current_fps;
 static struct kobject *oplus_disp_kobj;
 static bool oplus_disp_misc_registered;
+static struct proc_dir_entry *oplus_devinfo_lcd;
 
 static int oplus_kernel_power_status = OPLUS_DISPLAY_POWER_OFF;
 static int oplus_request_power_status;
@@ -1011,6 +1014,30 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	}
 }
 
+/* ColorOS picks its brightness config by the manufacture of the panel */
+static int oplus_devinfo_lcd_show(struct seq_file *s, void *data)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+
+	if (desc && desc->version)
+		seq_printf(s, "Device version:\t\t%s\n", desc->version);
+	if (desc && desc->manufacture)
+		seq_printf(s, "Device manufacture:\t\t%s\n", desc->manufacture);
+	return 0;
+}
+
+static void oplus_display_create_devinfo_lcd(void)
+{
+	struct proc_dir_entry *dir;
+
+	if (oplus_devinfo_lcd)
+		return;
+	dir = proc_mkdir("devinfo", NULL);
+	if (dir)
+		oplus_devinfo_lcd = proc_create_single("lcd", 0444, dir,
+						       oplus_devinfo_lcd_show);
+}
+
 static const struct file_operations oplus_disp_fops = {
 	.owner = THIS_MODULE,
 	.open = oplus_disp_open,
@@ -1033,6 +1060,8 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	WRITE_ONCE(g_panel_priv, priv);
 	WRITE_ONCE(g_panel_desc, desc);
 	WRITE_ONCE(oplus_current_fps, desc ? desc->fps : 120);
+
+	oplus_display_create_devinfo_lcd();
 
 	if (!oplus_disp_kobj) {
 		struct kobject *kobj = kobject_create_and_add("oplus_display", kernel_kobj);
