@@ -46,12 +46,21 @@
 	gpio_keys: gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-names = "default";
-		pinctrl-0 = <&vol_up_n>;
+		pinctrl-0 = <&vol_up_n &vol_down_n>;
 
 		key-vol-up {
 			label = "Volume Up";
 			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&pm8150_gpios 7 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
 			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
@@ -163,6 +172,17 @@
 		qcom,bt-sw-ctrl-gpios = <&tlmm 124 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&bt_sw_ctrl_state>;
+	};
+
+	goodix_fp: goodix_fp {
+		compatible = "goodix,goodix_fp";
+		ldo-supply = <&vreg_l16a_2p7>;
+		ldo-config = <3304000 3296000 150000>;
+		irq-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 68 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&goodix_irq_default &goodix_reset_default>;
+		notify_tpinfo_flag = <1>;
 	};
 
 	wcd938x: audio-codec {
@@ -926,6 +946,14 @@
 		input-enable;
 		bias-pull-up;
 	};
+
+	vol_down_n: vol-down-n-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		input-enable;
+		bias-pull-up;
+	};
 };
 
 &pon {
@@ -1016,4 +1044,146 @@
 	vdda18-supply = <&vreg_l12a_1p8>;
 	vdda33-supply = <&vreg_l2a_3p1>;
 	status = "okay";
+};
+
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nq@28 {
+		compatible = "qcom,nq-nci";
+		reg = <0x28>;
+		enable-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
+		clock-request-gpios = <&tlmm 7 GPIO_ACTIVE_HIGH>;
+		irq-gpios = <&tlmm 111 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <111 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rpmhcc RPMH_LN_BB_CLK2>;
+		clock-names = "ref_clk";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&nfc_int_active &nfc_enable_active &nfc_clk_req_active>;
+		pinctrl-1 = <&nfc_int_suspend &nfc_enable_suspend &nfc_clk_req_suspend>;
+	};
+};
+
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fsa4480: fsa4480@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+	};
+
+	tfa98xx_34: tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		tfa9874_vdd-supply = <&vreg_s4a_1p8>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		tfa_min_range = <5000>;
+		tfa_max_range = <8000>;
+		tfa_channel = <0>;
+		tfa_mi2s_id = <2>;
+		status = "okay";
+	};
+
+	tfa98xx_35: tfa98xx@35 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		tfa9874_vdd-supply = <&vreg_s4a_1p8>;
+		reset-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+		tfa_min_range = <5000>;
+		tfa_max_range = <8000>;
+		tfa_channel = <1>;
+		tfa_mi2s_id = <2>;
+		status = "okay";
+	};
+};
+
+&i2c16 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	battery@55 {
+		compatible = "ti,bq28z610";
+		reg = <0x55>;
+	};
+};
+
+&sound {
+	tert-mi2s-playback-dai-link {
+		link-name = "Tertiary MI2S Playback";
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+		codec {
+			sound-dai = <&tfa98xx_34>, <&tfa98xx_35>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
+
+&tlmm {
+	goodix_irq_default: goodix-irq-default-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+
+	goodix_reset_default: goodix-reset-default-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	nfc_int_active: nfc-int-active-state {
+		pins = "gpio111";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_int_suspend: nfc-int-suspend-state {
+		pins = "gpio111";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_enable_active: nfc-enable-active-state {
+		pins = "gpio83", "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_enable_suspend: nfc-enable-suspend-state {
+		pins = "gpio83", "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_clk_req_active: nfc-clk-req-active-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_clk_req_suspend: nfc-clk-req-suspend-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
