@@ -175,6 +175,16 @@ static const struct qcom_ubwc_cfg_data sm8250_data = {
 	.macrotile_mode = true,
 };
 
+static const struct qcom_ubwc_cfg_data sm8250_lpddr4_data = {
+	.ubwc_enc_version = UBWC_4_0,
+	.ubwc_dec_version = UBWC_4_0,
+	.ubwc_swizzle = UBWC_SWIZZLE_ENABLE_LVL2 |
+			UBWC_SWIZZLE_ENABLE_LVL3,
+	.ubwc_bank_spread = true,
+	.highest_bank_bit = 15,
+	.macrotile_mode = true,
+};
+
 static const struct qcom_ubwc_cfg_data sm8350_data = {
 	.ubwc_enc_version = UBWC_4_0,
 	.ubwc_dec_version = UBWC_4_0,
@@ -289,6 +299,26 @@ const struct qcom_ubwc_cfg_data *qcom_ubwc_config_get_data(void)
 	if (!match) {
 		pr_err("Couldn't find UBWC config data for this platform!\n");
 		return ERR_PTR(-EINVAL);
+	}
+
+	if (match->data == &sm8250_data) {
+		struct device_node *mem;
+		u32 ddr_type = 0;
+		bool is_lpddr4 = false;
+
+		mem = of_find_node_by_type(NULL, "memory");
+		if (mem) {
+			if (!of_property_read_u32(mem, "ddr_device_type",
+						  &ddr_type) &&
+			    (ddr_type == 0x6 || ddr_type == 0x7))
+				is_lpddr4 = true;
+			of_node_put(mem);
+		}
+		if (is_lpddr4) {
+			pr_info_once("qcom_ubwc: SM8250 LPDDR4X detected (ddr_type=%#x), using highest_bank_bit=15\n",
+				     ddr_type);
+			return &sm8250_lpddr4_data;
+		}
 	}
 
 	return match->data;
