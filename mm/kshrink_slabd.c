@@ -55,6 +55,9 @@ struct async_slabd_parameter {
 	int shrink_slabd_runnable;
 } asp;
 
+/* Protects asp and the reference held on asp.shrink_slabd_memcg */
+static DEFINE_MUTEX(async_shrink_slab_mutex);
+
 static struct task_struct *shrink_slabd_tsk = NULL;
 static struct reclaim_state async_reclaim_state = {
 	.reclaimed_slab = 0,
@@ -62,16 +65,23 @@ static struct reclaim_state async_reclaim_state = {
 
 bool wakeup_shrink_slabd(gfp_t gfp_mask, int nid,
 				 struct mem_cgroup *memcg,
-				 int priority, struct reclaim_state *reclaim_state)
+				 int priority)
 {
 	if (unlikely(!kshrink_slabd_setup))
 		return false;
 
-	if (asp.shrink_slabd_runnable == 1)
+	/* Another task is queueing work, or kshrink_slabd is picking it up */
+	if (!mutex_trylock(&async_shrink_slab_mutex))
 		return true;
 
-	async_reclaim_state.reclaimed_slab = 0;
-	current->reclaim_state = reclaim_state = &async_reclaim_state;
+	if (asp.shrink_slabd_runnable == 1) {
+		mutex_unlock(&async_shrink_slab_mutex);
+		return true;
+	}
+
+	/* The memcg must stay around until kshrink_slabd is done with it */
+	if (memcg)
+		css_get(&memcg->css);
 
 	asp.shrink_slabd_gfp_mask = gfp_mask;
 	asp.shrink_slabd_nid = nid;
@@ -79,6 +89,8 @@ bool wakeup_shrink_slabd(gfp_t gfp_mask, int nid,
 	asp.shrink_slabd_priority = priority;
 
 	asp.shrink_slabd_runnable = 1;
+	mutex_unlock(&async_shrink_slab_mutex);
+
 	wake_up_interruptible(&shrink_slabd_wait);
 
 	return true;
@@ -140,11 +152,6 @@ static int kshrink_slabd_func(void *p)
 	set_freezable();
 
 	current->reclaim_state = &async_reclaim_state;
-	asp.shrink_slabd_gfp_mask = 0;
-	asp.shrink_slabd_nid = 0;
-	asp.shrink_slabd_memcg = NULL;
-	asp.shrink_slabd_priority = 0;
-	asp.shrink_slabd_runnable = 0;
 
 	while (!kthread_should_stop()) {
 		wait_event_freezable(shrink_slabd_wait,
@@ -152,14 +159,18 @@ static int kshrink_slabd_func(void *p)
 
 		set_kshrink_slabd_cpus();
 
+		mutex_lock(&async_shrink_slab_mutex);
+		async_reclaim_state.reclaimed_slab = 0;
 		gfp_mask = asp.shrink_slabd_gfp_mask;
 		nid = asp.shrink_slabd_nid;
 		priority = asp.shrink_slabd_priority;
 		memcg = asp.shrink_slabd_memcg;
+		asp.shrink_slabd_memcg = NULL;
+		asp.shrink_slabd_runnable = 0;
+		mutex_unlock(&async_shrink_slab_mutex);
 
 		shrink_slab(gfp_mask, nid, memcg, priority);
-
-		asp.shrink_slabd_runnable = 0;
+		mem_cgroup_put(memcg);
 	}
 	current->flags &= ~(PF_MEMALLOC | PF_SWAPWRITE | PF_KSWAPD);
 	current->reclaim_state = NULL;
