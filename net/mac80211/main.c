@@ -21,6 +21,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/bitmap.h>
 #include <linux/inetdevice.h>
+#include <linux/of.h>
 #include <net/net_namespace.h>
 #include <net/dropreason.h>
 #include <net/cfg80211.h>
@@ -1621,6 +1622,24 @@ int ieee80211_register_hw(struct ieee80211_hw *hw)
 		if (result)
 			wiphy_warn(local->hw.wiphy,
 				   "Failed to add default virtual iface\n");
+
+		if (of_machine_is_compatible("qcom,sm8250") &&
+		    (local->hw.wiphy->interface_modes &
+		     BIT(NL80211_IFTYPE_P2P_GO)) &&
+		    !(local->hw.wiphy->interface_modes &
+		      BIT(NL80211_IFTYPE_P2P_DEVICE)) &&
+		    local->hw.wiphy->n_addresses >= 2) {
+			struct vif_params p2p_params = {0};
+
+			result = ieee80211_if_add(local, "p2p0",
+						  NET_NAME_PREDICTABLE, NULL,
+						  NL80211_IFTYPE_STATION,
+						  &p2p_params);
+			if (result)
+				wiphy_warn(local->hw.wiphy,
+					   "Failed to add default p2p0 iface: %d\n",
+					   result);
+		}
 	}
 
 	wiphy_unlock(hw->wiphy);

@@ -9,6 +9,7 @@
 #include <linux/etherdevice.h>
 #include <linux/bitfield.h>
 #include <linux/inetdevice.h>
+#include <linux/of.h>
 #include <net/if_inet6.h>
 #include <net/ipv6.h>
 
@@ -6966,7 +6967,10 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
 			goto err_peer_del;
 		}
 
-		if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map)) {
+		if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map) &&
+		    !ar->regdom_set_by_user &&
+		    ar->vdev_id_11d_scan == ATH11K_11D_INVALID_VDEV_ID &&
+		    ar->state_11d == ATH11K_11D_IDLE) {
 			reinit_completion(&ar->completed_11d_scan);
 			ar->state_11d = ATH11K_11D_PREPARING;
 		}
@@ -7069,7 +7073,9 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
 		ath11k_warn(ab, "failed to stop spectral for vdev %i: %d\n",
 			    arvif->vdev_id, ret);
 
-	if (arvif->vdev_type == WMI_VDEV_TYPE_STA)
+	if (arvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	    (ar->vdev_id_11d_scan == arvif->vdev_id ||
+	     ar->num_created_vdevs <= 1))
 		ath11k_mac_11d_scan_stop(ar);
 
 	if (arvif->vdev_type == WMI_VDEV_TYPE_AP) {
@@ -7120,6 +7126,38 @@ err_vdev_del:
 	/* TODO: recalc traffic pause state based on the available vdevs */
 
 	mutex_unlock(&ar->conf_mutex);
+}
+
+static int ath11k_mac_op_change_interface(struct ieee80211_hw *hw,
+					  struct ieee80211_vif *vif,
+					  enum nl80211_iftype new_type,
+					  bool new_p2p)
+{
+	struct ath11k *ar = hw->priv;
+	enum nl80211_iftype old_type = vif->type;
+	bool old_p2p = vif->p2p;
+	int ret;
+
+	ath11k_dbg(ar->ab, ATH11K_DBG_MAC,
+		   "change interface %pM type %d->%d p2p %d->%d\n",
+		   vif->addr, old_type, new_type, old_p2p, new_p2p);
+
+	ath11k_mac_op_remove_interface(hw, vif);
+
+	vif->type = new_type;
+	vif->p2p = new_p2p;
+
+	ret = ath11k_mac_op_add_interface(hw, vif);
+	if (ret) {
+		ath11k_warn(ar->ab,
+			    "failed to change interface %pM to type %d p2p %d: %d\n",
+			    vif->addr, new_type, new_p2p, ret);
+		vif->type = old_type;
+		vif->p2p = old_p2p;
+		ath11k_mac_op_add_interface(hw, vif);
+	}
+
+	return ret;
 }
 
 /* FIXME: Has to be verified. */
@@ -9911,6 +9949,7 @@ static const struct ieee80211_ops ath11k_ops = {
 	.stop                           = ath11k_mac_op_stop,
 	.reconfig_complete              = ath11k_mac_op_reconfig_complete,
 	.add_interface                  = ath11k_mac_op_add_interface,
+	.change_interface		= ath11k_mac_op_change_interface,
 	.remove_interface		= ath11k_mac_op_remove_interface,
 	.update_vif_offload		= ath11k_mac_op_update_vif_offload,
 	.config                         = ath11k_mac_op_config,
@@ -10127,10 +10166,13 @@ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
 	struct ath11k_base *ab = ar->ab;
 	struct ieee80211_iface_combination *combinations;
 	struct ieee80211_iface_limit *limits;
+	u16 iface_modes = ar->hw->wiphy->interface_modes;
 	int n_limits, n_combos;
-	bool p2p;
+	bool p2p_dev, p2p_go_cli;
 
-	p2p = ab->hw_params.interface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
+	p2p_dev = iface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
+	p2p_go_cli = iface_modes & (BIT(NL80211_IFTYPE_P2P_CLIENT) |
+				    BIT(NL80211_IFTYPE_P2P_GO));
 
 	if (ab->hw_params.support_dual_stations)
 		n_combos = 2;
@@ -10141,7 +10183,7 @@ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
 	if (!combinations)
 		return -ENOMEM;
 
-	if (p2p)
+	if (p2p_dev)
 		n_limits = 3;
 	else
 		n_limits = 2;
@@ -10157,7 +10199,7 @@ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
 	limits[1].max = 16;
 	limits[1].types |= BIT(NL80211_IFTYPE_AP);
 	if (IS_ENABLED(CONFIG_MAC80211_MESH) &&
-	    ab->hw_params.interface_modes & BIT(NL80211_IFTYPE_MESH_POINT))
+	    iface_modes & BIT(NL80211_IFTYPE_MESH_POINT))
 		limits[1].types |= BIT(NL80211_IFTYPE_MESH_POINT);
 
 	combinations[0].limits = limits;
@@ -10184,9 +10226,12 @@ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
 		combinations[1].num_different_channels = 2;
 	}
 
-	if (p2p) {
-		limits[1].types |= BIT(NL80211_IFTYPE_P2P_CLIENT) |
-			BIT(NL80211_IFTYPE_P2P_GO);
+	if (p2p_go_cli)
+		limits[1].types |= iface_modes &
+				   (BIT(NL80211_IFTYPE_P2P_CLIENT) |
+				    BIT(NL80211_IFTYPE_P2P_GO));
+
+	if (p2p_dev) {
 		limits[2].max = 1;
 		limits[2].types |= BIT(NL80211_IFTYPE_P2P_DEVICE);
 	}
@@ -10312,16 +10357,18 @@ static int __ath11k_mac_register(struct ath11k *ar)
 	ath11k_mac_setup_ht_vht_cap(ar, cap, &ht_cap);
 	ath11k_mac_setup_he_cap(ar, cap);
 
+	ar->hw->wiphy->available_antennas_rx = cap->rx_chain_mask;
+	ar->hw->wiphy->available_antennas_tx = cap->tx_chain_mask;
+
+	ar->hw->wiphy->interface_modes = ab->hw_params.interface_modes;
+	if (of_machine_is_compatible("qcom,sm8250"))
+		ar->hw->wiphy->interface_modes &= ~BIT(NL80211_IFTYPE_P2P_DEVICE);
+
 	ret = ath11k_mac_setup_iface_combinations(ar);
 	if (ret) {
 		ath11k_err(ar->ab, "failed to setup interface combinations: %d\n", ret);
 		goto err_free_channels;
 	}
-
-	ar->hw->wiphy->available_antennas_rx = cap->rx_chain_mask;
-	ar->hw->wiphy->available_antennas_tx = cap->tx_chain_mask;
-
-	ar->hw->wiphy->interface_modes = ab->hw_params.interface_modes;
 
 	if (ab->hw_params.single_pdev_only && ar->supports_6ghz)
 		ieee80211_hw_set(ar->hw, SINGLE_SCAN_ON_ALL_BANDS);
