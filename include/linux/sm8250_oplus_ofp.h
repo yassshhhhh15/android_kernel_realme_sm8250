@@ -5,12 +5,18 @@
 #include <linux/notifier.h>
 #include <linux/types.h>
 
+struct drm_connector;
+
 #define FP_ID_MAX_LENGTH		60
 #define MAX_ID_AMOUNT			3
 #define MAX_MESSAGE_SIZE		128
 
 #define FP_DIRVER_NETLINK		1
 #define FP_DRIVER_INTERRUPT		2
+
+#define OPLUS_DISPLAY_POWER_OFF		0
+#define OPLUS_DISPLAY_POWER_DOZE	1
+#define OPLUS_DISPLAY_POWER_ON		2
 
 enum fp_vendor {
 	FP_FPC_1022 = 0,
@@ -82,6 +88,29 @@ enum sm8250_ofp_event {
 	SM8250_OFP_SCR_ON = 3,
 };
 
+struct oplus_display_bl_alpha {
+	u32 brightness;
+	u32 alpha;
+};
+
+struct oplus_display_panel_desc {
+	const char *version;
+	const char *manufacture;
+	const char *panel_name;
+	u32 max_brightness;
+	u32 bpp;
+	u32 dsc_enabled;
+	u32 fps;
+	const struct oplus_display_bl_alpha *fod_lut;
+	size_t fod_lut_len;
+	struct drm_connector *(*get_connector)(void *priv);
+	bool (*is_prepared)(void *priv);
+	bool (*is_hbm_active)(void *priv);
+	int (*set_hbm)(void *priv, bool enable);
+	u32 (*get_brightness)(void *priv);
+	int (*set_brightness)(void *priv, u32 val);
+};
+
 typedef int (*opticalfp_handler)(struct fp_underscreen_info *tp_info);
 
 #if IS_ENABLED(CONFIG_SM8250_GOODIX_FP)
@@ -111,9 +140,16 @@ static inline int sm8250_ofp_unregister_client(struct notifier_block *nb) { retu
 static inline void sm8250_ofp_notify(unsigned long event) {}
 #endif
 
-#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_AMB655X)
+#if IS_ENABLED(CONFIG_DRM_OPLUS_DISPLAY_OFP)
+int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, void *priv);
+void oplus_display_unregister_panel(void *priv);
+void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
 #else
+static inline int oplus_display_register_panel(const struct oplus_display_panel_desc *desc,
+					       void *priv) { return 0; }
+static inline void oplus_display_unregister_panel(void *priv) {}
+static inline void oplus_display_set_power_status(int status) {}
 static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 					  u32 *dim_alpha)
 {

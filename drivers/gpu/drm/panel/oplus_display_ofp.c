@@ -1,0 +1,723 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Panel-agnostic OPLUS /dev/oplus_display ioctl bridge, /sys/kernel/oplus_display
+ * sysfs nodes, and optical fingerprint (OFP) HW dim-layer state machine for SM8250.
+ */
+
+#include <linux/compat.h>
+#include <linux/delay.h>
+#include <linux/fs.h>
+#include <linux/ioctl.h>
+#include <linux/ktime.h>
+#include <linux/miscdevice.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/sm8250_oplus_ofp.h>
+#include <linux/string.h>
+#include <linux/sysfs.h>
+#include <linux/uaccess.h>
+#include <linux/uidgid.h>
+
+#include <drm/drm_atomic.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
+#include <drm/drm_modeset_lock.h>
+#include <drm/drm_vblank.h>
+
+static DEFINE_MUTEX(oplus_disp_lock);
+static DEFINE_MUTEX(oplus_ofp_ctrl_lock);
+
+static const struct oplus_display_panel_desc *g_panel_desc;
+static void *g_panel_priv;
+static struct kobject *oplus_disp_kobj;
+static bool oplus_disp_misc_registered;
+
+static int oplus_kernel_power_status = OPLUS_DISPLAY_POWER_OFF;
+static int oplus_request_power_status;
+static unsigned int oplus_hbm_mode;
+static unsigned int oplus_hbm_max;
+static unsigned int oplus_dimlayer_hbm;
+static unsigned int oplus_panel_alpha;
+static unsigned int oplus_dimlayer_bl_en;
+static unsigned int oplus_closebl_flag;
+static unsigned int oplus_seed_mode;
+static unsigned int oplus_aod_light_mode;
+static unsigned int oplus_shutdownflag;
+static unsigned int oplus_fp_type = 0x04;
+static unsigned int oplus_longrui_aod;
+static bool oplus_ui_ready_sent;
+static bool oplus_fp_pressed;
+static bool oplus_fod_dim_active;
+
+static int oplus_interpolate(int x, int xa, int xb, int ya, int yb)
+{
+	int bf, factor, plus;
+
+	if (xb == xa)
+		return ya;
+	bf = 2 * (yb - ya) * (x - xa) / (xb - xa);
+	factor = bf / 2;
+	plus = bf % 2;
+	return ya + factor + plus;
+}
+
+static u32 oplus_get_brightness(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+
+	if (!desc || !desc->get_brightness)
+		return 0;
+	return desc->get_brightness(priv);
+}
+
+static bool oplus_is_hbm_active(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+
+	if (!desc || !desc->is_hbm_active)
+		return false;
+	return desc->is_hbm_active(priv);
+}
+
+static unsigned int oplus_bl_to_alpha(unsigned int brightness)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	unsigned int override_alpha = READ_ONCE(oplus_panel_alpha);
+	size_t i, n;
+	int alpha;
+
+	if (override_alpha)
+		return min(override_alpha, 255U);
+	if (!desc || !desc->fod_lut || !desc->fod_lut_len)
+		return 0;
+
+	n = desc->fod_lut_len;
+	for (i = 0; i < n; i++) {
+		if (desc->fod_lut[i].brightness >= brightness)
+			break;
+	}
+	if (i == 0)
+		alpha = desc->fod_lut[0].alpha;
+	else if (i >= n)
+		alpha = desc->fod_lut[n - 1].alpha;
+	else
+		alpha = oplus_interpolate((int)brightness,
+					  (int)desc->fod_lut[i - 1].brightness,
+					  (int)desc->fod_lut[i].brightness,
+					  (int)desc->fod_lut[i - 1].alpha,
+					  (int)desc->fod_lut[i].alpha);
+
+	return clamp(alpha, 0, 255);
+}
+
+static unsigned int oplus_get_dim_alpha(void)
+{
+	if (!READ_ONCE(g_panel_desc) ||
+	    (!oplus_is_hbm_active() && !READ_ONCE(oplus_fod_dim_active)) ||
+	    READ_ONCE(oplus_kernel_power_status) != OPLUS_DISPLAY_POWER_ON)
+		return 0;
+	return oplus_bl_to_alpha(oplus_get_brightness());
+}
+
+void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha)
+{
+	bool pressed = READ_ONCE(oplus_fp_pressed);
+	bool dim = READ_ONCE(oplus_fod_dim_active) &&
+		   READ_ONCE(oplus_kernel_power_status) == OPLUS_DISPLAY_POWER_ON;
+
+	if (fp_pressed)
+		*fp_pressed = pressed;
+	if (dim_active)
+		*dim_active = dim;
+	if (dim_alpha)
+		*dim_alpha = dim ? oplus_bl_to_alpha(oplus_get_brightness()) : 0;
+}
+EXPORT_SYMBOL_GPL(sm8250_ofp_get_fod_dim);
+
+static unsigned int oplus_get_dim_dc_alpha(void)
+{
+	if (!READ_ONCE(g_panel_desc) || oplus_is_hbm_active() ||
+	    READ_ONCE(oplus_kernel_power_status) != OPLUS_DISPLAY_POWER_ON)
+		return 0;
+	if (!READ_ONCE(oplus_dimlayer_bl_en))
+		return 0;
+	return oplus_bl_to_alpha(oplus_get_brightness());
+}
+
+static void oplus_wait_vblanks(unsigned int count)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	struct drm_connector *conn = (desc && desc->get_connector) ? desc->get_connector(priv) : NULL;
+	struct drm_crtc *crtc = NULL;
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	int ret;
+
+	if (!count)
+		return;
+	if (!conn || !conn->dev) {
+		msleep(count * 9);
+		return;
+	}
+
+	drm_modeset_acquire_init(&acquire_ctx, 0);
+retry:
+	ret = drm_modeset_lock(&conn->dev->mode_config.connection_mutex, &acquire_ctx);
+	if (ret == -EDEADLK) {
+		drm_modeset_backoff(&acquire_ctx);
+		goto retry;
+	}
+	if (!ret && conn->state && conn->state->crtc &&
+	    conn->state->crtc->state && conn->state->crtc->state->active)
+		crtc = conn->state->crtc;
+	drm_modeset_drop_locks(&acquire_ctx);
+	drm_modeset_acquire_fini(&acquire_ctx);
+
+	if (!crtc || drm_crtc_vblank_get(crtc)) {
+		msleep(count * 9);
+		return;
+	}
+	while (count--)
+		drm_crtc_wait_one_vblank(crtc);
+	drm_crtc_vblank_put(crtc);
+}
+
+static void oplus_commit_crtc(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	struct drm_connector *conn = (desc && desc->get_connector) ? desc->get_connector(priv) : NULL;
+	struct drm_device *dev;
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int ret;
+
+	if (!conn || !conn->dev)
+		return;
+	dev = conn->dev;
+
+	drm_modeset_acquire_init(&acquire_ctx, 0);
+retry:
+	ret = drm_modeset_lock(&dev->mode_config.connection_mutex, &acquire_ctx);
+	if (ret == -EDEADLK) {
+		drm_modeset_backoff(&acquire_ctx);
+		goto retry;
+	}
+	if (ret)
+		goto out_fini;
+
+	crtc = conn->state ? conn->state->crtc : NULL;
+	if (!crtc)
+		goto out_drop;
+
+	state = drm_atomic_state_alloc(dev);
+	if (!state)
+		goto out_drop;
+	state->acquire_ctx = &acquire_ctx;
+
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	if (IS_ERR(crtc_state)) {
+		ret = PTR_ERR(crtc_state);
+		drm_atomic_state_put(state);
+		if (ret == -EDEADLK) {
+			drm_modeset_backoff(&acquire_ctx);
+			goto retry;
+		}
+		goto out_drop;
+	}
+
+	if (!crtc_state->active || !crtc_state->enable) {
+		drm_atomic_state_put(state);
+		goto out_drop;
+	}
+
+	ret = drm_atomic_commit(state);
+	drm_atomic_state_put(state);
+	if (ret == -EDEADLK) {
+		drm_modeset_backoff(&acquire_ctx);
+		goto retry;
+	}
+
+out_drop:
+	drm_modeset_drop_locks(&acquire_ctx);
+out_fini:
+	drm_modeset_acquire_fini(&acquire_ctx);
+}
+
+static void oplus_apply_ofp_state_locked(bool commit_planes)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	bool want_dim = (READ_ONCE(oplus_dimlayer_hbm) != 0) || READ_ONCE(oplus_fp_pressed);
+	bool want_hbm = want_dim || (READ_ONCE(oplus_hbm_mode) != 0);
+	bool cur_dim = READ_ONCE(oplus_fod_dim_active);
+	bool cur_hbm = oplus_is_hbm_active();
+	bool prepared = (desc && desc->is_prepared) ? desc->is_prepared(priv) : false;
+	ktime_t t0 = ktime_get();
+
+	if (!desc || !prepared) {
+		if (!want_dim && cur_dim)
+			WRITE_ONCE(oplus_fod_dim_active, false);
+		return;
+	}
+
+	if (want_hbm && !cur_hbm) {
+		oplus_wait_vblanks(1);
+		if (desc->set_hbm)
+			desc->set_hbm(priv, true);
+		if (want_dim && !cur_dim) {
+			WRITE_ONCE(oplus_fod_dim_active, true);
+			oplus_commit_crtc();
+			commit_planes = false;
+		}
+		pr_info("oplus_ofp: HBM_ENTER bl=%u alpha=%u dim=%d fp=%d dt=%lldus\n",
+			oplus_get_brightness(), oplus_get_dim_alpha(),
+			want_dim, READ_ONCE(oplus_fp_pressed),
+			ktime_us_delta(ktime_get(), t0));
+	} else if (!want_hbm && cur_hbm) {
+		if (desc->set_hbm)
+			desc->set_hbm(priv, false);
+		if (!want_dim && cur_dim) {
+			WRITE_ONCE(oplus_fod_dim_active, false);
+			oplus_commit_crtc();
+			commit_planes = false;
+		}
+		pr_info("oplus_ofp: HBM_EXIT bl=%u dim=%d fp=%d dt=%lldus\n",
+			oplus_get_brightness(), want_dim,
+			READ_ONCE(oplus_fp_pressed),
+			ktime_us_delta(ktime_get(), t0));
+	} else if (want_dim != cur_dim) {
+		WRITE_ONCE(oplus_fod_dim_active, want_dim);
+		oplus_commit_crtc();
+		commit_planes = false;
+	}
+
+	if (commit_planes)
+		oplus_commit_crtc();
+}
+
+static void oplus_ofp_set_dimlayer_hbm(unsigned int val)
+{
+	val = !!val;
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	WRITE_ONCE(oplus_dimlayer_hbm, val);
+	oplus_apply_ofp_state_locked(false);
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+}
+
+static void oplus_ofp_set_hbm_mode(unsigned int val)
+{
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	WRITE_ONCE(oplus_hbm_mode, val);
+	oplus_apply_ofp_state_locked(false);
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+}
+
+static void oplus_ofp_set_fp_press(bool pressed)
+{
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	if (pressed) {
+		WRITE_ONCE(oplus_fp_pressed, true);
+		oplus_apply_ofp_state_locked(true);
+		oplus_wait_vblanks(1);
+
+		mutex_lock(&oplus_disp_lock);
+		if (!oplus_ui_ready_sent) {
+			oplus_ui_ready_sent = true;
+			mutex_unlock(&oplus_disp_lock);
+			sm8250_ofp_notify(SM8250_OFP_UI_READY);
+		} else {
+			mutex_unlock(&oplus_disp_lock);
+		}
+	} else {
+		mutex_lock(&oplus_disp_lock);
+		if (oplus_ui_ready_sent) {
+			oplus_ui_ready_sent = false;
+			mutex_unlock(&oplus_disp_lock);
+			sm8250_ofp_notify(SM8250_OFP_UI_DISAPPEAR);
+		} else {
+			mutex_unlock(&oplus_disp_lock);
+		}
+		WRITE_ONCE(oplus_fp_pressed, false);
+		oplus_apply_ofp_state_locked(true);
+	}
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+}
+
+void oplus_display_set_power_status(int status)
+{
+	mutex_lock(&oplus_disp_lock);
+	oplus_kernel_power_status = status;
+	if (status == OPLUS_DISPLAY_POWER_OFF) {
+		WRITE_ONCE(oplus_dimlayer_hbm, 0);
+		WRITE_ONCE(oplus_fp_pressed, false);
+		WRITE_ONCE(oplus_fod_dim_active, false);
+		if (oplus_ui_ready_sent) {
+			oplus_ui_ready_sent = false;
+			mutex_unlock(&oplus_disp_lock);
+			sm8250_ofp_notify(SM8250_OFP_UI_DISAPPEAR);
+			sm8250_ofp_notify(SM8250_OFP_SCR_OFF);
+			return;
+		}
+		mutex_unlock(&oplus_disp_lock);
+		sm8250_ofp_notify(SM8250_OFP_SCR_OFF);
+		return;
+	}
+	mutex_unlock(&oplus_disp_lock);
+	if (status == OPLUS_DISPLAY_POWER_ON)
+		sm8250_ofp_notify(SM8250_OFP_SCR_ON);
+}
+EXPORT_SYMBOL_GPL(oplus_display_set_power_status);
+
+static ssize_t power_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	int ks, rs;
+
+	mutex_lock(&oplus_disp_lock);
+	ks = oplus_kernel_power_status;
+	rs = oplus_request_power_status;
+	mutex_unlock(&oplus_disp_lock);
+	return sysfs_emit(buf, "kernel power :%d   request power :%d\n", ks, rs);
+}
+
+static ssize_t power_status_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	int val;
+
+	if (kstrtoint(buf, 10, &val) || val < 0 || val > 6)
+		return -EINVAL;
+	mutex_lock(&oplus_disp_lock);
+	oplus_request_power_status = val;
+	mutex_unlock(&oplus_disp_lock);
+	return count;
+}
+
+static ssize_t hbm_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_hbm_mode));
+}
+
+static ssize_t hbm_store(struct kobject *kobj, struct kobj_attribute *attr,
+			 const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+	oplus_ofp_set_hbm_mode(val);
+	return count;
+}
+
+static ssize_t dimlayer_hbm_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_dimlayer_hbm));
+}
+
+static ssize_t dimlayer_hbm_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+	oplus_ofp_set_dimlayer_hbm(val);
+	return count;
+}
+
+static ssize_t notify_fppress_store(struct kobject *kobj, struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
+	oplus_ofp_set_fp_press(val != 0);
+	return count;
+}
+
+static ssize_t notify_fppress_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_ui_ready_sent) ? 1 : 0);
+}
+
+#define OPLUS_DISP_U32_ATTR(_name, _var) \
+static ssize_t _name##_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf) \
+{ return sysfs_emit(buf, "%u\n", READ_ONCE(_var)); } \
+static ssize_t _name##_store(struct kobject *kobj, struct kobj_attribute *attr, \
+			     const char *buf, size_t count) \
+{ unsigned int v; if (kstrtouint(buf, 10, &v)) return -EINVAL; WRITE_ONCE(_var, v); return count; } \
+static struct kobj_attribute oplus_attr_##_name = __ATTR(_name, 0664, _name##_show, _name##_store)
+
+static ssize_t max_brightness_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+
+	return sysfs_emit(buf, "%u\n", desc ? desc->max_brightness : 2047U);
+}
+
+static ssize_t panel_pwr_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(oplus_kernel_power_status));
+}
+
+static ssize_t esd_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "0\n");
+}
+
+static ssize_t dim_alpha_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", oplus_get_dim_alpha());
+}
+
+static ssize_t dim_alpha_store(struct kobject *kobj, struct kobj_attribute *attr,
+			       const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(oplus_panel_alpha, val);
+	return count;
+}
+
+static ssize_t dim_dc_alpha_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", oplus_get_dim_dc_alpha());
+}
+
+static struct kobj_attribute oplus_attr_power_status = __ATTR(power_status, 0664, power_status_show, power_status_store);
+static struct kobj_attribute oplus_attr_hbm = __ATTR(hbm, 0664, hbm_show, hbm_store);
+static struct kobj_attribute oplus_attr_dimlayer_hbm = __ATTR(dimlayer_hbm, 0664, dimlayer_hbm_show, dimlayer_hbm_store);
+static struct kobj_attribute oplus_attr_notify_fppress = __ATTR(notify_fppress, 0664, notify_fppress_show, notify_fppress_store);
+static struct kobj_attribute oplus_attr_dim_alpha = __ATTR(dim_alpha, 0664, dim_alpha_show, dim_alpha_store);
+static struct kobj_attribute oplus_attr_dim_dc_alpha = __ATTR(dim_dc_alpha, 0664, dim_dc_alpha_show, dim_alpha_store);
+static struct kobj_attribute oplus_attr_max_brightness = __ATTR(max_brightness, 0444, max_brightness_show, NULL);
+static struct kobj_attribute oplus_attr_panel_pwr = __ATTR(panel_pwr, 0444, panel_pwr_show, NULL);
+static struct kobj_attribute oplus_attr_esd_status = __ATTR(esd_status, 0444, esd_status_show, NULL);
+
+OPLUS_DISP_U32_ATTR(dimlayer_bl_en, oplus_dimlayer_bl_en);
+OPLUS_DISP_U32_ATTR(seed, oplus_seed_mode);
+OPLUS_DISP_U32_ATTR(aod_light_mode_set, oplus_aod_light_mode);
+OPLUS_DISP_U32_ATTR(shutdownflag, oplus_shutdownflag);
+
+static struct attribute *oplus_disp_attrs[] = {
+	&oplus_attr_power_status.attr, &oplus_attr_hbm.attr,
+	&oplus_attr_dimlayer_hbm.attr, &oplus_attr_notify_fppress.attr,
+	&oplus_attr_dim_alpha.attr, &oplus_attr_dim_dc_alpha.attr,
+	&oplus_attr_dimlayer_bl_en.attr, &oplus_attr_max_brightness.attr,
+	&oplus_attr_seed.attr, &oplus_attr_aod_light_mode_set.attr,
+	&oplus_attr_panel_pwr.attr, &oplus_attr_esd_status.attr,
+	&oplus_attr_shutdownflag.attr, NULL,
+};
+
+struct oplus_panel_info_uapi {
+	char version[32];
+	char manufacture[32];
+};
+
+struct oplus_panel_name_uapi {
+	char name[50];
+};
+
+static int oplus_disp_open(struct inode *inode, struct file *filp)
+{
+	return 0;
+}
+
+static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	void __user *argp = (void __user *)arg;
+	unsigned int nr = _IOC_NR(cmd);
+	u32 val = 0;
+
+	if (_IOC_TYPE(cmd) != 'o')
+		return -ENOTTY;
+
+	switch (nr) {
+	case 0x03:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_seed_mode, val); return 0;
+	case 0x04:
+		val = READ_ONCE(oplus_seed_mode);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x08:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_aod_light_mode, val); return 0;
+	case 0x09:
+		val = READ_ONCE(oplus_aod_light_mode);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x0A:
+		return 0;
+	case 0x0B: case 0x2F: case 0x38:
+		val = desc ? desc->max_brightness : 2047U;
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x0C: {
+		struct oplus_panel_info_uapi info = {};
+		strscpy(info.version, (desc && desc->version) ? desc->version : "unknown", sizeof(info.version));
+		strscpy(info.manufacture, (desc && desc->manufacture) ? desc->manufacture : "unknown", sizeof(info.manufacture));
+		return copy_to_user(argp, &info, sizeof(info)) ? -EFAULT : 0;
+	}
+	case 0x0D:
+		val = 0; return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x0F:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		oplus_ofp_set_hbm_mode(val); return 0;
+	case 0x10:
+		val = READ_ONCE(oplus_hbm_mode);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x11: case 0x13:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_panel_alpha, val); return 0;
+	case 0x12:
+		val = oplus_get_dim_alpha();
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x14:
+		val = oplus_get_dim_dc_alpha();
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x17:
+		val = desc ? desc->dsc_enabled : 1;
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x18:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		mutex_lock(&oplus_disp_lock); oplus_request_power_status = (int)val; mutex_unlock(&oplus_disp_lock);
+		return 0;
+	case 0x19:
+		val = (u32)READ_ONCE(oplus_kernel_power_status);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x1B:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_closebl_flag, val); return 0;
+	case 0x1C:
+		val = READ_ONCE(oplus_closebl_flag);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x1F:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		oplus_ofp_set_dimlayer_hbm(val); return 0;
+	case 0x20:
+		val = READ_ONCE(oplus_dimlayer_hbm);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x21:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_dimlayer_bl_en, val); return 0;
+	case 0x22:
+		val = READ_ONCE(oplus_dimlayer_bl_en);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x29:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		oplus_ofp_set_fp_press(val != 0); return 0;
+	case 0x2A:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		if (desc && desc->set_brightness)
+			desc->set_brightness(priv, min(val, desc->max_brightness));
+		return 0;
+	case 0x2B:
+		val = oplus_get_brightness();
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x2C: case 0x59: case 0x5B:
+		return 0;
+	case 0x2D: case 0x5A: case 0x5C: case 0x69:
+		val = 0; return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x3B:
+		val = desc ? desc->bpp : 8;
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x3C: {
+		struct oplus_panel_name_uapi pname = {};
+		strscpy(pname.name, (desc && desc->panel_name) ? desc->panel_name : "unknown", sizeof(pname.name));
+		return copy_to_user(argp, &pname, sizeof(pname)) ? -EFAULT : 0;
+	}
+	case 0x64:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_fp_type, val); return 0;
+	case 0x65:
+		val = READ_ONCE(oplus_fp_type);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x70:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_hbm_max, val); return 0;
+	case 0x71:
+		val = READ_ONCE(oplus_hbm_max);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0xBC:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_shutdownflag, val); return 0;
+	case 0xBD:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_longrui_aod, val); return 0;
+	case 0xBE:
+		val = READ_ONCE(oplus_longrui_aod);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0xBF:
+		val = desc ? desc->fps : 120;
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	default:
+		pr_debug("oplus_ofp: unhandled ioctl nr=%#x cmd=%#x\n", nr, cmd);
+		return -ENOTTY;
+	}
+}
+
+static const struct file_operations oplus_disp_fops = {
+	.owner = THIS_MODULE,
+	.open = oplus_disp_open,
+	.unlocked_ioctl = oplus_disp_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
+static struct miscdevice oplus_disp_miscdev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "oplus_display",
+	.mode = 0666,
+	.fops = &oplus_disp_fops,
+};
+
+int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, void *priv)
+{
+	int i;
+
+	mutex_lock(&oplus_disp_lock);
+	WRITE_ONCE(g_panel_priv, priv);
+	WRITE_ONCE(g_panel_desc, desc);
+
+	if (!oplus_disp_kobj) {
+		struct kobject *kobj = kobject_create_and_add("oplus_display", kernel_kobj);
+		if (kobj) {
+			for (i = 0; oplus_disp_attrs[i]; i++) {
+				if (!sysfs_create_file(kobj, oplus_disp_attrs[i]))
+					sysfs_file_change_owner(kobj, oplus_disp_attrs[i]->name,
+								KUIDT_INIT(1000), KGIDT_INIT(1003));
+			}
+			oplus_disp_kobj = kobj;
+		}
+	}
+
+	if (!oplus_disp_misc_registered) {
+		if (!misc_register(&oplus_disp_miscdev))
+			oplus_disp_misc_registered = true;
+		else
+			pr_err("oplus_ofp: failed to register /dev/oplus_display\n");
+	}
+	mutex_unlock(&oplus_disp_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(oplus_display_register_panel);
+
+void oplus_display_unregister_panel(void *priv)
+{
+	mutex_lock(&oplus_disp_lock);
+	if (g_panel_priv == priv) {
+		WRITE_ONCE(g_panel_desc, NULL);
+		WRITE_ONCE(g_panel_priv, NULL);
+	}
+	mutex_unlock(&oplus_disp_lock);
+}
+EXPORT_SYMBOL_GPL(oplus_display_unregister_panel);
+
+MODULE_DESCRIPTION("Shared OPLUS /dev/oplus_display and OFP HW dim-layer bridge");
+MODULE_LICENSE("GPL");
