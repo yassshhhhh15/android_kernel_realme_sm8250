@@ -81,3 +81,4 @@ obj-$(CONFIG_PKVM_IOMMU_TEMPLATE)  += pkvm-iommu-temp/
 obj-$(CONFIG_OPLUS_KMSG_WB)	+= oplus_kmsg_wb.o
 obj-$(CONFIG_OPLUS_MANIFEST)	+= oplus_manifest.o
 obj-$(CONFIG_SM8250_BTPOWER)	+= sm8250_btpower.o
+obj-$(CONFIG_SM8250_SSC)	+= sm8250_ssc.o

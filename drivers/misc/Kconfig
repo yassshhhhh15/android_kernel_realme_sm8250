@@ -708,4 +708,12 @@ config SM8250_BTPOWER
 	  Exposes /dev/btpower and rfkill control backed by mainline
 	  pwrseq-qcom-wcn for legacy Android QTI Bluetooth HALs on SM8250.
 
+config SM8250_SSC
+	bool "SM8250 OPLUS SSC sensor SMEM, power rails, and /dev/sensors"
+	depends on QCOM_SMEM && REGULATOR
+	help
+	  Populates SMEM_SENSOR (item 130, 6792B) per oplus,dtsi_no project
+	  before SLPI boot, enables sensor LDO rails, and exposes /dev/sensors
+	  slow-timer ioctl for Android QTI sensor HALs.
+
 endmenu
