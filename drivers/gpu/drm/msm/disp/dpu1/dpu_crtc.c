@@ -12,6 +12,7 @@
 #include <linux/ktime.h>
 #include <linux/bits.h>
 #include <linux/of.h>
+#include <linux/sm8250_oplus_ofp.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
@@ -323,6 +324,7 @@ static bool dpu_crtc_get_scanout_position(struct drm_crtc *crtc,
 
 static void _dpu_crtc_setup_blend_cfg(struct dpu_crtc_mixer *mixer,
 				      struct dpu_plane_state *pstate,
+				      enum dpu_stage stage,
 				      const struct msm_format *format,
 				      const struct dpu_mdss_version *mdss_ver)
 {
@@ -369,7 +371,7 @@ static void _dpu_crtc_setup_blend_cfg(struct dpu_crtc_mixer *mixer,
 		}
 	}
 
-	lm->ops.setup_blend_config(lm, pstate->stage,
+	lm->ops.setup_blend_config(lm, stage,
 				fg_alpha, bg_alpha, blend_op);
 
 	DRM_DEBUG_ATOMIC("format:%p4cc, alpha_en:%u blend_op:0x%x\n",
@@ -453,12 +455,43 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	struct dpu_hw_ctl *ctl = mixer->lm_ctl;
 	u32 lm_idx;
 	bool bg_alpha_enable = false;
+	bool fp_pressed = false;
+	bool fod_dim_active = false;
+	u32 fod_dim_alpha = 0;
+	enum dpu_stage dim_stage = DPU_STAGE_MAX;
+	enum dpu_stage max_stage = DPU_STAGE_BASE;
 	DECLARE_BITMAP(active_fetch, SSPP_MAX);
 	DECLARE_BITMAP(active_pipes, SSPP_MAX);
 
 	memset(active_fetch, 0, sizeof(active_fetch));
 	memset(active_pipes, 0, sizeof(active_pipes));
+
+	sm8250_ofp_get_fod_dim(&fp_pressed, &fod_dim_active, &fod_dim_alpha);
+
+	if (fod_dim_active) {
+		drm_atomic_crtc_for_each_plane(plane, crtc) {
+			state = plane->state;
+			if (!state || !state->visible)
+				continue;
+			pstate = to_dpu_plane_state(state);
+			if (pstate->plane_cust == 2 && !fp_pressed)
+				continue;
+			if (pstate->stage > max_stage)
+				max_stage = pstate->stage;
+			if ((pstate->plane_cust == 1 || pstate->plane_cust == 2) &&
+			    pstate->stage < dim_stage)
+				dim_stage = pstate->stage;
+		}
+		if (dim_stage == DPU_STAGE_MAX)
+			dim_stage = max_stage + 1;
+		if (max_stage + 1 > mixer[0].hw_lm->cap->sblk->maxblendstages ||
+		    dim_stage > mixer[0].hw_lm->cap->sblk->maxblendstages)
+			fod_dim_active = false;
+	}
+
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
+		enum dpu_stage stage;
+
 		state = plane->state;
 		if (!state)
 			continue;
@@ -467,18 +500,26 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 			continue;
 
 		pstate = to_dpu_plane_state(state);
+		/* Skip OnScreenFingerprintPressedIcon (PLANE_CUST=2) when finger is not pressed */
+		if (pstate->plane_cust == 2 && !fp_pressed)
+			continue;
+
+		stage = pstate->stage;
+		if (fod_dim_active && stage >= dim_stage)
+			stage++;
+
 		fb = state->fb;
 
 		format = msm_framebuffer_format(pstate->base.fb);
 
-		if (pstate->stage == DPU_STAGE_BASE && format->alpha_enable)
+		if (stage == DPU_STAGE_BASE && format->alpha_enable)
 			bg_alpha_enable = true;
 
 		set_bit(pstate->pipe.sspp->idx, active_fetch);
 		set_bit(pstate->pipe.sspp->idx, active_pipes);
 		_dpu_crtc_blend_setup_pipe(crtc, plane,
 					   mixer, cstate->num_mixers,
-					   pstate->stage,
+					   stage,
 					   format, fb ? fb->modifier : 0,
 					   &pstate->pipe, 0, stage_cfg);
 
@@ -487,21 +528,36 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 			set_bit(pstate->r_pipe.sspp->idx, active_pipes);
 			_dpu_crtc_blend_setup_pipe(crtc, plane,
 						   mixer, cstate->num_mixers,
-						   pstate->stage,
+						   stage,
 						   format, fb ? fb->modifier : 0,
 						   &pstate->r_pipe, 1, stage_cfg);
 		}
 
 		/* blend config update */
 		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
-			_dpu_crtc_setup_blend_cfg(mixer + lm_idx, pstate, format,
+			_dpu_crtc_setup_blend_cfg(mixer + lm_idx, pstate, stage, format,
 						  ctl->mdss_ver);
 
 			if (bg_alpha_enable && !format->alpha_enable)
 				mixer[lm_idx].mixer_op_mode = 0;
 			else
 				mixer[lm_idx].mixer_op_mode |=
-						1 << pstate->stage;
+						1 << stage;
+		}
+	}
+
+	if (fod_dim_active) {
+		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
+			const struct drm_rect *lm_roi = &cstate->lm_bounds[lm_idx];
+			struct dpu_hw_mixer *hw_lm = mixer[lm_idx].hw_lm;
+
+			if (!hw_lm->ops.setup_dim_layer || !drm_rect_visible(lm_roi))
+				continue;
+			hw_lm->ops.setup_dim_layer(hw_lm, dim_stage,
+						   drm_rect_width(lm_roi),
+						   drm_rect_height(lm_roi),
+						   fod_dim_alpha);
+			mixer[lm_idx].mixer_op_mode |= 1 << dim_stage;
 		}
 	}
 
@@ -543,6 +599,8 @@ static void _dpu_crtc_blend_setup(struct drm_crtc *crtc)
 
 		if (mixer[i].hw_lm->ops.clear_all_blendstages)
 			mixer[i].hw_lm->ops.clear_all_blendstages(mixer[i].hw_lm);
+		if (mixer[i].hw_lm->ops.clear_dim_layer)
+			mixer[i].hw_lm->ops.clear_dim_layer(mixer[i].hw_lm);
 	}
 
 	/* initialize stage cfg */

@@ -45,6 +45,7 @@ struct dpu_plane_state {
 	u64 plane_clk;
 
 	bool needs_dirtyfb;
+	u32 plane_cust;
 
 	struct dpu_hw_fmt_layout layout;
 };

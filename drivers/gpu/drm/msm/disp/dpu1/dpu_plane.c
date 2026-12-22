@@ -90,6 +90,7 @@ struct dpu_plane {
 	bool is_rt_pipe;
 	const struct dpu_mdss_cfg *catalog;
 	struct drm_property *sde_alpha;
+	struct drm_property *sde_plane_cust;
 };
 
 static const uint64_t supported_format_modifiers[] = {
@@ -1607,6 +1608,8 @@ static void dpu_plane_atomic_print_state(struct drm_printer *p,
 	const struct dpu_sw_pipe_cfg *r_pipe_cfg = &pstate->r_pipe_cfg;
 
 	drm_printf(p, "\tstage=%d\n", pstate->stage);
+	if (pstate->plane_cust)
+		drm_printf(p, "\tplane_cust=%u\n", pstate->plane_cust);
 
 	if (pipe->sspp) {
 		drm_printf(p, "\tsspp[0]=%s\n", pipe->sspp->cap->name);
@@ -1699,22 +1702,38 @@ static int dpu_plane_atomic_set_property(struct drm_plane *plane,
 					 struct drm_plane_state *state,
 					 struct drm_property *property, u64 val)
 {
-	if (property != to_dpu_plane(plane)->sde_alpha || val > U8_MAX)
-		return -EINVAL;
+	struct dpu_plane *pdpu = to_dpu_plane(plane);
 
-	state->alpha = val * SM8250_ALPHA_SCALE;
-	return 0;
+	if (property == pdpu->sde_alpha) {
+		if (val > U8_MAX)
+			return -EINVAL;
+		state->alpha = val * SM8250_ALPHA_SCALE;
+		return 0;
+	}
+	if (property == pdpu->sde_plane_cust) {
+		if (val > INT_MAX)
+			return -EINVAL;
+		to_dpu_plane_state(state)->plane_cust = (u32)val;
+		return 0;
+	}
+	return -EINVAL;
 }
 
 static int dpu_plane_atomic_get_property(struct drm_plane *plane,
 					 const struct drm_plane_state *state,
 					 struct drm_property *property, u64 *val)
 {
-	if (property != to_dpu_plane(plane)->sde_alpha)
-		return -EINVAL;
+	struct dpu_plane *pdpu = to_dpu_plane(plane);
 
-	*val = state->alpha / SM8250_ALPHA_SCALE;
-	return 0;
+	if (property == pdpu->sde_alpha) {
+		*val = state->alpha / SM8250_ALPHA_SCALE;
+		return 0;
+	}
+	if (property == pdpu->sde_plane_cust) {
+		*val = to_dpu_plane_state(state)->plane_cust;
+		return 0;
+	}
+	return -EINVAL;
 }
 
 static int dpu_plane_add_alpha_property(struct dpu_plane *pdpu)
@@ -1731,6 +1750,13 @@ static int dpu_plane_add_alpha_property(struct dpu_plane *pdpu)
 
 	pdpu->sde_alpha = prop;
 	drm_object_attach_property(&plane->base, prop, U8_MAX);
+
+	prop = drm_property_create_range(plane->dev, 0, "PLANE_CUST", 0, INT_MAX);
+	if (!prop)
+		return -ENOMEM;
+
+	pdpu->sde_plane_cust = prop;
+	drm_object_attach_property(&plane->base, prop, 0);
 	return 0;
 }
 

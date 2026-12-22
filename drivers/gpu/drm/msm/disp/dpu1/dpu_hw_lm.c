@@ -183,6 +183,52 @@ static void dpu_hw_lm_setup_blend_config(struct dpu_hw_mixer *ctx,
 	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, blend_op);
 }
 
+static void dpu_hw_lm_setup_dim_layer(struct dpu_hw_mixer *ctx,
+				      enum dpu_stage stage,
+				      u32 width, u32 height, u32 alpha)
+{
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int stage_off;
+	u32 val;
+
+	if (stage == DPU_STAGE_BASE)
+		return;
+
+	stage_off = _stage_offset(ctx, stage);
+	if (WARN_ON(stage_off < 0))
+		return;
+
+	alpha &= 0xff;
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_0 + stage_off, 0);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_1 + stage_off, (alpha << 4) << 16);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_SIZE + stage_off, (height << 16) | width);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_XY + stage_off, 0);
+
+	val = BIT(16) | DPU_BLEND_FG_ALPHA_FG_CONST | DPU_BLEND_BG_ALPHA_BG_CONST;
+	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, val);
+	val = (alpha << 16) | (0xff - alpha);
+	DPU_REG_WRITE(c, LM_BLEND0_CONST_ALPHA + stage_off, val);
+}
+
+static void dpu_hw_lm_clear_dim_layer(struct dpu_hw_mixer *ctx)
+{
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int stages = ctx->cap->sblk->maxblendstages;
+	int stage_off, i;
+	u32 val;
+
+	for (i = DPU_STAGE_0; i <= stages; i++) {
+		stage_off = _stage_offset(ctx, i);
+		if (stage_off < 0)
+			continue;
+		val = DPU_REG_READ(c, LM_BLEND0_OP + stage_off);
+		if (val & BIT(16)) {
+			val &= ~BIT(16);
+			DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, val);
+		}
+	}
+}
+
 static void dpu_hw_lm_setup_color3(struct dpu_hw_mixer *ctx,
 	uint32_t mixer_op_mode)
 {
@@ -379,6 +425,8 @@ struct dpu_hw_mixer *dpu_hw_lm_init(struct drm_device *dev,
 	if (mdss_ver->core_major_ver < 12) {
 		c->ops.setup_alpha_out = dpu_hw_lm_setup_color3;
 		c->ops.setup_border_color = dpu_hw_lm_setup_border_color;
+		c->ops.setup_dim_layer = dpu_hw_lm_setup_dim_layer;
+		c->ops.clear_dim_layer = dpu_hw_lm_clear_dim_layer;
 	} else {
 		c->ops.setup_alpha_out = dpu_hw_lm_setup_color3_v12;
 		c->ops.setup_blendstage = dpu_hw_lm_setup_blendstage;

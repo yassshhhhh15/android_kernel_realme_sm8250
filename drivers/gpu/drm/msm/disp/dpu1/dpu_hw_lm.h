@@ -74,6 +74,13 @@ struct dpu_hw_lm_ops {
 		u8 border_en);
 
 	/**
+	 * setup_dim_layer / clear_dim_layer : LM hardware black color-fill dim mask
+	 */
+	void (*setup_dim_layer)(struct dpu_hw_mixer *ctx, enum dpu_stage stage,
+		u32 width, u32 height, u32 alpha);
+	void (*clear_dim_layer)(struct dpu_hw_mixer *ctx);
+
+	/**
 	 * setup_misr: Enable/disable MISR
 	 */
 	void (*setup_misr)(struct dpu_hw_mixer *ctx);

@@ -1,0 +1,129 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _LINUX_SM8250_OPLUS_OFP_H
+#define _LINUX_SM8250_OPLUS_OFP_H
+
+#include <linux/notifier.h>
+#include <linux/types.h>
+
+#define FP_ID_MAX_LENGTH		60
+#define MAX_ID_AMOUNT			3
+#define MAX_MESSAGE_SIZE		128
+
+#define FP_DIRVER_NETLINK		1
+#define FP_DRIVER_INTERRUPT		2
+
+enum fp_vendor {
+	FP_FPC_1022 = 0,
+	FP_FPC_1023 = 1,
+	FP_FPC_1140 = 2,
+	FP_FPC_1260 = 3,
+	FP_FPC_1270 = 4,
+	FP_GOODIX_5658 = 5,
+	FP_FPC_1511 = 6,
+	FP_GOODIX_3268 = 7,
+	FP_GOODIX_5288 = 8,
+	FP_GOODIX_5298 = 9,
+	FP_GOODIX_5228 = 10,
+	FP_GOODIX_OPTICAL_95 = 11,
+	FP_GOODIX_5298_GLASS = 12,
+	FP_SILEAD_OPTICAL_70 = 13,
+	FP_FPC_1023_GLASS = 14,
+	FP_EGIS_OPTICAL_ET713 = 15,
+	FP_GOODIX_3626 = 16,
+	FP_GOODIX_3688 = 25,
+	FP_UNKNOWN = 35,
+};
+
+struct fp_underscreen_info {
+	u8 touch_state;
+	u8 area_rate;
+	u16 x;
+	u16 y;
+};
+
+struct netlink_msg_info {
+	u8 netlink_cmd;
+	struct fp_underscreen_info tp_info;
+};
+
+enum fingerprint_event {
+	E_FP_EVENT_TEST = 0,
+	E_FP_EVENT_IRQ = 1,
+	E_FP_EVENT_SCR_OFF = 2,
+	E_FP_EVENT_SCR_ON = 3,
+	E_FP_EVENT_TP_TOUCHDOWN = 4,
+	E_FP_EVENT_TP_TOUCHUP = 5,
+	E_FP_EVENT_UI_READY = 6,
+	E_FP_EVENT_UI_DISAPPEAR = 7,
+	E_FP_EVENT_STOP_INTERRUPT = 8,
+	E_FP_EVENT_MAX,
+};
+
+enum fingerprint_event_module {
+	E_FP_TP = 0,
+	E_FP_LCD = 1,
+	E_FP_HAL = 2,
+	E_FP_SENSOR = 3,
+};
+
+struct fingerprint_message_t {
+	int module;
+	int event;
+	int in_size;
+	char in_buf[MAX_MESSAGE_SIZE];
+	int out_size;
+	char out_buf[MAX_MESSAGE_SIZE];
+};
+
+enum sm8250_ofp_event {
+	SM8250_OFP_UI_DISAPPEAR = 0,
+	SM8250_OFP_UI_READY = 1,
+	SM8250_OFP_SCR_OFF = 2,
+	SM8250_OFP_SCR_ON = 3,
+};
+
+typedef int (*opticalfp_handler)(struct fp_underscreen_info *tp_info);
+
+#if IS_ENABLED(CONFIG_SM8250_GOODIX_FP)
+enum fp_vendor get_fpsensor_type(void);
+void opticalfp_irq_handler_register(opticalfp_handler handler);
+int opticalfp_irq_handler(struct fp_underscreen_info *tp_info);
+int get_fp_driver_event_type(void);
+void set_fp_driver_event_type(int type);
+int send_fingerprint_message(int module, int event, void *data, unsigned int size);
+int wait_fingerprint_event(void *data, unsigned int size,
+			   struct fingerprint_message_t **msg);
+int sm8250_ofp_register_client(struct notifier_block *nb);
+int sm8250_ofp_unregister_client(struct notifier_block *nb);
+void sm8250_ofp_notify(unsigned long event);
+#else
+static inline enum fp_vendor get_fpsensor_type(void) { return FP_UNKNOWN; }
+static inline void opticalfp_irq_handler_register(opticalfp_handler handler) {}
+static inline int opticalfp_irq_handler(struct fp_underscreen_info *tp_info) { return 0; }
+static inline int get_fp_driver_event_type(void) { return FP_DIRVER_NETLINK; }
+static inline void set_fp_driver_event_type(int type) {}
+static inline int send_fingerprint_message(int module, int event, void *data,
+					   unsigned int size) { return 0; }
+static inline int wait_fingerprint_event(void *data, unsigned int size,
+					 struct fingerprint_message_t **msg) { return -ENODEV; }
+static inline int sm8250_ofp_register_client(struct notifier_block *nb) { return 0; }
+static inline int sm8250_ofp_unregister_client(struct notifier_block *nb) { return 0; }
+static inline void sm8250_ofp_notify(unsigned long event) {}
+#endif
+
+#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_AMB655X)
+void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
+#else
+static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
+					  u32 *dim_alpha)
+{
+	if (fp_pressed)
+		*fp_pressed = false;
+	if (dim_active)
+		*dim_active = false;
+	if (dim_alpha)
+		*dim_alpha = 0;
+}
+#endif
+
+#endif /* _LINUX_SM8250_OPLUS_OFP_H */
