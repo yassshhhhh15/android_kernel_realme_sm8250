@@ -167,20 +167,45 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+#ifdef CONFIG_SM8250_FDT_HANDOFF
+#include "sm8250-fdt-handoff.h"
+#endif
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
+	phys_addr_t scan_phys = dt_phys;
+	void *scan_fdt = dt_virt;
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
+
+#ifdef CONFIG_SM8250_FDT_HANDOFF
+	{
+		u32 project = 0;
+		int ret;
+
+		ret = sm8250_prepare_fdt(sm8250_active_dtb,
+					 sizeof(sm8250_active_dtb),
+					 dt_virt, size, &project);
+		if (!ret) {
+			scan_fdt = sm8250_active_dtb;
+			scan_phys = __pa_symbol(sm8250_active_dtb);
+			pr_notice("SM8250_618_FDT: embedded handoff active (project=%u, size=%u)\n",
+				  project, fdt_totalsize(sm8250_active_dtb));
+		} else {
+			pr_warn("SM8250_618_FDT: keeping firmware FDT (libfdt %d)\n", ret);
+		}
+	}
+#endif
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
 	 * Pass dt_phys directly.
 	 */
-	if (!early_init_dt_scan(dt_virt, dt_phys)) {
+	if (!early_init_dt_scan(scan_fdt, scan_phys)) {
 		pr_crit("\n"
 			"Error: invalid device tree blob: PA=%pa, VA=%px, size=%d bytes\n"
 			"The dtb must be 8-byte aligned and must not exceed 2 MB in size.\n"

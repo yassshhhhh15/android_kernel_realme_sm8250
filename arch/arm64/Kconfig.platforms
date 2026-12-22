@@ -319,6 +319,15 @@ config ARCH_QCOM
 	help
 	  This enables support for the ARMv8 based Qualcomm chipsets.
 
+config SM8250_FDT_HANDOFF
+	bool "Qualcomm SM8250 embedded mainline FDT handoff for stock ABL"
+	depends on ARCH_QCOM
+	select LIBFDT
+	help
+	  Embed a multi-DTB table of Linux 6.18 mainline SM8250 DTBs in the kernel Image
+	  and switch to it during setup_machine_fdt() when booted by stock ABL
+	  on a matching qcom,kona + oplus,dtsi_no device.
+
 config ARCH_REALTEK
 	bool "Realtek Platforms"
 	select RESET_CONTROLLER
