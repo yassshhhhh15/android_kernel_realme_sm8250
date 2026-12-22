@@ -158,7 +158,7 @@ cmd_core() {
     "${dtb_paths[@]}"
 
   echo "=== [4/4] Compile arm64 Image ==="
-  make "${MAKE_ARGS[@]}" Image
+  make "${MAKE_ARGS[@]}" Image modules_prepare
   if [[ -f "$KERNEL_OUT/vmlinux.symvers" ]] && [[ ! -f "$KERNEL_OUT/Module.symvers" || "$KERNEL_OUT/vmlinux.symvers" -nt "$KERNEL_OUT/Module.symvers" ]]; then
     cp -f "$KERNEL_OUT/vmlinux.symvers" "$KERNEL_OUT/Module.symvers"
   fi
@@ -172,6 +172,9 @@ cmd_modules() {
     echo "error: KDIR does not contain a built kernel (.config missing): $KDIR" >&2
     exit 2
   }
+  if [[ ! -f "$KDIR/scripts/module.lds" ]]; then
+    make "${MAKE_ARGS[@]}" O="$KDIR" modules_prepare
+  fi
   if [[ ! -f "$KDIR/Module.symvers" && -f "$KDIR/vmlinux.symvers" ]]; then
     cp -f "$KDIR/vmlinux.symvers" "$KDIR/Module.symvers"
   fi
