@@ -670,6 +670,20 @@ config PKVM_IOMMU_TEMPLATE
 
 		Say N here unless you know what you are doing.
 
+config OPLUS_KMSG_WB
+	bool "OPLUS continuous kmsg writeback to crash partition"
+	depends on BLOCK && CRC32
+	help
+	  Continuously flushes kernel kmsg records into the PHOENIX2.0 ring
+	  buffer inside oplusreserve5 / opporeserve5 / kernel_log partitions.
+
+config OPLUS_MANIFEST
+	bool "OPLUS VINTF manifest procfs symlinks"
+	depends on OF && PROC_FS
+	help
+	  Creates /proc/oplusVersion/{manifest,telephony_manifest} and
+	  /proc/oplusManifest/network_manifest symlinks from bootargs.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
