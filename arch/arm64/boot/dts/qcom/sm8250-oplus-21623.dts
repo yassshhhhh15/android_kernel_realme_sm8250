@@ -1,0 +1,933 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Project 21623 (Realme GT Neo 3T, SM8250-AC) Linux 6.18 board DTS.
+ *
+ * Rails, pins and panel timings are copied from the stock device tree.
+ */
+
+/dts-v1/;
+
+#include "sm8250-oplus-common.dtsi"
+
+/* Parts the common file describes and this board does not have. */
+/delete-node/ &vreg_s4a_1p8;
+/delete-node/ &vol_down_n;
+
+/ {
+	model = "Realme GT Neo 3T (RMX3371)";
+	compatible = "realme,rmx3371", "qcom,sm8250";
+
+	oplus,dtsi_no = <21623>;
+	oplus,project-id = <21623>;
+
+	aliases {
+		serial0 = &uart12;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	reserved-memory {
+		removed_mem: memory@80b00000 {
+			reg = <0x0 0x80b00000 0x0 0xcd00000>;
+			no-map;
+		};
+
+		camera_mem: memory@8dc00000 {
+			reg = <0x0 0x8dc00000 0x0 0x500000>;
+			no-map;
+		};
+
+		wlan_mem: memory@8e100000 {
+			reg = <0x0 0x8e100000 0x0 0x100000>;
+			no-map;
+		};
+
+		ipa_fw_mem: memory@8e200000 {
+			reg = <0x0 0x8e200000 0x0 0x10000>;
+			no-map;
+		};
+
+		ipa_gsi_mem: memory@8e210000 {
+			reg = <0x0 0x8e210000 0x0 0xa000>;
+			no-map;
+		};
+
+		gpu_mem: memory@8e21a000 {
+			reg = <0x0 0x8e21a000 0x0 0x2000>;
+			no-map;
+		};
+
+		npu_mem: memory@8e300000 {
+			reg = <0x0 0x8e300000 0x0 0x500000>;
+			no-map;
+		};
+
+		video_mem: memory@8e800000 {
+			reg = <0x0 0x8e800000 0x0 0x500000>;
+			no-map;
+		};
+
+		cvp_mem: memory@8ed00000 {
+			reg = <0x0 0x8ed00000 0x0 0x500000>;
+			no-map;
+		};
+
+		cdsp_mem: memory@8f200000 {
+			reg = <0x0 0x8f200000 0x0 0x1400000>;
+			no-map;
+		};
+
+		slpi_mem: memory@90600000 {
+			reg = <0x0 0x90600000 0x0 0x1500000>;
+			no-map;
+		};
+
+		adsp_mem: memory@91b00000 {
+			reg = <0x0 0x91b00000 0x0 0x2500000>;
+			no-map;
+		};
+
+		spss_mem: memory@94000000 {
+			reg = <0x0 0x94000000 0x0 0x100000>;
+			no-map;
+		};
+
+		cdsp_secure_heap: memory@94100000 {
+			reg = <0x0 0x94100000 0x0 0x4600000>;
+			no-map;
+		};
+
+		cont_splash_mem: memory@9c000000 {
+			reg = <0x0 0x9c000000 0x0 0x2300000>;
+			no-map;
+		};
+
+		dfps_data_mem: memory@9e300000 {
+			reg = <0x0 0x9e300000 0x0 0x100000>;
+			no-map;
+		};
+
+		kboot_uboot_logmem: memory@9fe00000 {
+			reg = <0x0 0x9fe00000 0x0 0x200000>;
+			no-map;
+		};
+
+		ramoops@b0000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xb0000000 0x0 0x3ff000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			ecc-size = <0>;
+			no-map;
+		};
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x2000000>;
+			linux,cma-default;
+		};
+
+		adsp_region: adsp_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0xc00000>;
+		};
+
+		sdsp_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x800000>;
+		};
+
+		cdsp_region: cdsp_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x400000>;
+		};
+
+		qseecom_mem: qseecom_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1400000>;
+		};
+
+		qseecom_ta_mem: qseecom_ta_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+		};
+
+		user_contig_mem: user_contig_region {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+		};
+
+		mailbox_mem: mailbox_region {
+			compatible = "shared-dma-pool";
+			no-map;
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x20000>;
+		};
+
+		xbl_uefi_log: memory@80880000 {
+			reg = <0x0 0x80880000 0x0 0x14000>;
+			no-map;
+		};
+
+		ramoops_devinfo: memory@b03ff000 {
+			reg = <0x0 0xb03ff000 0x0 0x1000>;
+			no-map;
+		};
+	};
+
+	sm8250_ssc: sm8250-ssc {
+		compatible = "oplus,sm8250-ssc";
+		oplus,project-id = <21623>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vddio-supply = <&vreg_l8c_1p8>;
+	};
+
+	oplus_fp_common {
+		compatible = "oplus,fp_common";
+		oplus,default-chip-name = "G_OPTICAL_G3S";
+		oplus,default-vendor-chip = <11>;
+		oplus,fp_gpio_num = <1>;
+		oplus,fp-id0-gpios = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_id_default>;
+
+		jiiov_optical {
+			oplus,fp-id = <0>;
+			vendor-chip = <0x20>;
+			eng-menu = "-1,-1";
+			chip-name = "JIIOV_0301";
+		};
+
+		goodix_optical_G3S {
+			oplus,fp-id = <1>;
+			vendor-chip = <11>;
+			eng-menu = "-1,-1";
+			chip-name = "G_OPTICAL_G3S";
+		};
+	};
+};
+
+/* Volume down is on the PMIC RESIN input (pon_resin). */
+&gpio_keys {
+	pinctrl-0 = <&vol_up_n>;
+
+	/delete-node/ key-vol-down;
+};
+
+&apps_rsc {
+	regulators-1 {
+		vreg_s4a_1p8: smps4 {
+			regulator-name = "vreg_s4a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1920000>;
+			regulator-always-on;
+		};
+	};
+};
+
+&vreg_s5a_1p9 {
+	regulator-min-microvolt = <1904000>;
+	regulator-max-microvolt = <1904000>;
+};
+
+&vreg_s6a_0p95 {
+	regulator-min-microvolt = <952000>;
+	regulator-max-microvolt = <952000>;
+};
+
+&vreg_s8c_1p3 {
+	regulator-min-microvolt = <1352000>;
+	regulator-max-microvolt = <1352000>;
+};
+
+&vreg_bob {
+	regulator-min-microvolt = <3008000>;
+	regulator-max-microvolt = <4000000>;
+};
+
+/* Panel VDD */
+&vreg_l13a_ts_3p0 {
+	regulator-min-microvolt = <3008000>;
+	regulator-max-microvolt = <3008000>;
+};
+
+/*
+ * Panel VDDIO. The panel driver does not request a voltage, and a range
+ * would settle at its lowest step, so give the exact stock level.
+ */
+&vreg_l14a_1p8 {
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+};
+
+/* Fingerprint */
+&vreg_l16a_2p7 {
+	regulator-min-microvolt = <3024000>;
+	regulator-max-microvolt = <3304000>;
+};
+
+&vreg_l17a_3p0 {
+	regulator-min-microvolt = <2496000>;
+	regulator-max-microvolt = <3008000>;
+};
+
+&vreg_l18a_0p92 {
+	regulator-min-microvolt = <800000>;
+	regulator-max-microvolt = <920000>;
+};
+
+/* Panel VOUT, exact stock level for the same reason */
+&vreg_l2c_1p2 {
+	regulator-min-microvolt = <1152000>;
+	regulator-max-microvolt = <1152000>;
+};
+
+/* Touch VCC */
+&vreg_l11c_3p3 {
+	regulator-min-microvolt = <3008000>;
+	regulator-max-microvolt = <3008000>;
+	/delete-property/ regulator-always-on;
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	refgen-supply = <&refgen>;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "samsung,ams662zs01";
+		oplus,sdm-panel-name = "samsung ams662zs01 dsc cmd 21623";
+		/* The rate the bootloader programs; 800 MHz is stock's other one. */
+		oplus,sdm-bit-clk-rate = /bits/ 64 <830000000>;
+		oplus,sdm-transfer-time-us = <7700>;
+		oplus,sdm-refresh-rates = <120 60>;
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		vout-supply = <&vreg_l2c_1p2>;
+		vdd-supply = <&vreg_l13a_ts_3p0>;
+
+		reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
+		vout-gpios = <&tlmm 125 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_pins &panel_vsync_pins &panel_vout_pins>;
+
+		port {
+			panel_in_0: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in_0>;
+	qcom,te-source = "mdp_vsync_p";
+};
+
+/* Only NFC is on this bus, and only 21733 has it. */
+&i2c1 {
+	status = "disabled";
+};
+
+&i2c11 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw8697_haptic@5a {
+		compatible = "awinic,aw8697_haptic";
+		reg = <0x5a>;
+		reset-gpio = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		qcom,device_id = <815>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aw_irq_gpio_default>;
+	};
+};
+
+&i2c13 {
+	/* Stock runs this bus at the default of 100 kHz. */
+	status = "okay";
+
+	/* FT3658U */
+	touchscreen@38 {
+		compatible = "focaltech,ft8719";
+		reg = <0x38>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <39 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+		vcc-supply = <&vreg_l11c_3p3>;
+		iovcc-supply = <&vreg_l1c_1p8>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+
+/* GPIO 11 has to stay high for the switch to see a USB-C headset. */
+&fsa4480 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&fsa_hs_det>;
+};
+
+/* The amplifiers have no reset line here and the channels are swapped. */
+&tfa98xx_34 {
+	/delete-property/ reset-gpios;
+	tfa_channel = <1>;
+};
+
+&tfa98xx_35 {
+	/delete-property/ reset-gpios;
+	tfa_channel = <0>;
+};
+
+&i2c16 {
+	/* The charge pump of this board is on the bus of the MP2650. */
+	/delete-node/ da9313-divider@68;
+};
+
+/delete-node/ &pm8150b_ss_in;
+
+&i2c5 {
+	/* One of DA9313, SD77313, MAX77932 or MAX77938, the driver finds out. */
+	charge_pump-divider@68 {
+		compatible = "oplus,charge_pump-divider";
+		reg = <0x68>;
+		oplus,charge_pump-hwid-gpio = <&tlmm 33 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "charge_pump_hwid_active", "charge_pump_hwid_sleep";
+		pinctrl-0 = <&charge_pump_hwid_active>;
+		pinctrl-1 = <&charge_pump_hwid_sleep>;
+	};
+};
+
+&tlmm {
+	charge_pump_hwid_active: charge-pump-hwid-active-state {
+		pins = "gpio33";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charge_pump_hwid_sleep: charge-pump-hwid-sleep-state {
+		pins = "gpio33";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+/*
+ * SuperVOOC controller, with the values of the stock overlay. The driver never
+ * asks for more than level 12 (6.5 A).
+ */
+&i2c16 {
+	rk826_fastcg@a {
+		compatible = "oplus,rk826-fastcg";
+		reg = <0x0a>;
+		qcom,oplus_batt_4400mv;
+		qcom,support_vooc_by_normal_charger_path;
+		qcom,vooc_fw_update_newmethod;
+		qcom,support_high_watt_svooc;
+		qcom,vooc_project = <7>;
+		qcom,vooc-version = <5>;
+		qcom,vooc_reply_mcu_bits = <7>;
+		qcom,vooc-fw-type = <4>;
+		qcom,vooc-low-temp = <0>;
+		qcom,vooc-high-temp = <500>;
+		qcom,vooc-normal-high-temp = <430>;
+		qcom,vooc-low-soc = <1>;
+		qcom,vooc-high-soc = <90>;
+		qcom,vooc-warm-allow-soc = <50>;
+		qcom,vooc-warm-allow-vol = <4130>;
+		qcom,vooc-max-input-volt-support = <10000>;
+		qcom,vooc-max-input-current-support = <6500>;
+		qcom,vooc_multistep_adjust_current_support;
+		qcom,vooc_multistep_initial_batt_temp = <1000>;
+		qcom,vooc_strategy_normal_current = <15>;
+		qcom,vooc_batt_over_high_temp = <510>;
+		qcom,vooc_batt_over_low_temp = <45>;
+		qcom,vooc_over_high_or_low_current = <0>;
+		qcom,vooc_strategy1_batt_high_temp0 = <400>;
+		qcom,vooc_strategy1_batt_high_temp1 = <420>;
+		qcom,vooc_strategy1_batt_high_temp2 = <430>;
+		qcom,vooc_strategy1_batt_low_temp2 = <420>;
+		qcom,vooc_strategy1_batt_low_temp1 = <410>;
+		qcom,vooc_strategy1_batt_low_temp0 = <390>;
+		qcom,vooc_strategy1_high_current0 = <9>;
+		qcom,vooc_strategy1_high_current1 = <7>;
+		qcom,vooc_strategy1_high_current2 = <5>;
+		qcom,vooc_strategy1_low_current2 = <7>;
+		qcom,vooc_strategy1_low_current1 = <9>;
+		qcom,vooc_strategy1_low_current0 = <15>;
+		pinctrl-names = "switch1_act_switch3_act", "switch1_sleep_switch3_sleep",
+				"clock_active", "clock_sleep",
+				"data_active", "data_sleep",
+				"reset_active", "reset_sleep",
+				"vooc_asic_id_active", "vooc_asic_id_sleep";
+		pinctrl-0 = <&charging_switch1_active>;
+		pinctrl-1 = <&charging_switch1_sleep>;
+		pinctrl-2 = <&charging_clock_active>;
+		pinctrl-3 = <&charging_clock_sleep>;
+		pinctrl-4 = <&charging_data_active>;
+		pinctrl-5 = <&charging_data_sleep>;
+		pinctrl-6 = <&charging_reset_active>;
+		pinctrl-7 = <&charging_reset_sleep>;
+		pinctrl-8 = <&vooc_asic_id_active>;
+		pinctrl-9 = <&vooc_asic_id_sleep>;
+		qcom,charging_switch1-gpio = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		qcom,charging_switch1_ctr1-gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		qcom,charging_reset-gpio = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		qcom,charging_clock-gpio = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		qcom,charging_data-gpio = <&tlmm 122 GPIO_ACTIVE_HIGH>;
+		qcom,vooc_asic_id-gpio = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		qcom,chargerid_switch-gpio = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	charging_switch1_active: charging-switch1-active-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_switch1_sleep: charging-switch1-sleep-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_reset_active: charging-reset-active-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_reset_sleep: charging-reset-sleep-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_clock_active: charging-clock-active-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_clock_sleep: charging-clock-sleep-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_active: charging-data-active-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_sleep: charging-data-sleep-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	vooc_asic_id_active: vooc-asic-id-active-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vooc_asic_id_sleep: vooc-asic-id-sleep-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+};
+
+/* The port is USB 2.0 only; peripheral keeps ADB independent of Type-C. */
+&usb_1 {
+	qcom,select-utmi-as-pipe-clk;
+};
+
+&usb_1_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+	/delete-property/ usb-role-switch;
+	/delete-property/ role-switch-default-mode;
+};
+
+&usb_1_qmpphy {
+	status = "disabled";
+};
+
+&usb_1_qmpphy_out {
+	/delete-property/ remote-endpoint;
+};
+
+&uart12 {
+	status = "okay";
+};
+
+&qup_uart6_default {
+	/delete-property/ pins;
+	/delete-property/ function;
+
+	cts-rx-pins {
+		pins = "gpio16", "gpio19";
+		function = "qup6";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	rts-pins {
+		pins = "gpio17";
+		function = "qup6";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	tx-pins {
+		pins = "gpio18";
+		function = "qup6";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+&wlan_en_state {
+	drive-strength = <16>;
+	output-low;
+	bias-pull-up;
+	/delete-property/ bias-pull-down;
+};
+
+&bt_en_state {
+	output-low;
+};
+
+&wcd938x {
+	qcom,micbias1-microvolt = <2700000>;
+	qcom,micbias2-microvolt = <2700000>;
+	qcom,micbias3-microvolt = <2700000>;
+	qcom,micbias4-microvolt = <1800000>;
+	/delete-property/ qcom,hphl-jack-type-normally-closed;
+};
+
+&tlmm {
+	panel_reset_pins: panel-reset-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_vsync_pins: panel-vsync-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <16>;
+		bias-pull-down;
+	};
+
+	panel_vout_pins: panel-vout-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fp_id_default: fp-id-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	fsa_hs_det: fsa-hs-det-state {
+		pins = "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
+
+	aw_irq_gpio_default: aw-irq-gpio-default-state {
+		pins = "gpio47";
+		function = "gpio";
+		drive-strength = <2>;
+		input-enable;
+		bias-pull-up;
+	};
+};
+
+/* Used at 1.2 V by the second rear camera, nothing else is on it. */
+&vreg_l3c_0p8 {
+	regulator-max-microvolt = <1200000>;
+};
+
+&i2c2 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <63 IRQ_TYPE_EDGE_RISING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pm8008_active &pm8008_interrupt>;
+
+		vdd-l1-l2-supply = <&vreg_s8c_1p3>;
+		vdd-l3-l4-supply = <&vreg_bob>;
+		vdd-l5-supply = <&vreg_s5a_1p9>;
+		vdd-l6-supply = <&vreg_bob>;
+		vdd-l7-supply = <&vreg_bob>;
+
+		/* Board limits, rounded to the 8 mV steps of the chip. */
+		regulators {
+			pm8008_l1: ldo1 {
+				regulator-name = "pm8008_l1";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			pm8008_l2: ldo2 {
+				regulator-name = "pm8008_l2";
+				regulator-min-microvolt = <952000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			pm8008_l3: ldo3 {
+				regulator-name = "pm8008_l3";
+				regulator-min-microvolt = <2704000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l4: ldo4 {
+				regulator-name = "pm8008_l4";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <2904000>;
+			};
+
+			pm8008_l5: ldo5 {
+				regulator-name = "pm8008_l5";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			pm8008_l6: ldo6 {
+				regulator-name = "pm8008_l6";
+				regulator-min-microvolt = <1504000>;
+				regulator-max-microvolt = <2904000>;
+			};
+
+			pm8008_l7: ldo7 {
+				regulator-name = "pm8008_l7";
+				regulator-min-microvolt = <1504000>;
+				regulator-max-microvolt = <2904000>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	pm8008_active: pm8008-active-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-high;
+	};
+
+	pm8008_interrupt: pm8008-interrupt-state {
+		pins = "gpio63";
+		function = "gpio";
+		bias-disable;
+		input-enable;
+	};
+};
+
+&pm8150l_flash {
+	compatible = "qcom,qpnp-flash-led-v2";
+	label = "flash";
+	interrupts = <0x5 0xd3 0x0 IRQ_TYPE_EDGE_RISING>,
+		     <0x5 0xd3 0x3 IRQ_TYPE_EDGE_RISING>,
+		     <0x5 0xd3 0x4 IRQ_TYPE_EDGE_RISING>;
+	interrupt-names = "led-fault-irq",
+			  "all-ramp-down-done-irq",
+			  "all-ramp-up-done-irq";
+	qcom,hdrm-auto-mode;
+	qcom,short-circuit-det;
+	qcom,open-circuit-det;
+	qcom,vph-droop-det;
+	qcom,thermal-derate-en;
+	qcom,thermal-derate-current = <200 500 1000>;
+	qcom,isc-delay = <192>;
+	status = "okay";
+
+	pm8150l_flash0: qcom,flash_0 {
+		label = "flash";
+		qcom,led-name = "led:flash_0";
+		qcom,max-current = <1500>;
+		qcom,default-led-trigger = "flash0_trigger";
+		qcom,id = <0>;
+		qcom,current-ma = <1100>;
+		qcom,duration-ms = <1280>;
+		qcom,ires-ua = <12500>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_flash1: qcom,flash_1 {
+		label = "flash";
+		qcom,led-name = "led:flash_1";
+		qcom,max-current = <1500>;
+		qcom,default-led-trigger = "flash1_trigger";
+		qcom,id = <1>;
+		qcom,current-ma = <1000>;
+		qcom,duration-ms = <1280>;
+		qcom,ires-ua = <5000>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_flash2: qcom,flash_2 {
+		label = "flash";
+		qcom,led-name = "led:flash_2";
+		qcom,max-current = <750>;
+		qcom,default-led-trigger = "flash2_trigger";
+		qcom,id = <2>;
+		qcom,current-ma = <500>;
+		qcom,duration-ms = <1280>;
+		qcom,ires-ua = <5000>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_torch0: qcom,torch_0 {
+		label = "torch";
+		qcom,led-name = "led:torch_0";
+		qcom,max-current = <500>;
+		qcom,default-led-trigger = "torch0_trigger";
+		qcom,id = <0>;
+		qcom,current-ma = <300>;
+		qcom,ires-ua = <12500>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_torch1: qcom,torch_1 {
+		label = "torch";
+		qcom,led-name = "led:torch_1";
+		qcom,max-current = <500>;
+		qcom,default-led-trigger = "torch1_trigger";
+		qcom,id = <1>;
+		qcom,current-ma = <300>;
+		qcom,ires-ua = <5000>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_torch2: qcom,torch_2 {
+		label = "torch";
+		qcom,led-name = "led:torch_2";
+		qcom,max-current = <500>;
+		qcom,default-led-trigger = "torch2_trigger";
+		qcom,id = <2>;
+		qcom,current-ma = <300>;
+		qcom,ires-ua = <5000>;
+		qcom,hdrm-voltage-mv = <325>;
+		qcom,hdrm-vol-hi-lo-win-mv = <100>;
+	};
+
+	pm8150l_switch0: qcom,led_switch_0 {
+		label = "switch";
+		qcom,led-name = "led:switch_0";
+		qcom,led-mask = <1>;
+		qcom,default-led-trigger = "switch0_trigger";
+	};
+
+	pm8150l_switch1: qcom,led_switch_1 {
+		label = "switch";
+		qcom,led-name = "led:switch_1";
+		qcom,led-mask = <2>;
+		qcom,default-led-trigger = "switch1_trigger";
+	};
+
+	pm8150l_switch2: qcom,led_switch_2 {
+		label = "switch";
+		qcom,led-name = "led:switch_2";
+		qcom,led-mask = <3>;
+		qcom,default-led-trigger = "switch2_trigger";
+	};
+
+	pm8150l_switch3: qcom,led_switch_3 {
+		label = "switch";
+		qcom,led-name = "led:switch_3";
+		qcom,led-mask = <6>;
+		qcom,default-led-trigger = "switch3_trigger";
+	};
+};
+
+#include "sm8250-oplus-21623-camera.dtsi"
