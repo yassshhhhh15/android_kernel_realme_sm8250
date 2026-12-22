@@ -6,7 +6,7 @@ import argparse, hashlib, shutil, struct, subprocess, tempfile
 from pathlib import Path
 
 BOOT_MAGIC = b"ANDROID!"
-HEADER_V2_FMT = "<8s10I16s512s32s1024sIQIQ"
+HEADER_V2_FMT = "<8s10I16s512s32s1024sIQIIQ"
 HEADER_V2_SIZE = struct.calcsize(HEADER_V2_FMT)
 DEFAULT_CMDLINE = (
     "androidboot.hardware=qcom androidboot.memcg=1 "
