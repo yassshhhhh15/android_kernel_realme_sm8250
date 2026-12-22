@@ -2378,6 +2378,24 @@ static int __maybe_unused arm_smmu_pm_resume(struct device *dev)
 	if (pm_runtime_suspended(dev))
 		return 0;
 
+	/*
+	 * An SMMU outside any power domain (the SM8250 APPS SMMU) normally
+	 * keeps its registers across s2idle. Resetting it then would race with
+	 * masters that stayed active, such as PCIe endpoints. CLIENTPD resets
+	 * to 1 and is cleared by arm_smmu_device_reset(), so it tells whether
+	 * the state was lost.
+	 */
+	if (!dev->pm_domain && of_device_is_compatible(dev->of_node, "qcom,smmu-500")) {
+		ret = clk_bulk_enable(smmu->num_clks, smmu->clks);
+		if (ret) {
+			clk_bulk_unprepare(smmu->num_clks, smmu->clks);
+			return ret;
+		}
+		if (arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sCR0) & ARM_SMMU_sCR0_CLIENTPD)
+			arm_smmu_device_reset(smmu);
+		return 0;
+	}
+
 	ret = arm_smmu_runtime_resume(dev);
 	if (ret)
 		clk_bulk_unprepare(smmu->num_clks, smmu->clks);
