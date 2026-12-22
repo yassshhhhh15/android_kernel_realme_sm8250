@@ -35,7 +35,7 @@ def cmd_list(data):
         slots = "A/B" if info["ab_slots"] else "A-only"
         print(f"  {name:<8} {info['device_name']:<16} project={info['project_id']} "
               f"slots={slots:<6} part={info['partition']:<14} dtb={info['dtb_name']} [{status}]")
-    print("\nSM8250 family project registry (9 projects):")
+    print(f"\nSM8250 family project registry ({len(data['family_projects'])} projects):")
     for pid, meta in data["family_projects"].items():
         print(f"  {pid}: {meta['device']} ({meta['codename']})")
 
@@ -64,6 +64,7 @@ def cmd_handoff_dtbs(data, target=None):
             raise ValueError(f"target '{t}' does not have an active 6.18 DTS yet")
         if info.get("dts_ready"):
             out.append(info["dtb_name"])
+            out.extend(info.get("extra_dtbs", []))
     if not out:
         raise ValueError("no ready 6.18 DTBs configured")
     for d in out:

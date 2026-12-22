@@ -22,6 +22,20 @@
       "panel_family": "s6e3hc3",
       "dtb_name": "qcom/sm8250-oplus-20061.dtb",
       "dts_ready": true
+    },
+    "spartan": {
+      "board_name": "spartan",
+      "device_model": "RMX3371",
+      "device_name": "Realme GT Neo 3T",
+      "project_id": 21623,
+      "ab_slots": 1,
+      "partition": "none",
+      "panel_family": "ams662zs01",
+      "dtb_name": "qcom/sm8250-oplus-21623.dtb",
+      "extra_dtbs": [
+        "qcom/sm8250-oplus-21733.dtb"
+      ],
+      "dts_ready": true
     }
   },
   "family_projects": {
@@ -60,6 +74,14 @@
     "21619": {
       "codename": "bitra",
       "device": "Realme GT Neo 2"
+    },
+    "21623": {
+      "codename": "spartan",
+      "device": "Realme GT Neo 3T"
+    },
+    "21733": {
+      "codename": "spartan",
+      "device": "Realme GT Neo 3T"
     }
   }
 }

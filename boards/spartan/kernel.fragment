@@ -1,0 +1,39 @@
+# Projects 21623 and 21733, on top of sm8250_618.fragment.
+CONFIG_LOCALVERSION="-Aurora"
+
+# Panel and touchscreen
+CONFIG_DRM_PANEL_SAMSUNG_AMS662ZS01=y
+# CONFIG_DRM_PANEL_SAMSUNG_AMB655X is not set
+# CONFIG_DRM_PANEL_SAMSUNG_S6E3HC3 is not set
+CONFIG_TOUCHSCREEN_EDT_FT5X06=y
+# CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_ONCELL is not set
+
+# Not on this board
+# CONFIG_OPLUS_TRI_STATE_KEY is not set
+
+# Do not write kernel logs to a raw partition, use ramoops
+# CONFIG_OPLUS_KMSG_WB is not set
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+
+# The kernel is flashed without vendor modules, build in what Android needs
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_PCIE_QCOM=y
+CONFIG_PHY_QCOM_QMP_PCIE=y
+CONFIG_POWER_RESET_QCOM_PON=y
+CONFIG_QCOM_WDT=y
+CONFIG_PPP=y
+CONFIG_USB_CONFIGFS_RNDIS=y
+CONFIG_MEMCG_V1=y
+CONFIG_MODULE_LATE_RAMDISK=y
+
+# Report function pointer type mismatches instead of panicking
+CONFIG_CFI_PERMISSIVE=y
+
+# Options of sm8250_618.fragment, then those that this board needs in addition:
+# keep what the bootloader left on, and find the firmware of ColorOS
+CONFIG_CMDLINE_EXTEND=y
+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig androidboot.vbmeta.device_state=unlocked clk_ignore_unused pd_ignore_unused skip_sync_state=1 swiotlb=2048 loop.max_part=7 reboot=panic_warm panic=5 firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image,/odm/firmware"
