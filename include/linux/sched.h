@@ -1692,6 +1692,10 @@ struct task_struct {
 	/* QoS level of the thread (-1 none), prio to restore (-2 none), serialises level changes */
 	int qos_level;
 	int qos_recover_prio;
+#ifdef CONFIG_UCLAMP_TASK
+	/* The uclamp values were set by qos_sched, do not pass them on at fork */
+	bool qos_uclamp;
+#endif
 	struct mutex qs_mutex;
 #endif
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
