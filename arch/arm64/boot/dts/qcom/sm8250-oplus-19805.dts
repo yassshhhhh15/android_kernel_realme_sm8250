@@ -207,11 +207,8 @@
 		regulator-min-microvolt = <5500000>;
 		regulator-max-microvolt = <5500000>;
 		regulator-enable-ramp-delay = <233>;
-		gpio = <&tlmm 61 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-boot-on;
-		pinctrl-names = "default";
-		pinctrl-0 = <&panel_avdd_pins>;
 	};
 };
 
@@ -250,6 +247,22 @@
 	data-lanes = <0 1 2 3>;
 	remote-endpoint = <&panel_in_0>;
 	qcom,te-source = "mdp_vsync_p";
+};
+
+&i2c11 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw8697_haptic@5a {
+		compatible = "awinic,aw8697_haptic";
+		reg = <0x5a>;
+		reset-gpio = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		qcom,device_id = <0x717>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aw_irq_gpio_default>;
+		status = "okay";
+	};
 };
 
 &i2c13 {
@@ -293,11 +306,12 @@
 		output-high;
 	};
 
-	panel_avdd_pins: panel-avdd-state {
-		pins = "gpio61";
+	aw_irq_gpio_default: aw-irq-gpio-default-state {
+		pins = "gpio11";
 		function = "gpio";
-		drive-strength = <8>;
-		output-high;
+		drive-strength = <2>;
+		input-enable;
+		bias-pull-up;
 	};
 
 	ts_int_active: ts-int-active-state {

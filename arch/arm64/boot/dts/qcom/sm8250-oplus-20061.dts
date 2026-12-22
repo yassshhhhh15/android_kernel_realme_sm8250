@@ -283,6 +283,22 @@
 	qcom,te-source = "mdp_vsync_p";
 };
 
+&i2c11 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw8697_haptic@5a {
+		compatible = "awinic,aw8697_haptic";
+		reg = <0x5a>;
+		reset-gpio = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		qcom,device_id = <0x341>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aw_irq_gpio_default>;
+		status = "okay";
+	};
+};
+
 &i2c13 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -352,5 +368,13 @@
 		drive-strength = <2>;
 		bias-disable;
 		output-high;
+	};
+
+	aw_irq_gpio_default: aw-irq-gpio-default-state {
+		pins = "gpio47";
+		function = "gpio";
+		drive-strength = <2>;
+		input-enable;
+		bias-pull-up;
 	};
 };
