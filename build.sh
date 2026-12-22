@@ -159,6 +159,9 @@ cmd_core() {
 
   echo "=== [4/4] Compile arm64 Image ==="
   make "${MAKE_ARGS[@]}" Image
+  if [[ -f "$KERNEL_OUT/vmlinux.symvers" ]] && [[ ! -f "$KERNEL_OUT/Module.symvers" || "$KERNEL_OUT/vmlinux.symvers" -nt "$KERNEL_OUT/Module.symvers" ]]; then
+    cp -f "$KERNEL_OUT/vmlinux.symvers" "$KERNEL_OUT/Module.symvers"
+  fi
   ls -lh "$KERNEL_OUT/arch/arm64/boot/Image"
   printf "Kernel release: %s\n" "$(cat "$KERNEL_OUT/include/config/kernel.release")"
 }
@@ -169,6 +172,9 @@ cmd_modules() {
     echo "error: KDIR does not contain a built kernel (.config missing): $KDIR" >&2
     exit 2
   }
+  if [[ ! -f "$KDIR/Module.symvers" && -f "$KDIR/vmlinux.symvers" ]]; then
+    cp -f "$KDIR/vmlinux.symvers" "$KDIR/Module.symvers"
+  fi
   local out_target="$MODULES_OUT/$OPLUS_TARGET"
   mkdir -p "$out_target"
   make -C "$ROOT_DIR/modules" \
