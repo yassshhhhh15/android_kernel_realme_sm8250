@@ -2,7 +2,12 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/fs.h>
+#include <linux/ioctl.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -58,6 +63,7 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_interval *rate = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_RATE);
 	struct snd_interval *channels = hw_param_interval(params,
@@ -66,7 +72,12 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
-	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+	if (cpu_dai->id == TERTIARY_MI2S_RX)
+		snd_mask_none(fmt); /* TFA9874 playback uses 32-bit slots. */
+	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+	else
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 
 	return 0;
 }
@@ -97,18 +108,37 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
 	case TERTIARY_MI2S_RX:
+	case TERTIARY_MI2S_TX: {
+		struct snd_soc_dai *c_dai;
+		int j;
+
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
-			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+			MI2S_BCLK_RATE * 2, substream->stream);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
-		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		for_each_rtd_codec_dais(rtd, j, c_dai)
+			snd_soc_dai_set_fmt(c_dai, codec_dai_fmt);
 		break;
+	}
 	default:
 		break;
 	}
 
 	return qcom_snd_sdw_startup(substream);
+}
+
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
+		snd_soc_dai_set_sysclk(cpu_dai,
+			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+			0, substream->stream);
+
+	qcom_snd_sdw_shutdown(substream);
 }
 
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
@@ -131,7 +161,7 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
@@ -150,6 +180,225 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 		}
 	}
 }
+
+#define SM8250_CVD_VERSION_SIZE 31
+
+static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
+static unsigned int sm8250_tx_cdc_dma_tx3_fmt;
+static unsigned int sm8250_tx_cdc_dma_tx3_rate;
+static unsigned int sm8250_tert_mi2s_rx_ch = 2;
+static unsigned int sm8250_tert_mi2s_rx_fmt = 1; /* S24_LE */
+static unsigned int sm8250_tert_mi2s_rx_rate;
+static unsigned int sm8250_instance_id_support = 1;
+static DEFINE_MUTEX(sm8250_audio_cal_lock);
+static bool sm8250_audio_cal_registered;
+
+static long sm8250_audio_cal_ioctl(struct file *file, unsigned int cmd,
+				   unsigned long arg)
+{
+	if (_IOC_TYPE(cmd) != 'a')
+		return -ENOTTY;
+	return 0;
+}
+
+static const struct file_operations sm8250_audio_cal_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = sm8250_audio_cal_ioctl,
+	.compat_ioctl = sm8250_audio_cal_ioctl,
+};
+
+static struct miscdevice sm8250_audio_cal_miscdev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "msm_audio_cal",
+	.fops = &sm8250_audio_cal_fops,
+};
+
+static void sm8250_register_audio_cal_dev(struct device *dev)
+{
+	int ret;
+
+	mutex_lock(&sm8250_audio_cal_lock);
+	if (!sm8250_audio_cal_registered) {
+		ret = misc_register(&sm8250_audio_cal_miscdev);
+		if (ret)
+			dev_warn(dev, "failed to register msm_audio_cal: %d\n", ret);
+		else
+			sm8250_audio_cal_registered = true;
+	}
+	mutex_unlock(&sm8250_audio_cal_lock);
+}
+
+static int sm8250_instance_id_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.integer.value[0] = sm8250_instance_id_support;
+	return 0;
+}
+
+static int sm8250_instance_id_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	sm8250_instance_id_support = !!ucontrol->value.integer.value[0];
+	return 0;
+}
+
+static int sm8250_cvd_version_info(struct snd_kcontrol *control,
+				   struct snd_ctl_elem_info *info)
+{
+	info->type = SNDRV_CTL_ELEM_TYPE_BYTES;
+	info->count = SM8250_CVD_VERSION_SIZE;
+	return 0;
+}
+
+static int sm8250_cvd_version_get(struct snd_kcontrol *control,
+				  struct snd_ctl_elem_value *value)
+{
+	static const char fallback[SM8250_CVD_VERSION_SIZE] = "0.0";
+
+	memcpy(value->value.bytes.data, fallback, sizeof(fallback));
+	return 0;
+}
+
+static const char *const sm8250_ch_text[] = { "One", "Two", "Three", "Four" };
+static const char *const sm8250_fmt_text[] = { "S16_LE", "S24_LE", "S24_3LE", "S32_LE", "UNPACKED" };
+static const char *const sm8250_rate_text[] = { "KHZ_48", "KHZ_8", "KHZ_16", "KHZ_32", "KHZ_44P1", "KHZ_96", "KHZ_192" };
+
+static const struct soc_enum sm8250_ch_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sm8250_ch_text), sm8250_ch_text);
+static const struct soc_enum sm8250_fmt_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sm8250_fmt_text), sm8250_fmt_text);
+static const struct soc_enum sm8250_rate_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sm8250_rate_text), sm8250_rate_text);
+
+static int sm8250_tx3_ch_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		(sm8250_tx_cdc_dma_tx3_ch > 0 && sm8250_tx_cdc_dma_tx3_ch <= 4) ?
+		(sm8250_tx_cdc_dma_tx3_ch - 1) : 1;
+	return 0;
+}
+
+static int sm8250_tx3_ch_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_ch_text))
+		sm8250_tx_cdc_dma_tx3_ch = val + 1;
+	return 0;
+}
+
+static int sm8250_tx3_fmt_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_tx_cdc_dma_tx3_fmt;
+	return 0;
+}
+
+static int sm8250_tx3_fmt_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_fmt_text))
+		sm8250_tx_cdc_dma_tx3_fmt = val;
+	return 0;
+}
+
+static int sm8250_tx3_rate_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_tx_cdc_dma_tx3_rate;
+	return 0;
+}
+
+static int sm8250_tx3_rate_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_rate_text))
+		sm8250_tx_cdc_dma_tx3_rate = val;
+	return 0;
+}
+
+static int sm8250_tert_ch_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		(sm8250_tert_mi2s_rx_ch > 0 && sm8250_tert_mi2s_rx_ch <= 4) ?
+		(sm8250_tert_mi2s_rx_ch - 1) : 1;
+	return 0;
+}
+
+static int sm8250_tert_ch_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_ch_text))
+		sm8250_tert_mi2s_rx_ch = val + 1;
+	return 0;
+}
+
+static int sm8250_tert_fmt_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_tert_mi2s_rx_fmt;
+	return 0;
+}
+
+static int sm8250_tert_fmt_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_fmt_text))
+		sm8250_tert_mi2s_rx_fmt = val;
+	return 0;
+}
+
+static int sm8250_tert_rate_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_tert_mi2s_rx_rate;
+	return 0;
+}
+
+static int sm8250_tert_rate_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_rate_text))
+		sm8250_tert_mi2s_rx_rate = val;
+	return 0;
+}
+
+static const struct snd_kcontrol_new sm8250_android_controls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "CVD Version",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ,
+		.info = sm8250_cvd_version_info,
+		.get = sm8250_cvd_version_get,
+	},
+	SOC_SINGLE_EXT("Instance ID Support", SND_SOC_NOPM, 0, 1, 0,
+		       sm8250_instance_id_get, sm8250_instance_id_put),
+	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 Channels", sm8250_ch_enum,
+		     sm8250_tx3_ch_get, sm8250_tx3_ch_put),
+	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 Format", sm8250_fmt_enum,
+		     sm8250_tx3_fmt_get, sm8250_tx3_fmt_put),
+	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 SampleRate", sm8250_rate_enum,
+		     sm8250_tx3_rate_get, sm8250_tx3_rate_put),
+	SOC_ENUM_EXT("TERT_MI2S_RX Channels", sm8250_ch_enum,
+		     sm8250_tert_ch_get, sm8250_tert_ch_put),
+	SOC_ENUM_EXT("TERT_MI2S_RX Format", sm8250_fmt_enum,
+		     sm8250_tert_fmt_get, sm8250_tert_fmt_put),
+	SOC_ENUM_EXT("TERT_MI2S_RX SampleRate", sm8250_rate_enum,
+		     sm8250_tert_rate_get, sm8250_tert_rate_put),
+};
 
 static int sm8250_platform_probe(struct platform_device *pdev)
 {
@@ -171,11 +420,18 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
+	if (of_device_is_compatible(dev->of_node, "qcom,sm8250-sndcard"))
+		sm8250_register_audio_cal_dev(dev);
+
 	ret = qcom_snd_parse_of(card);
 	if (ret)
 		return ret;
 
 	card->driver_name = of_device_get_match_data(dev);
+	if (of_device_is_compatible(dev->of_node, "qcom,sm8250-sndcard")) {
+		card->controls = sm8250_android_controls;
+		card->num_controls = ARRAY_SIZE(sm8250_android_controls);
+	}
 	sm8250_add_be_ops(card);
 	return devm_snd_soc_register_card(dev, card);
 }

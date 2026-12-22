@@ -9,6 +9,7 @@
 #include <linux/sched.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/soc/qcom/apr.h>
 #include "q6core.h"
@@ -151,9 +152,10 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 static int q6core_get_fwk_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = { 0 };
 	int rc;
 
+	core->resp_received = false;
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
@@ -181,9 +183,10 @@ static int q6core_get_fwk_versions(struct q6core *core)
 static int q6core_get_svc_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = { 0 };
 	int rc;
 
+	core->resp_received = false;
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
@@ -206,10 +209,11 @@ static int q6core_get_svc_versions(struct q6core *core)
 static bool __q6core_is_adsp_ready(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = { 0 };
 	int rc;
 
-	core->get_state_supported = false;
+	core->get_state_supported = true;
+	core->resp_received = false;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
@@ -225,13 +229,10 @@ static bool __q6core_is_adsp_ready(struct q6core *core)
 	if (rc > 0 && core->resp_received) {
 		core->resp_received = false;
 
-		if (core->avcs_state)
+		/* assume that the adsp is up if it explicitly rejects this command */
+		if (!core->get_state_supported || core->avcs_state)
 			return true;
 	}
-
-	/* assume that the adsp is up if we not support this command */
-	if (!core->get_state_supported)
-		return true;
 
 	return false;
 }
@@ -318,6 +319,7 @@ bool q6core_is_adsp_ready(void)
 			ret = false;
 			break;
 		}
+		msleep(20);
 	}
 
 	mutex_unlock(&g_core->lock);

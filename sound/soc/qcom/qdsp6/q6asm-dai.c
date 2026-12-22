@@ -1227,6 +1227,8 @@ static const struct snd_soc_component_driver q6asm_fe_dai_component = {
 	.dapm_widgets		= q6asm_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(q6asm_dapm_widgets),
 	.legacy_dai_naming	= 1,
+	.use_dai_pcm_id		= 1,
+	.be_pcm_base		= 32,
 };
 
 static struct snd_soc_dai_driver q6asm_fe_dais_template[] = {

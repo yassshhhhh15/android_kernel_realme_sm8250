@@ -376,8 +376,11 @@ struct q6afe {
 	struct device *dev;
 	struct q6core_svc_api_info ainfo;
 	struct mutex lock;
+	struct mutex vote_lock;
 	struct aprv2_ibasic_rsp_result_t result;
-	uint32_t vote_result;
+	uint32_t vote_handle[5];
+	bool vote_ready;
+	bool clk_ready;
 	wait_queue_head_t wait;
 	struct list_head port_list;
 	spinlock_t port_list_lock;
@@ -967,19 +970,23 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 	struct aprv2_ibasic_rsp_result_t *res;
 	struct apr_hdr *hdr = &data->hdr;
 	struct q6afe_port *port;
-	uint32_t *vote_res;
 
 	if (!data->payload_size)
 		return 0;
 
+	res = data->payload;
 	switch (hdr->opcode) {
 	case APR_BASIC_RSP_RESULT: {
-		res = data->payload;
 		if (res->status) {
 			dev_err(afe->dev, "cmd = 0x%x returned error = 0x%x\n",
 				res->opcode, res->status);
 		}
 		switch (res->opcode) {
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
+			afe->result = *res;
+			wake_up(&afe->wait);
+			break;
 		case AFE_PORT_CMD_SET_PARAM_V2:
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
@@ -1001,10 +1008,12 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 	}
 		break;
 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
-		vote_res = data->payload;
+		if (data->payload_size < sizeof(u32) ||
+		    hdr->token >= ARRAY_SIZE(afe->vote_handle))
+			return -EINVAL;
+		afe->vote_handle[hdr->token] = *(u32 *)data->payload;
 		afe->result.opcode = hdr->opcode;
 		afe->result.status = 0;
-		afe->vote_result = *vote_res;
 		wake_up(&afe->wait);
 		break;
 	default:
@@ -1049,14 +1058,21 @@ static int afe_apr_send_pkt(struct q6afe *afe, struct apr_pkt *pkt,
 	result->opcode = 0;
 	result->status = 0;
 
-	ret = apr_send_pkt(afe->apr, pkt);
+	for (int tries = 0; tries < 25; tries++) {
+		ret = apr_send_pkt(afe->apr, pkt);
+		if (ret >= 0 || (ret != -EAGAIN && ret != -EBUSY))
+			break;
+		msleep(20);
+	}
 	if (ret < 0) {
 		dev_err(afe->dev, "packet not transmitted (%d)\n", ret);
-		ret = -EINVAL;
+		if (ret != -EAGAIN && ret != -EBUSY)
+			ret = -EINVAL;
 		goto err;
 	}
 
-	ret = wait_event_timeout(*wait, (result->opcode == rsp_opcode),
+	ret = wait_event_timeout(*wait, (result->opcode == rsp_opcode ||
+				 (result->opcode == pkt->hdr.opcode && result->status)),
 				 msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		ret = -ETIMEDOUT;
@@ -1206,6 +1222,10 @@ int q6afe_set_lpass_clock(struct device *dev, int clk_id, int attri,
 {
 	struct q6afe *afe = dev_get_drvdata(dev->parent);
 	struct afe_clk_set cset = {0,};
+	int ret, tries;
+
+	if (!q6core_is_adsp_ready())
+		return -EPROBE_DEFER;
 
 	cset.clk_set_minor_version = AFE_API_VERSION_CLOCK_SET;
 	cset.clk_id = clk_id;
@@ -1214,9 +1234,20 @@ int q6afe_set_lpass_clock(struct device *dev, int clk_id, int attri,
 	cset.clk_root = clk_root;
 	cset.enable = !!freq;
 
-	return q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,
-			       AFE_MODULE_CLOCK_SET, sizeof(cset),
-			       AFE_CLK_TOKEN);
+	for (tries = 0; tries < 3; tries++) {
+		ret = q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,
+				      AFE_MODULE_CLOCK_SET, sizeof(cset),
+				      AFE_CLK_TOKEN);
+		if (!ret) {
+			afe->clk_ready = true;
+			return 0;
+		}
+		if (afe->clk_ready)
+			break;
+		msleep(50);
+	}
+
+	return afe->clk_ready ? ret : -EPROBE_DEFER;
 }
 EXPORT_SYMBOL_GPL(q6afe_set_lpass_clock);
 
@@ -1890,6 +1921,13 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	int pkt_size;
 	void *p;
 
+	if (!client_handle || !client_name ||
+	    hw_block_id >= ARRAY_SIZE(afe->vote_handle))
+		return -EINVAL;
+	if (!q6core_is_adsp_ready())
+		return -EPROBE_DEFER;
+	*client_handle = 0;
+
 	pkt_size = APR_HDR_SIZE + sizeof(*vote_cfg);
 	p = kzalloc(pkt_size, GFP_KERNEL);
 	if (!p)
@@ -1910,13 +1948,27 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	strscpy(vote_cfg->client_name, client_name,
 			sizeof(vote_cfg->client_name));
 
-	ret = afe_apr_send_pkt(afe, pkt, NULL,
-			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
-	if (ret)
-		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
-	else
-		*client_handle = afe->vote_result;
-
+	mutex_lock(&afe->vote_lock);
+	for (int tries = 0; tries < 3; tries++) {
+		afe->vote_handle[hw_block_id] = 0;
+		ret = afe_apr_send_pkt(afe, pkt, NULL,
+				       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
+		if (!ret) {
+			afe->vote_ready = true;
+			*client_handle = afe->vote_handle[hw_block_id];
+			break;
+		}
+		if (afe->vote_ready)
+			break;
+		msleep(50);
+	}
+	if (ret) {
+		dev_err(afe->dev, "AFE failed to vote (%d), ret=%d\n",
+			hw_block_id, ret);
+		if (!afe->vote_ready)
+			ret = -EPROBE_DEFER;
+	}
+	mutex_unlock(&afe->vote_lock);
 
 	kfree(pkt);
 	return ret;
@@ -1935,6 +1987,7 @@ static int q6afe_probe(struct apr_device *adev)
 	q6core_get_svc_api_info(adev->svc_id, &afe->ainfo);
 	afe->apr = adev;
 	mutex_init(&afe->lock);
+	mutex_init(&afe->vote_lock);
 	init_waitqueue_head(&afe->wait);
 	afe->dev = dev;
 	INIT_LIST_HEAD(&afe->port_list);
