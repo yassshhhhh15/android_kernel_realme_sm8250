@@ -80,3 +80,17 @@ OPLUS_TARGET=kebab ./build.sh package-dlkm \
 
 - [PORTING_PLAN.md](PORTING_PLAN.md) — Current bring-up status matrix and roadmap
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Commit message format and repository rules
+
+## Credits & Acknowledgements
+
+This bring-up builds on upstream Linux / AOSP and several open-source
+Qualcomm / OnePlus / OPLUS kernel projects:
+
+| Project / Reference | Repository / Source | Contributions & Reference Scope |
+|---|---|---|
+| **Android Common Kernel (`android17-6.18-lts`)** | [android.googlesource.com/kernel/common](https://android.googlesource.com/kernel/common) | Upstream Linux `6.18.68` ACK baseline (`32ad3c73f`) |
+| **OnePlus 9RT (`martini`) 6.18 Kernel & Modules** | [github.com/one899/android_kernel_oneplus_martini](https://github.com/one899/android_kernel_oneplus_martini)<br>[github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini](https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini) | Linux 6.18 embedded FDT handoff design, legacy QSEECom & QTEE SHM bridge, FastRPC legacy compat ABI, Goodix optical fingerprint & OFP notifier bridge, SN100T NFC (`nq-nci`), dual-Hall `tri_state_key`, Synaptics S3908 TCM on-cell touch, ASoC 6.18 adaptations, and DLKM layout references |
+| **Qualcomm Linux KGSL (`gfx-kernel.le.0.0`)** | [github.com/qualcomm-linux/kgsl](https://github.com/qualcomm-linux/kgsl)<br>[github.com/qualcomm-linux/meta-qcom](https://github.com/qualcomm-linux/meta-qcom) | Upstream-compatible Adreno KGSL GPU driver (`drivers/gpu/qcom-kgsl/`) |
+| **OnePlus 8 / 8T Mainline Community** | [github.com/Xo666/mainline-instantnoodle](https://github.com/Xo666/mainline-instantnoodle)<br>[github.com/SQL0106/oneplus-8-mainline](https://github.com/SQL0106/oneplus-8-mainline)<br>Caleb Connolly / postmarketOS (`linux-mdss-dsi-panel-driver-generator`) | Samsung AMB655X DSC panel driver, SM8250 mainline DTS, and 7nm DSI PHY / CMD mode references |
+| **SM8250 OPLUS / OnePlus Kernel Lineage** | [github.com/toraidl/android_kernel_oneplus_sm8250_5.15](https://github.com/toraidl/android_kernel_oneplus_sm8250_5.15)<br>[github.com/toraidl/android_kernel_oneplus_sm8250](https://github.com/toraidl/android_kernel_oneplus_sm8250) | Unified multi-device build framework (`OplusKernelEnvConfig.mk`, `boards/`, `tools/sm8250/`), `msm-vidc` Venus/Iris2 source, `oplus_kmsg_wb`, and SM8250 hardware BOM / fixes |
+| **OPLUS / OnePlus, Qualcomm CAF & KernelSU** | [github.com/tiann/KernelSU](https://github.com/tiann/KernelSU) & vendor GPL releases | Original vendor GPL drivers (`msm-vidc`, `nq-nci`, `tri_state_key`, `goodix_optical_fp`, `qseecom`, `synaptics_tcm_oncell`) and optional `kernelsu.ko` LKM boot packaging |
