@@ -186,3 +186,19 @@ sphinx_*/
 
 # bc language scripts (not LLVM bitcode)
 !kernel/time/timeconst.bc
+
+# SM8250 6.18 multi-device workspace artifacts (never commit binaries/dumps)
+/out/
+/stock/
+/staging/
+*.img
+*.img.lz4
+*.dtbo
+*.dtb
+*.zip
+*.log
+*.trace
+.DS_Store
+._.DS_Store
+tools/sm8250/__pycache__/
+arch/arm64/kernel/sm8250-dtb-table.inc

@@ -1,183 +1,82 @@
-# How do I submit patches to Android Common Kernels
+# SM8250 (Kona) Linux 6.18 Unified Kernel
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-a persuasive case.
+Unified Android Common Kernel (`6.18.68`, `android17-6.18-lts`) tree for
+Qualcomm SM8250 (Kona) OPLUS / OnePlus / Realme devices with mainline-first
+SoC drivers, native ACK `CONFIG_RUST` + `CONFIG_ASHMEM`, and SELinux
+`Enforcing` support.
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+## Architecture
 
-# Common Kernel patch requirements
+All supported SM8250 devices share **one core `Image`** built directly on top
+of Linux 6.18 mainline drivers while preserving stock OPLUS ABL and Android /
+ColorOS vendor compatibility:
 
-- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+1. **Board-Agnostic Core (`arch/`, `drivers/`, `fs/`, `net/`, `sound/`)**:
+   Mainline SM8250 SoC, DRM/DPU1/DSI, QDSP6/SoundWire, `ath11k` Wi-Fi 6,
+   FastRPC, and TZ ICE drivers enhanced with generic SM8250/ColorOS ABI
+   bridges (ION, legacy QSEECom, F2FS 48B inode compat, RPMB UFS ioctl,
+   shared OPLUS OFP display bridge). Zero per-device `#ifdef` forks.
+2. **Multi-DTB Embedded FDT Handoff (`arch/arm64/kernel/sm8250-fdt-handoff.h`)**:
+   Stock ABL merges the stock DTBO onto the stock 4.19 DTB and populates
+   `/memory` (incl. `ddr_device_type`), `/chosen`, and `/firmware/android/vbmeta`.
+   During early boot, `setup_machine_fdt()` reads `oplus,dtsi_no` from the
+   stock FDT, matches the corresponding Linux 6.18 mainline DTB from the
+   kernel's `__initconst` multi-DTB table, copies runtime bootloader
+   properties, and normalizes `/soc@0 -> /soc` and `usb@a600000 -> dwc3@a600000`.
+3. **Layered Device Trees (`arch/arm64/boot/dts/qcom/`)**:
+   - `sm8250-oplus-common.dtsi`: Shared SM8250 OPLUS SoC baseline.
+   - `sm8250-oneplus-common.dtsi`: Shared OnePlus 8/8T/9R peripherals.
+   - `sm8250-<vendor>-<board>.dts`: Board-specific memory map and peripherals.
+4. **Minimal Out-of-Tree Modules (`modules/`)**:
+   Houses legacy-ABI modules (currently `modules/msm_vidc/` for `msm-vidc.ko`),
+   built via `./build.sh modules` and packaged with a `6.18.*`-gated loader.
+5. **Unified Multi-Device Build Framework**:
+   `OplusKernelEnvConfig.mk`, `boards/`, `tools/sm8250/`, and `./build.sh`
+   align with the `android_kernel_oneplus_sm8250_5.15` workflow.
 
-Additional requirements are listed below based on patch type
+## Supported SM8250 Targets
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+| `OPLUS_TARGET` | Device | Project ID | Slots | Crash Partition | 6.18 DTS | Status |
+|---|---|---|---|---|---|---|
+| `kebab` | OnePlus 8T (`KB2000`) | `19805` | A/B | `kernel_log` | `sm8250-oneplus-kebab.dts` | Active bring-up (`Enforcing` desktop) |
+| `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | *(planned)* | Target profile registered |
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - if applicable, prefer to cherry-pick the commit from the corresponding LTS branch.
-    - append new signature tags (e.g. `Bug:`, `Change-Id:`, etc.) at the end to keep the
-      chronological order.
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+Additional SM8250 family projects registered in `tools/sm8250/target_profiles.json`:
+`19811` (OnePlus 8 Pro), `19821` (OnePlus 8), `19855` (OnePlus 8 TMO),
+`20809` (OnePlus 8T TMO), `20828` (OnePlus 9R), `21615` (Realme GT Master
+Explorer), and `21619` (Realme GT Neo 2).
 
-        This is the detailed description of the important patch
+## Quick Start
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+```bash
+# List registered targets or inspect resolved feature matrix
+./build.sh info
+OPLUS_TARGET=kebab ./build.sh info
 
-        This is the detailed description of the important patch
+# Build shared 6.18 arm64 Image + embedded multi-DTB handoff table
+# BUILD_MODE=fast (default, LTO_NONE) or BUILD_MODE=release (ThinLTO)
+CLANG_PATH=/path/to/llvm-19/bin \
+RUST_BIN_DIR=/path/to/rustc-1.85.1/bin \
+BINDGEN=/path/to/bindgen \
+  OPLUS_TARGET=kebab ./build.sh core
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+# Build out-of-tree modules (msm-vidc.ko) against the core build
+CLANG_PATH=/path/to/llvm-19/bin \
+  OPLUS_TARGET=kebab KDIR=out/core ./build.sh modules
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+# Pack Boot v2 image from a stock boot.img (preserves stock ABL DTB)
+OPLUS_TARGET=kebab ./build.sh pack-boot \
+  --stock-boot /path/to/stock-boot.img \
+  --kernel-image out/core/arch/arm64/boot/Image \
+  --out out/images/boot-kebab-6.18.img
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+# Package 6.18.*-gated DLKM auto-loader zip
+OPLUS_TARGET=kebab ./build.sh package-dlkm \
+  --module-dir out/modules/kebab \
+  --out out/dlkm/sm8250_618_dlkm.zip
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+## Documentation
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`.
-This must be a branch on a tree which is normally merged into Linus's tree and is not rebased. For
-example, don't use `linux-next` which is rebased and never directly merged into Linus's tree, but
-you *can* use SHAs from `net` *or* `net-next`, which are merged into Linus's tree at various points
-in the release.
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If a patch has been submitted to the community, but rejected, do NOT use the
-  `FROMLIST:` tag to try to hide this fact.  Use the `ANDROID:` tag as
-  described below as this must be considered as an Android-specific submission,
-  not an upstream submission as the community will not accept these changes
-  as-is.
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
-## Requirements for revert patches:
-
-- Add a reason for the revert
-- Do not delete or modify the revert information that is generated when using
-`git revert`
-- If modifications have been made after creating the revert, include a list of
-these in the commit message
-- Example:
-```
-        Revert "ANDROID: fix android-specific bug in foobar.c"
-
-        This reverts commit a57a7913f53e34c8a8d905444b126b3316146e69.
-
-        Reason for revert: Breaks a lot of internal tests
-
-        Additional modifications: Resolved merge conflicts
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+- [PORTING_PLAN.md](PORTING_PLAN.md) — Current bring-up status matrix and roadmap
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Commit message format and repository rules
