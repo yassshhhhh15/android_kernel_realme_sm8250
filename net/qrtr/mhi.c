@@ -3,19 +3,130 @@
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/jiffies.h>
 #include <linux/mhi.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/pci.h>
+#include <linux/qrtr.h>
 #include <linux/skbuff.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <net/sock.h>
 
 #include "qrtr.h"
+
+#define SDX55M_PCI_DEV_ID	0x0306
+
+static unsigned int ul_wait_ms = 3000;
+module_param(ul_wait_ms, uint, 0644);
+
+static unsigned int hello_defer_ms = 5000;
+module_param(hello_defer_ms, uint, 0644);
 
 struct qrtr_mhi_dev {
 	struct qrtr_endpoint ep;
 	struct mhi_device *mhi_dev;
 	struct device *dev;
+	wait_queue_head_t ul_wq;
+	spinlock_t hello_lock;
+	struct sk_buff *held_hello;
+	unsigned long hello_held_at;
+	struct delayed_work hello_work;
+	bool defer_hello;
+	bool rx_hello_seen;
+	bool dead;
 };
+
+static bool qrtr_mhi_is_hello(const void *data, size_t len, u32 *dst_node)
+{
+	const u8 *p = data;
+
+	if (len < 16)
+		return false;
+	if (p[0] == 1) {
+		const __le32 *v1 = data;
+
+		if (len < 32 || le32_to_cpu(v1[1]) != QRTR_TYPE_HELLO)
+			return false;
+		if (dst_node)
+			*dst_node = le32_to_cpu(v1[6]);
+		return true;
+	}
+	if (p[0] == 3) {
+		const __le16 *v2 = (const __le16 *)(p + 8);
+
+		if (p[1] != QRTR_TYPE_HELLO)
+			return false;
+		if (dst_node)
+			*dst_node = le16_to_cpu(v2[2]);
+		return true;
+	}
+	return false;
+}
+
+static struct sk_buff *qrtr_mhi_take_held_hello(struct qrtr_mhi_dev *qdev,
+						bool rx_hello)
+{
+	struct sk_buff *skb;
+	unsigned long flags;
+
+	spin_lock_irqsave(&qdev->hello_lock, flags);
+	if (rx_hello)
+		WRITE_ONCE(qdev->rx_hello_seen, true);
+	skb = qdev->held_hello;
+	qdev->held_hello = NULL;
+	spin_unlock_irqrestore(&qdev->hello_lock, flags);
+	return skb;
+}
+
+/*
+ * SDX55M publishes RFS/5003 on node 2 (and cellular QMI services on node 3)
+ * reliably when the modem initiates the first IPCR HELLO. Hold the AP's
+ * unsolicited HELLO until the modem HELLO arrives (or hello_defer_ms elapses),
+ * then release it immediately before posting the modem HELLO to QRTR core.
+ */
+static void qrtr_mhi_rx_hello_check(struct qrtr_mhi_dev *qdev,
+				    const void *data, size_t len)
+{
+	unsigned long flags;
+	struct sk_buff *skb;
+	u32 dst_node = 0;
+	int rc;
+
+	if (!qrtr_mhi_is_hello(data, len, &dst_node))
+		return;
+
+	skb = qrtr_mhi_take_held_hello(qdev, true);
+	if (!skb)
+		return;
+
+	cancel_delayed_work(&qdev->hello_work);
+	if (skb->sk)
+		sock_hold(skb->sk);
+	rc = mhi_queue_skb(qdev->mhi_dev, DMA_TO_DEVICE, skb, skb->len,
+			   MHI_EOT);
+	dev_info(qdev->dev,
+		 "ipcr AP HELLO released on modem HELLO (dst %u) after %u ms rc=%d\n",
+		 dst_node, jiffies_to_msecs(jiffies - qdev->hello_held_at), rc);
+	if (!rc)
+		return;
+
+	if (skb->sk)
+		sock_put(skb->sk);
+	spin_lock_irqsave(&qdev->hello_lock, flags);
+	if (!qdev->held_hello && !qdev->dead) {
+		qdev->held_hello = skb;
+		skb = NULL;
+	}
+	spin_unlock_irqrestore(&qdev->hello_lock, flags);
+	if (skb)
+		kfree_skb(skb);
+	else
+		schedule_delayed_work(&qdev->hello_work, 0);
+}
 
 /* From MHI to QRTR */
 static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
@@ -33,6 +144,10 @@ static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 		return;
 	}
 
+	if (qdev->defer_hello && !READ_ONCE(qdev->rx_hello_seen))
+		qrtr_mhi_rx_hello_check(qdev, mhi_res->buf_addr,
+					mhi_res->bytes_xferd);
+
 	rc = qrtr_endpoint_post(&qdev->ep, mhi_res->buf_addr,
 				mhi_res->bytes_xferd);
 	if (rc == -EINVAL)
@@ -49,39 +164,114 @@ static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 static void qcom_mhi_qrtr_ul_callback(struct mhi_device *mhi_dev,
 				      struct mhi_result *mhi_res)
 {
+	struct qrtr_mhi_dev *qdev = dev_get_drvdata(&mhi_dev->dev);
 	struct sk_buff *skb = mhi_res->buf_addr;
 
 	if (skb->sk)
 		sock_put(skb->sk);
 	consume_skb(skb);
+
+	if (qdev)
+		wake_up(&qdev->ul_wq);
+}
+
+static bool qrtr_mhi_ul_ready(struct qrtr_mhi_dev *qdev)
+{
+	return READ_ONCE(qdev->dead) ||
+	       !mhi_queue_is_full(qdev->mhi_dev, DMA_TO_DEVICE);
+}
+
+static int qrtr_mhi_xmit(struct qrtr_mhi_dev *qdev, struct sk_buff *skb)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(READ_ONCE(ul_wait_ms));
+	long left;
+	int rc;
+
+	if (READ_ONCE(qdev->dead)) {
+		rc = -ENODEV;
+		goto free_skb;
+	}
+
+	rc = skb_linearize(skb);
+	if (rc)
+		goto free_skb;
+
+	for (;;) {
+		if (skb->sk)
+			sock_hold(skb->sk);
+		rc = mhi_queue_skb(qdev->mhi_dev, DMA_TO_DEVICE, skb, skb->len,
+				   MHI_EOT);
+		if (!rc)
+			return 0;
+		if (skb->sk)
+			sock_put(skb->sk);
+		if (rc != -EAGAIN)
+			goto free_skb;
+
+		left = (long)deadline - (long)jiffies;
+		if (left <= 0)
+			goto free_skb;
+		left = wait_event_killable_timeout(qdev->ul_wq,
+						   qrtr_mhi_ul_ready(qdev),
+						   left);
+		if (left < 0) {
+			rc = left;
+			goto free_skb;
+		}
+		if (READ_ONCE(qdev->dead)) {
+			rc = -ENODEV;
+			goto free_skb;
+		}
+	}
+
+free_skb:
+	kfree_skb(skb);
+	return rc;
+}
+
+static void qrtr_mhi_hello_timeout(struct work_struct *work)
+{
+	struct qrtr_mhi_dev *qdev = container_of(to_delayed_work(work),
+						 struct qrtr_mhi_dev, hello_work);
+	struct sk_buff *skb = qrtr_mhi_take_held_hello(qdev, false);
+
+	if (!skb)
+		return;
+	if (!READ_ONCE(qdev->rx_hello_seen))
+		dev_warn(qdev->dev,
+			 "ipcr no modem HELLO within %u ms; sending AP HELLO\n",
+			 jiffies_to_msecs(jiffies - qdev->hello_held_at));
+	qrtr_mhi_xmit(qdev, skb);
 }
 
 /* Send data over MHI */
 static int qcom_mhi_qrtr_send(struct qrtr_endpoint *ep, struct sk_buff *skb)
 {
 	struct qrtr_mhi_dev *qdev = container_of(ep, struct qrtr_mhi_dev, ep);
-	int rc;
+	unsigned int defer_ms = READ_ONCE(hello_defer_ms);
+	unsigned long flags;
+	bool held = false;
 
-	if (skb->sk)
-		sock_hold(skb->sk);
+	if (qdev->defer_hello && defer_ms && !READ_ONCE(qdev->rx_hello_seen) &&
+	    qrtr_mhi_is_hello(skb->data, skb->len, NULL)) {
+		spin_lock_irqsave(&qdev->hello_lock, flags);
+		if (!qdev->rx_hello_seen && !qdev->held_hello && !qdev->dead) {
+			qdev->held_hello = skb;
+			qdev->hello_held_at = jiffies;
+			held = true;
+		}
+		spin_unlock_irqrestore(&qdev->hello_lock, flags);
+		if (held) {
+			dev_info(qdev->dev,
+				 "ipcr holding AP HELLO until modem HELLO (max %u ms)\n",
+				 defer_ms);
+			schedule_delayed_work(&qdev->hello_work,
+					      msecs_to_jiffies(defer_ms));
+			return 0;
+		}
+	}
 
-	rc = skb_linearize(skb);
-	if (rc)
-		goto free_skb;
-
-	rc = mhi_queue_skb(qdev->mhi_dev, DMA_TO_DEVICE, skb, skb->len,
-			   MHI_EOT);
-	if (rc)
-		goto free_skb;
-
-	return rc;
-
-free_skb:
-	if (skb->sk)
-		sock_put(skb->sk);
-	kfree_skb(skb);
-
-	return rc;
+	return qrtr_mhi_xmit(qdev, skb);
 }
 
 static int qcom_mhi_qrtr_queue_dl_buffers(struct mhi_device *mhi_dev)
@@ -110,6 +300,7 @@ static int qcom_mhi_qrtr_queue_dl_buffers(struct mhi_device *mhi_dev)
 static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 			       const struct mhi_device_id *id)
 {
+	struct device *cdev = mhi_dev->mhi_cntrl ? mhi_dev->mhi_cntrl->cntrl_dev : NULL;
 	struct qrtr_mhi_dev *qdev;
 	int rc;
 
@@ -120,6 +311,12 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 	qdev->mhi_dev = mhi_dev;
 	qdev->dev = &mhi_dev->dev;
 	qdev->ep.xmit = qcom_mhi_qrtr_send;
+	init_waitqueue_head(&qdev->ul_wq);
+	spin_lock_init(&qdev->hello_lock);
+	INIT_DELAYED_WORK(&qdev->hello_work, qrtr_mhi_hello_timeout);
+	if (cdev && dev_is_pci(cdev) &&
+	    to_pci_dev(cdev)->device == SDX55M_PCI_DEV_ID)
+		qdev->defer_hello = true;
 
 	dev_set_drvdata(&mhi_dev->dev, qdev);
 
@@ -141,6 +338,10 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 	return 0;
 
 err_unregister:
+	WRITE_ONCE(qdev->dead, true);
+	wake_up_all(&qdev->ul_wq);
+	cancel_delayed_work_sync(&qdev->hello_work);
+	kfree_skb(qrtr_mhi_take_held_hello(qdev, false));
 	qrtr_endpoint_unregister(&qdev->ep);
 err_unprepare:
 	mhi_unprepare_from_transfer(mhi_dev);
@@ -152,6 +353,10 @@ static void qcom_mhi_qrtr_remove(struct mhi_device *mhi_dev)
 {
 	struct qrtr_mhi_dev *qdev = dev_get_drvdata(&mhi_dev->dev);
 
+	WRITE_ONCE(qdev->dead, true);
+	wake_up_all(&qdev->ul_wq);
+	cancel_delayed_work_sync(&qdev->hello_work);
+	kfree_skb(qrtr_mhi_take_held_hello(qdev, false));
 	qrtr_endpoint_unregister(&qdev->ep);
 	mhi_unprepare_from_transfer(mhi_dev);
 	dev_set_drvdata(&mhi_dev->dev, NULL);

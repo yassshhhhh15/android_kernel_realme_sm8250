@@ -26,6 +26,7 @@
 #include <linux/pci-ecam.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
+#include <linux/qcom_pcie_rc.h>
 #include <linux/platform_device.h>
 #include <linux/phy/pcie.h>
 #include <linux/phy/phy.h>
@@ -43,6 +44,7 @@
 /* PARF registers */
 #define PARF_SYS_CTRL				0x00
 #define PARF_PM_CTRL				0x20
+#define PARF_PM_STTS				0x24
 #define PARF_PCS_DEEMPH				0x34
 #define PARF_PCS_SWING				0x38
 #define PARF_PHY_CTRL				0x40
@@ -108,6 +110,9 @@
 /* PARF_PM_CTRL register fields */
 #define REQ_NOT_ENTR_L1				BIT(5)
 
+/* PARF_PM_STTS register fields */
+#define PM_LINKST_IN_L2				BIT(5)
+
 /* PARF_PCS_DEEMPH register fields */
 #define PCS_DEEMPH_TX_DEEMPH_GEN1(x)		FIELD_PREP(GENMASK(21, 16), x)
 #define PCS_DEEMPH_TX_DEEMPH_GEN2_3_5DB(x)	FIELD_PREP(GENMASK(13, 8), x)
@@ -158,6 +163,7 @@
 
 /* ELBI_SYS_CTRL register fields */
 #define ELBI_SYS_CTRL_LT_ENABLE			BIT(0)
+#define ELBI_SYS_CTRL_PME_TURNOFF_MSG		BIT(4)
 
 /* AXI_MSTR_RESP_COMP_CTRL0 register fields */
 #define CFG_REMOTE_RD_REQ_BRIDGE_SIZE_2K	0x4
@@ -291,6 +297,11 @@ struct qcom_pcie {
 	const struct qcom_pcie_cfg *cfg;
 	struct dentry *debugfs;
 	struct list_head ports;
+	struct mutex rc_lock;
+	struct pci_saved_state *rp_state;
+	int rp_irq;
+	bool rp_irq_disabled;
+	bool rc_suspended;
 	bool suspended;
 	bool use_pm_opp;
 };
@@ -1691,6 +1702,23 @@ static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
 	seq_printf(s, "L2 transition count: %u\n",
 		   readl_relaxed(pcie->mhi + PARF_DEBUG_CNT_PM_LINKST_IN_L2));
 
+	if (!READ_ONCE(pcie->rc_suspended) && pcie->pci && pcie->pci->dbi_base) {
+		struct dw_pcie *pci = pcie->pci;
+		struct dw_pcie_rp *pp = &pci->pp;
+
+		if (pp->has_msi_ctrl) {
+			seq_printf(s, "MSI0 en=0x%08x mask=0x%08x status=0x%08x sw_mask=0x%08x addr=0x%08x_%08x\n",
+				   dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_ENABLE),
+				   dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_MASK),
+				   dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_STATUS),
+				   pp->irq_mask[0],
+				   dw_pcie_readl_dbi(pci, PCIE_MSI_ADDR_HI),
+				   dw_pcie_readl_dbi(pci, PCIE_MSI_ADDR_LO));
+		} else {
+			seq_puts(s, "MSI: external (msi-parent / GICv3 MBI)\n");
+		}
+	}
+
 	return 0;
 }
 
@@ -1919,6 +1947,7 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 	}
 
 	INIT_LIST_HEAD(&pcie->ports);
+	mutex_init(&pcie->rc_lock);
 
 	pci->dev = dev;
 	pci->ops = &dw_pcie_ops;
@@ -2044,6 +2073,9 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	if (!pcie)
 		return 0;
 
+	if (READ_ONCE(pcie->rc_suspended))
+		return 0;
+
 	/*
 	 * Set minimum bandwidth required to keep data path functional during
 	 * suspend.
@@ -2102,6 +2134,9 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
+		return 0;
+
+	if (READ_ONCE(pcie->rc_suspended))
 		return 0;
 
 	if (pm_suspend_target_state != PM_SUSPEND_MEM) {
@@ -2182,4 +2217,202 @@ static struct platform_driver qcom_pcie_driver = {
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
+
+static struct qcom_pcie *qcom_pcie_from_ep(struct pci_dev *ep_pdev)
+{
+	struct pci_host_bridge *bridge;
+	struct device *host_dev;
+
+	if (!ep_pdev || !ep_pdev->bus)
+		return NULL;
+
+	bridge = pci_find_host_bridge(ep_pdev->bus);
+	if (!bridge || !bridge->dev.parent)
+		return NULL;
+
+	host_dev = bridge->dev.parent;
+	if (host_dev->driver != &qcom_pcie_driver.driver)
+		return NULL;
+
+	return dev_get_drvdata(host_dev);
+}
+
+int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+	struct dw_pcie *pci;
+	struct pci_dev *rp;
+	u32 val;
+
+	if (!pcie)
+		return -ENODEV;
+
+	pci = pcie->pci;
+
+	mutex_lock(&pcie->rc_lock);
+	if (pcie->rc_suspended) {
+		mutex_unlock(&pcie->rc_lock);
+		return 0;
+	}
+
+	rp = ep_pdev->bus->self;
+	if (rp) {
+		int rp_irq;
+
+		if (!pcie->rp_state) {
+			pci_save_state(rp);
+			pcie->rp_state = pci_store_saved_state(rp);
+			pci_load_saved_state(rp, NULL);
+		}
+
+		/*
+		 * Mask Root Port AER & PME interrupts and synchronize/disable
+		 * the Root Port IRQ before stopping LTSSM or asserting PERST#
+		 * so no threaded AER/PME handler can touch RP config space
+		 * after clocks are gated.
+		 */
+		if (rp->aer_cap) {
+			u32 root_cmd = 0;
+
+			pci_read_config_dword(rp, rp->aer_cap + PCI_ERR_ROOT_COMMAND,
+					      &root_cmd);
+			root_cmd &= ~(PCI_ERR_ROOT_CMD_COR_EN |
+				      PCI_ERR_ROOT_CMD_NONFATAL_EN |
+				      PCI_ERR_ROOT_CMD_FATAL_EN);
+			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_ROOT_COMMAND,
+					       root_cmd);
+			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_ROOT_STATUS,
+					       ~0U);
+		}
+		pcie_capability_clear_word(rp, PCI_EXP_RTCTL,
+					   PCI_EXP_RTCTL_PMEIE);
+
+		rp_irq = pci_irq_vector(rp, 0);
+		if (rp_irq < 0)
+			rp_irq = rp->irq;
+		if (rp_irq > 0 && !pcie->rp_irq_disabled) {
+			disable_irq(rp_irq);
+			pcie->rp_irq = rp_irq;
+			pcie->rp_irq_disabled = true;
+		}
+	}
+
+	/*
+	 * Graceful link suspend: broadcast PME_Turn_Off and wait briefly for
+	 * L23_Ready (mirroring msm_pcie_pm_suspend) before disabling LTSSM.
+	 */
+	if (!link_down && dw_pcie_link_up(pci)) {
+		writel(ELBI_SYS_CTRL_PME_TURNOFF_MSG,
+		       pci->elbi_base + ELBI_SYS_CTRL);
+		readl_poll_timeout(pcie->parf + PARF_PM_STTS, val,
+				   val & PM_LINKST_IN_L2, 1000, 20000);
+	}
+
+	/* Halt LTSSM before asserting PERST# to avoid spurious link errors */
+	val = readl(pcie->parf + PARF_LTSSM);
+	val &= ~LTSSM_EN;
+	writel(val, pcie->parf + PARF_LTSSM);
+	wmb();
+
+	qcom_ep_reset_assert(pcie);
+
+	/* Put PHY into test power-down before gating clocks (matches msm_pcie_disable) */
+	val = readl(pcie->parf + PARF_PHY_CTRL);
+	val |= PHY_TEST_PWR_DOWN;
+	writel(val, pcie->parf + PARF_PHY_CTRL);
+	wmb();
+
+	qcom_pcie_phy_power_off(pcie);
+	pcie->cfg->ops->deinit(pcie);
+
+	WRITE_ONCE(pcie->rc_suspended, true);
+	dev_info(pci->dev, "RC%d suspended cleanly (link_down=%d rp_irq=%d)\n",
+		 pci_domain_nr(ep_pdev->bus), link_down, pcie->rp_irq);
+	mutex_unlock(&pcie->rc_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_suspend);
+
+int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+	struct dw_pcie *pci;
+	struct pci_dev *rp;
+	int ret;
+
+	if (!pcie)
+		return -ENODEV;
+
+	pci = pcie->pci;
+
+	mutex_lock(&pcie->rc_lock);
+	if (!pcie->rc_suspended) {
+		mutex_unlock(&pcie->rc_lock);
+		return 0;
+	}
+
+	ret = qcom_pcie_host_init(&pci->pp);
+	if (ret) {
+		dev_err(pci->dev, "RC%d host init failed: %d\n",
+			pci_domain_nr(ep_pdev->bus), ret);
+		mutex_unlock(&pcie->rc_lock);
+		return ret;
+	}
+
+	ret = dw_pcie_setup_rc(&pci->pp);
+	if (ret) {
+		dev_err(pci->dev, "RC%d dw_pcie_setup_rc failed: %d\n",
+			pci_domain_nr(ep_pdev->bus), ret);
+		goto err_deinit;
+	}
+
+	ret = dw_pcie_start_link(pci);
+	if (ret) {
+		dev_err(pci->dev, "RC%d start_link failed: %d\n",
+			pci_domain_nr(ep_pdev->bus), ret);
+		goto err_deinit;
+	}
+
+	ret = dw_pcie_wait_for_link(pci);
+	if (ret) {
+		dev_warn(pci->dev, "RC%d link train timeout (%d)\n",
+			 pci_domain_nr(ep_pdev->bus), ret);
+		goto err_deinit;
+	}
+
+	rp = ep_pdev->bus->self;
+	if (rp) {
+		if (pcie->rp_state) {
+			pci_load_saved_state(rp, pcie->rp_state);
+			pci_restore_state(rp);
+			pci_set_master(rp);
+		}
+		if (rp->aer_cap) {
+			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_COR_STATUS, ~0U);
+			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_UNCOR_STATUS, ~0U);
+			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_ROOT_STATUS, ~0U);
+		}
+		if (pcie->rp_irq_disabled) {
+			enable_irq(pcie->rp_irq);
+			pcie->rp_irq_disabled = false;
+		}
+	}
+
+	qcom_pcie_icc_opp_update(pcie);
+	WRITE_ONCE(pcie->rc_suspended, false);
+	dev_info(pci->dev, "RC%d resumed and link up\n",
+		 pci_domain_nr(ep_pdev->bus));
+	mutex_unlock(&pcie->rc_lock);
+	return 0;
+
+err_deinit:
+	qcom_ep_reset_assert(pcie);
+	writel(readl(pcie->parf + PARF_PHY_CTRL) | PHY_TEST_PWR_DOWN,
+	       pcie->parf + PARF_PHY_CTRL);
+	qcom_pcie_phy_power_off(pcie);
+	pcie->cfg->ops->deinit(pcie);
+	mutex_unlock(&pcie->rc_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_resume);
 builtin_platform_driver(qcom_pcie_driver);

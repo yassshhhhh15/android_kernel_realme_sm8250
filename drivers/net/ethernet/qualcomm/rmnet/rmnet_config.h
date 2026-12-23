@@ -13,6 +13,7 @@
 #define _RMNET_CONFIG_H_
 
 #define RMNET_MAX_LOGICAL_EP 255
+#define SM8250_RMNET_EGRESS_FORMAT_AGGREGATION (1U << 31)
 
 struct rmnet_endpoint {
 	u8 mux_id;

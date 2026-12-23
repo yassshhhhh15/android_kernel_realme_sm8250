@@ -161,13 +161,14 @@ static int rmnet_map_egress_handler(struct sk_buff *skb,
 						 csum_type);
 
 	map_header = rmnet_map_add_map_header(skb, additional_header_len,
-					      port, 0);
+					      port, RMNET_MAP_ADD_PAD_BYTES);
 	if (!map_header)
 		return -ENOMEM;
 
 	map_header->mux_id = mux_id;
 
-	if (READ_ONCE(port->egress_agg_params.count) > 1) {
+	if ((port->data_format & SM8250_RMNET_EGRESS_FORMAT_AGGREGATION) &&
+	    READ_ONCE(port->egress_agg_params.count) > 1) {
 		unsigned int len;
 
 		len = rmnet_map_tx_aggregate(skb, port, orig_dev);

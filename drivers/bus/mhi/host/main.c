@@ -594,10 +594,12 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 	 * have to update db register and there are chances that
 	 * another thread could be doing the same.
 	 */
-	if (ev_code >= MHI_EV_CC_OOB)
-		write_lock_irqsave(&mhi_chan->lock, flags);
-	else
+	if (ev_code >= MHI_EV_CC_OOB) {
+		read_lock_irqsave(&mhi_cntrl->pm_lock, flags);
+		write_lock(&mhi_chan->lock);
+	} else {
 		read_lock_bh(&mhi_chan->lock);
+	}
 
 	if (mhi_chan->ch_state != MHI_CH_STATE_ENABLED)
 		goto end_process_tx_event;
@@ -693,18 +695,12 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 	} /* CC_EOT */
 	case MHI_EV_CC_OOB:
 	case MHI_EV_CC_DB_MODE:
-	{
-		unsigned long pm_lock_flags;
-
 		mhi_chan->db_cfg.db_mode = 1;
-		read_lock_irqsave(&mhi_cntrl->pm_lock, pm_lock_flags);
 		if (tre_ring->wp != tre_ring->rp &&
 		    MHI_DB_ACCESS_VALID(mhi_cntrl)) {
 			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
 		}
-		read_unlock_irqrestore(&mhi_cntrl->pm_lock, pm_lock_flags);
 		break;
-	}
 	case MHI_EV_CC_BAD_TRE:
 	default:
 		dev_err(dev, "Unknown event 0x%x\n", ev_code);
@@ -712,10 +708,12 @@ static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
 	} /* switch(MHI_EV_READ_CODE(EV_TRB_CODE,event)) */
 
 end_process_tx_event:
-	if (ev_code >= MHI_EV_CC_OOB)
-		write_unlock_irqrestore(&mhi_chan->lock, flags);
-	else
+	if (ev_code >= MHI_EV_CC_OOB) {
+		write_unlock(&mhi_chan->lock);
+		read_unlock_irqrestore(&mhi_cntrl->pm_lock, flags);
+	} else {
 		read_unlock_bh(&mhi_chan->lock);
+	}
 
 	return 0;
 }

@@ -43,6 +43,7 @@ obj-$(CONFIG_PFCP) += pfcp.o
 obj-$(CONFIG_NET_VRF) += vrf.o
 obj-$(CONFIG_VSOCKMON) += vsockmon.o
 obj-$(CONFIG_MHI_NET) += mhi_net.o
+obj-$(CONFIG_SM8250_MHI_NET) += sm8250_mhi_net.o
 
 #
 # Networking Drivers

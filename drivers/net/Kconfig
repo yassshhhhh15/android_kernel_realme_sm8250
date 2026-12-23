@@ -499,6 +499,14 @@ config MHI_NET
 	  QCOM based WWAN modems for IP or QMAP/rmnet protocol (like SDX55).
 	  Say Y or M.
 
+config SM8250_MHI_NET
+	bool "SM8250 MHI network driver (rmnet_mhi0 + netmgrd ioctl + health)"
+	depends on MHI_BUS && !MHI_NET
+	help
+	  SM8250 MHI IP_HW0/IP_SW0 network driver exposing rmnet_mhi0 with
+	  QTI netmgrd RMNET_IOCTL_* compatibility, PM wake-vote coordination,
+	  and deadman TX health reporting.
+
 endif # NET_CORE
 
 config SUNGEM_PHY

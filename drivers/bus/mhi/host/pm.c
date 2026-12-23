@@ -313,13 +313,13 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 			write_unlock_irq(&mhi_chan->lock);
 		}
 
-		read_lock_irq(&mhi_chan->lock);
+		write_lock_irq(&mhi_chan->lock);
 
 		/* Only ring DB if ring is not empty */
 		if (tre_ring->base && tre_ring->wp  != tre_ring->rp &&
 		    mhi_chan->ch_state == MHI_CH_STATE_ENABLED)
 			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
-		read_unlock_irq(&mhi_chan->lock);
+		write_unlock_irq(&mhi_chan->lock);
 	}
 
 	mhi_cntrl->wake_put(mhi_cntrl, false);

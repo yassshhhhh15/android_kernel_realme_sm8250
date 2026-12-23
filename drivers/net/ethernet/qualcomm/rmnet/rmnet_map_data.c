@@ -320,15 +320,20 @@ struct rmnet_map_header *rmnet_map_add_map_header(struct sk_buff *skb,
 	if (padding == 0)
 		goto done;
 
-	if (skb_tailroom(skb) < padding)
+	if (skb_is_nonlinear(skb) && skb_linearize(skb))
 		return NULL;
 
+	if (skb_tailroom(skb) < padding &&
+	    pskb_expand_head(skb, 0, padding, GFP_ATOMIC))
+		return NULL;
+
+	map_header = (struct rmnet_map_header *)skb->data;
 	skb_put_zero(skb, padding);
 
 done:
 	map_header->pkt_len = htons(map_datalen + padding);
-	/* This is a data packet, so the CMD bit is 0 */
-	map_header->flags = padding & MAP_PAD_LEN_MASK;
+	/* Preserve MAP_NEXT_HEADER_FLAG while setting pad length */
+	map_header->flags |= padding & MAP_PAD_LEN_MASK;
 
 	return map_header;
 }
@@ -608,14 +613,8 @@ new_packet:
 		diff = timespec64_sub(port->agg_last, last);
 		size = port->egress_agg_params.bytes - skb->len;
 
-		if (size < 0) {
-			/* dropped */
-			spin_unlock_bh(&port->agg_lock);
-			return 0;
-		}
-
-		if (diff.tv_sec > 0 || diff.tv_nsec > RMNET_AGG_BYPASS_TIME_NSEC ||
-		    size == 0)
+		if (size <= 0 ||
+		    diff.tv_sec > 0 || diff.tv_nsec > RMNET_AGG_BYPASS_TIME_NSEC)
 			goto no_aggr;
 
 		port->skbagg_head = skb_copy_expand(skb, 0, size, GFP_ATOMIC);

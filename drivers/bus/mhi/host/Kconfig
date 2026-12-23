@@ -29,3 +29,25 @@ config MHI_BUS_PCI_GENERIC
 	  This driver provides MHI PCI controller driver for devices such as
 	  Qualcomm SDX55 based PCIe modems.
 
+config SM8250_MHI_PCI
+	bool "SM8250 ESOC-integrated SDX55M MHI PCI controller driver"
+	depends on MHI_BUS && PCI && QCOM_ESOC && !MHI_BUS_PCI_GENERIC
+	help
+	  SM8250 external SDX55M MHI PCI controller with stock SM8250 channel
+	  and event tables, ESOC Warm-SSR hooks, BAR0 crash guard, and deadman
+	  monitoring.
+
+config SM8250_MHI_UCI
+	bool "SM8250 MHI Userspace Client Interface (/dev/mhi_*_pipe_*)"
+	depends on MHI_BUS && PCI
+	help
+	  Exposes /dev/mhi_0306_02.01.00_pipe_* char devices for SAHARA, DIAG,
+	  EFS, QMI0/1, TF, DCI, DUN, and LOOPBACK channels.
+
+config SM8250_MHI_SATELLITE
+	bool "SM8250 MHI Satellite driver (ADSP offload channels)"
+	depends on MHI_BUS && PCI && RPMSG
+	help
+	  Bridges ADSP GLINK RPMSG ("mhi_sat") to SDX55M MHI offload channels
+	  (ADSP_0..3, ch50/51/70/71) for cellular voice audio paths.
+

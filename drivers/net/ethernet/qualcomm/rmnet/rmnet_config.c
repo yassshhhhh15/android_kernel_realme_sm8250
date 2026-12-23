@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/netlink.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include "rmnet_config.h"
 #include "rmnet_handlers.h"
 #include "rmnet_vnd.h"
@@ -16,9 +17,55 @@
 
 /* Local Definitions and Declarations */
 
-static const struct nla_policy rmnet_policy[IFLA_RMNET_MAX + 1] = {
-	[IFLA_RMNET_MUX_ID]	= { .type = NLA_U16 },
-	[IFLA_RMNET_FLAGS]	= { .len = sizeof(struct ifla_rmnet_flags) },
+enum {
+	IFLA_RMNET_DFC_QOS = __IFLA_RMNET_MAX,
+	IFLA_RMNET_UL_AGG_PARAMS,
+	__IFLA_RMNET_EXT_MAX,
+};
+
+#define IFLA_RMNET_EXT_MAX (__IFLA_RMNET_EXT_MAX - 1)
+
+struct sm8250_rmnet_ul_agg_params {
+	u16 agg_size;
+	u8 agg_count;
+	u8 agg_features;
+	u32 agg_time;
+};
+
+#define VENDOR_RMNET_INGRESS_CKSUMV5  (1U << 5)
+#define VENDOR_RMNET_EGRESS_CKSUMV5   (1U << 6)
+
+static u32 sm8250_rmnet_vendor_to_upstream_flags(u32 v)
+{
+	u32 u = v & 0x0fU;
+
+	if (v & VENDOR_RMNET_INGRESS_CKSUMV5)
+		u |= RMNET_FLAGS_INGRESS_MAP_CKSUMV5;
+	if (v & VENDOR_RMNET_EGRESS_CKSUMV5)
+		u |= RMNET_FLAGS_EGRESS_MAP_CKSUMV5;
+	if (v & SM8250_RMNET_EGRESS_FORMAT_AGGREGATION)
+		u |= SM8250_RMNET_EGRESS_FORMAT_AGGREGATION;
+	return u;
+}
+
+static u32 sm8250_rmnet_upstream_to_vendor_flags(u32 u)
+{
+	u32 v = u & 0x0fU;
+
+	if (u & RMNET_FLAGS_INGRESS_MAP_CKSUMV5)
+		v |= VENDOR_RMNET_INGRESS_CKSUMV5;
+	if (u & RMNET_FLAGS_EGRESS_MAP_CKSUMV5)
+		v |= VENDOR_RMNET_EGRESS_CKSUMV5;
+	if (u & SM8250_RMNET_EGRESS_FORMAT_AGGREGATION)
+		v |= SM8250_RMNET_EGRESS_FORMAT_AGGREGATION;
+	return v;
+}
+
+static const struct nla_policy rmnet_policy[__IFLA_RMNET_EXT_MAX] = {
+	[IFLA_RMNET_MUX_ID]		= { .type = NLA_U16 },
+	[IFLA_RMNET_FLAGS]		= { .len = sizeof(struct ifla_rmnet_flags) },
+	[IFLA_RMNET_DFC_QOS]		= { .len = sizeof(struct tcmsg) },
+	[IFLA_RMNET_UL_AGG_PARAMS]	= { .len = sizeof(struct sm8250_rmnet_ul_agg_params) },
 };
 
 static int rmnet_is_real_dev_registered(const struct net_device *real_dev)
@@ -169,14 +216,29 @@ static int rmnet_newlink(struct net_device *dev,
 
 	if (data[IFLA_RMNET_FLAGS]) {
 		struct ifla_rmnet_flags *flags;
+		u32 uflags, umask;
 
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		data_format &= ~flags->mask;
-		data_format |= flags->flags & flags->mask;
+		uflags = sm8250_rmnet_vendor_to_upstream_flags(flags->flags);
+		umask = sm8250_rmnet_vendor_to_upstream_flags(flags->mask);
+		netdev_info(dev, "rmnet: newlink flags 0x%x/0x%x -> 0x%x/0x%x\n",
+			    flags->flags, flags->mask, uflags, umask);
+		data_format &= ~umask;
+		data_format |= uflags & umask;
 	}
 
 	netdev_dbg(dev, "data format [0x%08X]\n", data_format);
 	port->data_format = data_format;
+
+	if (data[IFLA_RMNET_UL_AGG_PARAMS]) {
+		struct sm8250_rmnet_ul_agg_params *ap = nla_data(data[IFLA_RMNET_UL_AGG_PARAMS]);
+		u32 agg_sz = min_t(u32, ap->agg_size, 16384);
+		u32 agg_time_us = max_t(u32, ap->agg_time / 1000U, 1000U);
+
+		netdev_info(dev, "rmnet: newlink ul_agg size=%u count=%u feat=%u time_ns=%u\n",
+			    ap->agg_size, ap->agg_count, ap->agg_features, ap->agg_time);
+		rmnet_map_update_ul_agg_config(port, agg_sz, ap->agg_count, agg_time_us);
+	}
 
 	return 0;
 
@@ -341,18 +403,32 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 
 	if (data[IFLA_RMNET_FLAGS]) {
 		struct ifla_rmnet_flags *flags;
-		u32 old_data_format;
+		u32 old_data_format, uflags, umask;
 
 		old_data_format = port->data_format;
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		port->data_format &= ~flags->mask;
-		port->data_format |= flags->flags & flags->mask;
+		uflags = sm8250_rmnet_vendor_to_upstream_flags(flags->flags);
+		umask = sm8250_rmnet_vendor_to_upstream_flags(flags->mask);
+		netdev_info(dev, "rmnet: changelink flags 0x%x/0x%x -> 0x%x/0x%x\n",
+			    flags->flags, flags->mask, uflags, umask);
+		port->data_format &= ~umask;
+		port->data_format |= uflags & umask;
 
 		if (rmnet_vnd_update_dev_mtu(port, real_dev)) {
 			port->data_format = old_data_format;
 			NL_SET_ERR_MSG_MOD(extack, "Invalid MTU on real dev");
 			return -EINVAL;
 		}
+	}
+
+	if (data[IFLA_RMNET_UL_AGG_PARAMS]) {
+		struct sm8250_rmnet_ul_agg_params *ap = nla_data(data[IFLA_RMNET_UL_AGG_PARAMS]);
+		u32 agg_sz = min_t(u32, ap->agg_size, 16384);
+		u32 agg_time_us = max_t(u32, ap->agg_time / 1000U, 1000U);
+
+		netdev_info(dev, "rmnet: changelink ul_agg size=%u count=%u feat=%u time_ns=%u\n",
+			    ap->agg_size, ap->agg_count, ap->agg_features, ap->agg_time);
+		rmnet_map_update_ul_agg_config(port, agg_sz, ap->agg_count, agg_time_us);
 	}
 
 	return 0;
@@ -364,7 +440,9 @@ static size_t rmnet_get_size(const struct net_device *dev)
 		/* IFLA_RMNET_MUX_ID */
 		nla_total_size(2) +
 		/* IFLA_RMNET_FLAGS */
-		nla_total_size(sizeof(struct ifla_rmnet_flags));
+		nla_total_size(sizeof(struct ifla_rmnet_flags)) +
+		/* IFLA_RMNET_UL_AGG_PARAMS */
+		nla_total_size(sizeof(struct sm8250_rmnet_ul_agg_params));
 }
 
 static int rmnet_fill_info(struct sk_buff *skb, const struct net_device *dev)
@@ -381,7 +459,7 @@ static int rmnet_fill_info(struct sk_buff *skb, const struct net_device *dev)
 
 	if (rmnet_is_real_dev_registered(real_dev)) {
 		port = rmnet_get_port_rtnl(real_dev);
-		f.flags = port->data_format;
+		f.flags = sm8250_rmnet_upstream_to_vendor_flags(port->data_format);
 	} else {
 		f.flags = 0;
 	}
@@ -399,7 +477,7 @@ nla_put_failure:
 
 struct rtnl_link_ops rmnet_link_ops __read_mostly = {
 	.kind		= "rmnet",
-	.maxtype	= IFLA_RMNET_MAX,
+	.maxtype	= IFLA_RMNET_EXT_MAX,
 	.priv_size	= sizeof(struct rmnet_priv),
 	.setup		= rmnet_vnd_setup,
 	.validate	= rmnet_rtnl_validate,

@@ -12,3 +12,11 @@ menuconfig RMNET
 	  for handling data in the multiplexing and aggregation protocol (MAP)
 	  format in the embedded data path. RMNET devices can be attached to
 	  any IP mode physical device.
+
+config SM8250_RMNET_CTL
+	bool "SM8250 MHI RMNET_CTL QMAP control and DFC flow-control driver"
+	depends on MHI_BUS && RMNET
+	help
+	  Handles SDX55M MHI RMNET_CTL (ch 109/110) QMAP DFC_IND and
+	  END_MARKER frames with in-band ACKs over rmnet_mhi0 and per-mux
+	  rmnet_data* queue flow control.

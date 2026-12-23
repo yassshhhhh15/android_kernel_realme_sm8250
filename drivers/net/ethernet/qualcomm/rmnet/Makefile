@@ -9,3 +9,4 @@ rmnet-y		 += rmnet_handlers.o
 rmnet-y		 += rmnet_map_data.o
 rmnet-y		 += rmnet_map_command.o
 obj-$(CONFIG_RMNET) += rmnet.o
+obj-$(CONFIG_SM8250_RMNET_CTL) += sm8250_rmnet_ctl.o

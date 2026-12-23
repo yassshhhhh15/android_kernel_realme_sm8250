@@ -43,8 +43,8 @@ static int mhi_debugfs_events_show(struct seq_file *m, void *d)
 	struct mhi_event_ctxt *er_ctxt;
 	int i;
 
-	if (!mhi_is_active(mhi_cntrl)) {
-		seq_puts(m, "Device not ready\n");
+	if (!mhi_cntrl->mhi_ctxt || !mhi_cntrl->mhi_ctxt->er_ctxt) {
+		seq_puts(m, "Device not ready (no mhi_ctxt)\n");
 		return -ENODEV;
 	}
 
@@ -60,8 +60,10 @@ static int mhi_debugfs_events_show(struct seq_file *m, void *d)
 			continue;
 		}
 
-		seq_printf(m, "Index: %d intmod count: %lu time: %lu",
-			   i, (le32_to_cpu(er_ctxt->intmod) & EV_CTX_INTMODC_MASK) >>
+		seq_printf(m, "Index: %d msivec: %u ertype: %u intmod count: %lu time: %lu",
+			   i, le32_to_cpu(er_ctxt->msivec),
+			   le32_to_cpu(er_ctxt->ertype),
+			   (le32_to_cpu(er_ctxt->intmod) & EV_CTX_INTMODC_MASK) >>
 			   __ffs(EV_CTX_INTMODC_MASK),
 			   (le32_to_cpu(er_ctxt->intmod) & EV_CTX_INTMODT_MASK) >>
 			   __ffs(EV_CTX_INTMODT_MASK));
@@ -186,9 +188,20 @@ static int mhi_debugfs_regdump_show(struct seq_file *m, void *d)
 		{ "MHI_REGLEN", MHIREGLEN, mhi_base},
 		{ "MHI_VER", MHIVER, mhi_base},
 		{ "MHI_CFG", MHICFG, mhi_base},
+		{ "CHDBOFF", CHDBOFF, mhi_base},
+		{ "ERDBOFF", ERDBOFF, mhi_base},
 		{ "MHI_CTRL", MHICTRL, mhi_base},
 		{ "MHI_STATUS", MHISTATUS, mhi_base},
+		{ "CCABAP_LO", CCABAP_LOWER, mhi_base},
+		{ "CCABAP_HI", CCABAP_HIGHER, mhi_base},
+		{ "ECABAP_LO", ECABAP_LOWER, mhi_base},
+		{ "ECABAP_HI", ECABAP_HIGHER, mhi_base},
+		{ "CRCBAP_LO", CRCBAP_LOWER, mhi_base},
+		{ "CRCBAP_HI", CRCBAP_HIGHER, mhi_base},
+		{ "MHICTRLBASE_LO", MHICTRLBASE_LOWER, mhi_base},
+		{ "MHICTRLLIMIT_LO", MHICTRLLIMIT_LOWER, mhi_base},
 		{ "MHI_WAKE_DB", 0, wake_db},
+		{ "BHI_INTVEC", BHI_INTVEC, bhi_base},
 		{ "BHI_EXECENV", BHI_EXECENV, bhi_base},
 		{ "BHI_STATUS", BHI_STATUS, bhi_base},
 		{ "BHI_ERRCODE", BHI_ERRCODE, bhi_base},

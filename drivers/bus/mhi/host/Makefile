@@ -4,3 +4,6 @@ mhi-$(CONFIG_MHI_BUS_DEBUG) += debugfs.o
 
 obj-$(CONFIG_MHI_BUS_PCI_GENERIC) += mhi_pci_generic.o
 mhi_pci_generic-y += pci_generic.o
+obj-$(CONFIG_SM8250_MHI_PCI) += sm8250_mhi_pci.o
+obj-$(CONFIG_SM8250_MHI_UCI) += sm8250_mhi_uci.o
+obj-$(CONFIG_SM8250_MHI_SATELLITE) += sm8250_mhi_satellite.o
