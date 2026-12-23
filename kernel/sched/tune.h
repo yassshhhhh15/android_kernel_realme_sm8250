@@ -52,7 +52,6 @@ unsigned int uclamp_ed_task_filter(struct task_struct *p);
 #endif
 
 #ifdef OPLUS_FEATURE_POWER_CPUFREQ
-#define schedtune_window_policy(tsk) 0
 static inline unsigned int uclamp_discount_wait_time(struct task_struct *p)
 {
         return 0;
