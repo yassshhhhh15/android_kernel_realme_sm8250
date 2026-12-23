@@ -8177,6 +8177,11 @@ static int cpu_cgroup_css_online(struct cgroup_subsys_state *css)
 	 */
 	if (parent == &root_task_group && !strcmp(css->cgroup->kn->name, "top-app"))
 		tg->colocate = true;
+	/* the same goes for schedtune.sched_boost_no_override of these two */
+	if (parent == &root_task_group &&
+	    (!strcmp(css->cgroup->kn->name, "top-app") ||
+	     !strcmp(css->cgroup->kn->name, "foreground")))
+		tg->conservative_boost = true;
 #endif
 #endif
 

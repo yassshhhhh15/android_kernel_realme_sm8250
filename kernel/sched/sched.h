@@ -480,6 +480,8 @@ struct task_group {
 #ifdef CONFIG_SCHED_WALT
 	/* Tasks of this group join WALT's colocation group (schedtune.colocate without schedtune) */
 	bool			colocate;
+	/* Conservative boost applies to tasks of this group (schedtune.sched_boost_no_override) */
+	bool			conservative_boost;
 #endif
 #endif
 
@@ -3074,17 +3076,31 @@ static inline bool schedtune_task_colocated(struct task_struct *p)
 
 	return colocated;
 }
+
+static inline bool task_sched_boost(struct task_struct *p)
+{
+	bool boosted;
+
+	if (sched_boost() != CONSERVATIVE_BOOST)
+		return true;
+
+	rcu_read_lock();
+	boosted = task_group(p)->conservative_boost;
+	rcu_read_unlock();
+
+	return boosted;
+}
 #else
 static inline bool schedtune_task_colocated(struct task_struct *p)
 {
 	return false;
 }
-#endif
 
 static inline bool task_sched_boost(struct task_struct *p)
 {
 	return true;
 }
+#endif
 
 static inline void update_cgroup_boost_settings(void) { }
 static inline void restore_cgroup_boost_settings(void) { }
