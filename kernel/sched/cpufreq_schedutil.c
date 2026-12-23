@@ -1204,8 +1204,11 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 		next_f = sugov_next_freq_shared(sg_cpu, time);
 #ifdef OPLUS_FEATURE_POWER_CPUFREQ
 		sg_policy->update_time = time;
-		if (sugov_time_limit(sg_policy, next_f, flags))
+		if (sugov_time_limit(sg_policy, next_f, flags)) {
+			/* Restore cached freq as next_freq is not changed */
+			sg_policy->cached_raw_freq = sg_policy->prev_cached_raw_freq;
 			goto out;
+		}
 #endif
 
 		if (sg_policy->policy->fast_switch_enabled)
