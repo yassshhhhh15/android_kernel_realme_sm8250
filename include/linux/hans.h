@@ -50,6 +50,26 @@ struct hans_message {
 
 	int code;
 	char rpc_name[INTERFACETOKEN_BUFF_SIZE];
+	int persistent;  /* ADD_ONE_UID: enum persistent_cmd. Not sent by old deamons */
+};
+
+/* size of the message without persistent, as old deamons use it */
+#define HANS_MESSAGE_SIZE_V1 offsetof(struct hans_message, persistent)
+
+/* generic netlink interface of newer deamons */
+#define HANS_FAMILY "oplus_hans"
+#define HANS_FAMILY_VERSION 1
+
+enum {
+	HANS_ATTR_MSG_UNDEFINE = 0,
+	HANS_ATTR_MSG_GENL,
+	__HANS_ATTR_MSG_MAX
+};
+#define HANS_ATTR_MSG_MAX (__HANS_ATTR_MSG_MAX - 1)
+
+enum {
+	HANS_CMD_UNDEFINE = 0,
+	HANS_CMD_GENL,
 };
 
 // hans message type definition
@@ -78,6 +98,14 @@ enum pkg_cmd {
     PKG_CMD_MAX
 };
 
+enum persistent_cmd {
+	/* monitor the uid until it receives a package */
+	HANS_UID_ONCE,
+	/* remember when the uid received its last package until HANS_UID_PERSISTENT_DEL */
+	HANS_UID_PERSISTENT_ADD,
+	HANS_UID_PERSISTENT_DEL,
+};
+
 //Check if the thread group is frozen
 static inline bool is_jobctl_frozen(struct task_struct *task)
 {
@@ -90,7 +118,7 @@ static inline bool is_frozen_tg(struct task_struct* task)
 }
 
 int hans_report(enum message_type type, int caller_pid, int caller_uid, int target_pid, int target_uid, const char *rpc_name, int code);
-void hans_network_cmd_parse(uid_t uid, enum pkg_cmd cmd);
+void hans_network_cmd_parse(uid_t uid, int persistent, enum pkg_cmd cmd);
 void hans_check_frozen_transcation(uid_t uid, enum message_type type);
 int hans_netfilter_init(void);
 void hans_netfilter_deinit(void);
