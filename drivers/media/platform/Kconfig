@@ -93,4 +93,5 @@ source "drivers/media/platform/xilinx/Kconfig"
 
 endif # MEDIA_PLATFORM_DRIVERS
 
+source "drivers/media/platform/msm/cvp/Kconfig"
 source "drivers/media/platform/msm/synx/Kconfig"
