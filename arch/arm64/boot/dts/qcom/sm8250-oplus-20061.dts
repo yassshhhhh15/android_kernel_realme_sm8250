@@ -136,7 +136,7 @@
 			size = <0x0 0x800000>;
 		};
 
-		cdsp_region {
+		cdsp_region: cdsp_region {
 			compatible = "shared-dma-pool";
 			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
 			reusable;
