@@ -39,6 +39,7 @@
 #include <linux/fsl/mc.h>
 
 #include "arm-smmu.h"
+#include "arm-smmu-cvp.h"
 #include "../../dma-iommu.h"
 
 /*
@@ -822,6 +823,10 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	if (smmu_domain->pgtbl_quirks)
 		pgtbl_cfg.quirks |= smmu_domain->pgtbl_quirks;
 
+	ret = arm_smmu_cvp_prepare_tables(smmu_domain, &pgtbl_cfg, dev);
+	if (ret)
+		goto out_clear_smmu;
+
 	pgtbl_ops = alloc_io_pgtable_ops(fmt, &pgtbl_cfg, smmu_domain);
 	if (!pgtbl_ops) {
 		ret = -ENOMEM;
@@ -839,6 +844,15 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	}
 
 	domain->geometry.force_aperture = true;
+	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank")) {
+		u32 range[2];
+
+		if (!of_property_read_u32_array(dev->of_node,
+				"qcom,iommu-dma-addr-pool", range, 2) && range[1]) {
+			domain->geometry.aperture_start = range[0];
+			domain->geometry.aperture_end = (u64)range[0] + range[1] - 1;
+		}
+	}
 
 	/* Initialise the context bank with our page table cfg */
 	arm_smmu_init_context_bank(smmu_domain, &pgtbl_cfg);
@@ -878,6 +892,7 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	return 0;
 
 out_clear_smmu:
+	arm_smmu_cvp_release_tables(smmu_domain);
 	__arm_smmu_free_bitmap(smmu->context_map, cfg->cbndx);
 	smmu_domain->smmu = NULL;
 out_unlock:
@@ -911,6 +926,7 @@ static void arm_smmu_destroy_domain_context(struct arm_smmu_domain *smmu_domain)
 	}
 
 	free_io_pgtable_ops(smmu_domain->pgtbl_ops);
+	arm_smmu_cvp_release_tables(smmu_domain);
 	__arm_smmu_free_bitmap(smmu->context_map, cfg->cbndx);
 
 	arm_smmu_rpm_put(smmu);
@@ -1612,6 +1628,47 @@ static void arm_smmu_get_resv_regions(struct device *dev,
 		return;
 
 	list_add_tail(&region->list, head);
+
+	if (of_device_is_compatible(dev->of_node, "qcom,msm-cam-smmu-cb") ||
+	    of_device_is_compatible(dev->of_node, "qcom,qsmmu-cam-cb")) {
+		u32 range[2];
+		u32 discard[2];
+
+		if (!of_property_read_u32_array(dev->of_node,
+				"qcom,iommu-dma-addr-pool", range, 2) && range[1]) {
+			u64 pool_start = range[0];
+			u64 pool_end = pool_start + range[1];
+
+			if (pool_start > PAGE_SIZE) {
+				region = iommu_alloc_resv_region(PAGE_SIZE,
+						pool_start - PAGE_SIZE, 0,
+						IOMMU_RESV_RESERVED, GFP_KERNEL);
+				if (region)
+					list_add_tail(&region->list, head);
+				else
+					dev_err(dev, "failed to reserve camera low IOVA\n");
+			}
+			if (pool_end < (1ULL << 32)) {
+				region = iommu_alloc_resv_region(pool_end,
+						(1ULL << 32) - pool_end, 0,
+						IOMMU_RESV_RESERVED, GFP_KERNEL);
+				if (region)
+					list_add_tail(&region->list, head);
+				else
+					dev_err(dev, "failed to reserve camera high IOVA\n");
+			}
+		}
+
+		if (!of_property_read_u32_array(dev->of_node,
+				"iova-region-discard", discard, 2) && discard[1]) {
+			region = iommu_alloc_resv_region(discard[0], discard[1],
+					0, IOMMU_RESV_RESERVED, GFP_KERNEL);
+			if (region)
+				list_add_tail(&region->list, head);
+			else
+				dev_err(dev, "failed to reserve camera discard IOVA\n");
+		}
+	}
 
 	iommu_dma_get_resv_regions(dev, head);
 }
