@@ -19,10 +19,21 @@
 #include <net/rtnetlink.h>
 #include <net/sock.h>
 #include <net/ip.h>
+#include <net/ipv6.h>
+#include <net/tcp.h>
 
 #define MAX_SLOT (100)
 static uid_t monitored_uids[MAX_SLOT];
 spinlock_t uids_lock;
+
+/* Uids that stay registered, with the time they received their last data */
+#define MAX_PERSISTENT_SLOT (64)
+static struct {
+	uid_t uid;
+	unsigned long last_arrival;
+	bool arrived;
+} persistent_uids[MAX_PERSISTENT_SLOT];
+static int nr_persistent_uids;
 
 static inline uid_t sock2uid(struct sock *sk)
 {
@@ -30,6 +41,91 @@ static inline uid_t sock2uid(struct sock *sk)
 		return SOCK_INODE(sk->sk_socket)->i_uid.val;
 	else
 		return 0;
+}
+
+/* called with uids_lock held */
+static int hans_find_persistent_uid(uid_t uid)
+{
+	int i;
+
+	for (i = 0; i < MAX_PERSISTENT_SLOT; i++) {
+		if (persistent_uids[i].uid == uid)
+			return i;
+	}
+	return -1;
+}
+
+static void hans_add_persistent_uid(uid_t uid)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&uids_lock, flags);
+	if (hans_find_persistent_uid(uid) < 0) {
+		i = hans_find_persistent_uid(0);
+		if (i >= 0) {
+			persistent_uids[i].arrived = false;
+			persistent_uids[i].uid = uid;
+			WRITE_ONCE(nr_persistent_uids, nr_persistent_uids + 1);
+		} else {
+			pr_err_ratelimited("%s: uid = %d add failed!\n", __func__, uid);
+		}
+	}
+	spin_unlock_irqrestore(&uids_lock, flags);
+}
+
+static void hans_remove_persistent_uid(uid_t uid)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&uids_lock, flags);
+	i = hans_find_persistent_uid(uid);
+	if (i >= 0) {
+		persistent_uids[i].uid = 0;
+		WRITE_ONCE(nr_persistent_uids, nr_persistent_uids - 1);
+	}
+	spin_unlock_irqrestore(&uids_lock, flags);
+}
+
+/* Did a persistent uid receive data within the last second? */
+static bool hans_uid_just_received(uid_t uid)
+{
+	unsigned long flags;
+	bool ret;
+	int i;
+
+	spin_lock_irqsave(&uids_lock, flags);
+	i = hans_find_persistent_uid(uid);
+	ret = i >= 0 && persistent_uids[i].arrived &&
+	      time_before(jiffies, persistent_uids[i].last_arrival + HZ);
+	spin_unlock_irqrestore(&uids_lock, flags);
+
+	return ret;
+}
+
+/* thoff: offset of the TCP header in the skb */
+static void hans_save_arrival(uid_t uid, struct sk_buff *skb, unsigned int thoff)
+{
+	struct tcphdr _th, *th;
+	unsigned long flags;
+	int i;
+
+	if (!READ_ONCE(nr_persistent_uids))
+		return;
+
+	/* ignore packages without data, like ACKs */
+	th = skb_header_pointer(skb, thoff, sizeof(_th), &_th);
+	if (!th || skb->len <= thoff + th->doff * 4)
+		return;
+
+	spin_lock_irqsave(&uids_lock, flags);
+	i = hans_find_persistent_uid(uid);
+	if (i >= 0) {
+		persistent_uids[i].last_arrival = jiffies;
+		persistent_uids[i].arrived = true;
+	}
+	spin_unlock_irqrestore(&uids_lock, flags);
 }
 
 // Add netlink monitor uid. When the monitored UID has incoming network package, tell HANS native deamon
@@ -85,6 +181,9 @@ static void hans_remove_all_monitored_uid(void)
 	for (i = 0; i < MAX_SLOT; i++) {
 		monitored_uids[i] = 0;
 	}
+	for (i = 0; i < MAX_PERSISTENT_SLOT; i++)
+		persistent_uids[i].uid = 0;
+	WRITE_ONCE(nr_persistent_uids, 0);
 	spin_unlock_irqrestore(&uids_lock, flags);
 }
 
@@ -109,11 +208,33 @@ static bool hans_find_remove_monitored_uid(uid_t target_uid)
 	return found;
 }
 
-void hans_network_cmd_parse(uid_t uid, enum pkg_cmd cmd)
+static void hans_add_uid(uid_t uid, int persistent)
+{
+	if (uid < MIN_USERAPP_UID)
+		return;
+
+	switch (persistent) {
+	case HANS_UID_PERSISTENT_ADD:
+		hans_add_persistent_uid(uid);
+		break;
+	case HANS_UID_PERSISTENT_DEL:
+		hans_remove_persistent_uid(uid);
+		break;
+	default:
+		/* The uid is about to be frozen, but it has just received data: unfreeze it */
+		if (hans_uid_just_received(uid))
+			hans_report(PKG, -1, uid, -1, uid, "PKG", -1);
+		else
+			hans_add_monitored_uid(uid);
+		break;
+	}
+}
+
+void hans_network_cmd_parse(uid_t uid, int persistent, enum pkg_cmd cmd)
 {
 	switch (cmd) {
 		case ADD_ONE_UID:
-			hans_add_monitored_uid(uid);
+			hans_add_uid(uid, persistent);
 			break;
 		case DEL_ONE_UID:
 			hans_remove_monitored_uid(uid);
@@ -158,6 +279,7 @@ static unsigned int hans_nf_ipv4v6_in(void *priv,
 	if (ip_hdr(skb)->version == 4) {
 		if (ip_hdr(skb)->protocol != IPPROTO_TCP)
 			return NF_ACCEPT;
+		thoff = ip_hdrlen(skb);
 #if IS_ENABLED(CONFIG_IPV6)
 	} else if (ip_hdr(skb)->version == 6) {
 		if (ipv6_find_hdr(skb, &thoff, -1, &frag_off, NULL) != IPPROTO_TCP)
@@ -173,6 +295,8 @@ static unsigned int hans_nf_ipv4v6_in(void *priv,
 
 	uid = sock2uid(sk);
 	if (uid < MIN_USERAPP_UID) return NF_ACCEPT;
+
+	hans_save_arrival(uid, skb, thoff);
 
 	// Find the monitored UID and clear it from the monitor array
 	found = hans_find_remove_monitored_uid(uid);
