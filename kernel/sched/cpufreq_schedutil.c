@@ -322,14 +322,11 @@ static void sugov_calc_avg_cap(struct sugov_policy *sg_policy, u64 curr_ws,
 	sg_policy->last_ws = curr_ws;
 }
 
-static void sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
-			      unsigned int next_freq)
+static void __sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
+				unsigned int next_freq)
 {
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned int cpu;
-
-	if (!sugov_update_next_freq(sg_policy, time, next_freq))
-		return;
 
 	sugov_track_cycles(sg_policy, sg_policy->policy->cur, time);
 	next_freq = cpufreq_driver_fast_switch(policy, next_freq);
@@ -346,6 +343,13 @@ static void sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
 		for_each_cpu(cpu, policy->cpus)
 			trace_cpu_frequency(next_freq, cpu);
 	}
+}
+
+static void sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
+			      unsigned int next_freq)
+{
+	if (sugov_update_next_freq(sg_policy, time, next_freq))
+		__sugov_fast_switch(sg_policy, time, next_freq);
 }
 
 static inline void walt_irq_work_queue(struct irq_work *work)
@@ -1967,8 +1971,13 @@ static void sugov_limits(struct cpufreq_policy *policy)
 		 * to do any sort of additional validation here.
 		 */
 		freq = cpufreq_driver_resolve_freq(policy, freq);
-		sg_policy->cached_raw_freq = freq;
-		sugov_fast_switch(sg_policy, now, freq);
+		if (sg_policy->next_freq != freq) {
+			/* new limits must not wait for the rate limits */
+			sg_policy->cached_raw_freq = freq;
+			sg_policy->next_freq = freq;
+			sg_policy->last_freq_update_time = now;
+			__sugov_fast_switch(sg_policy, now, freq);
+		}
 		raw_spin_unlock_irqrestore(&sg_policy->update_lock, flags);
 	}
 
