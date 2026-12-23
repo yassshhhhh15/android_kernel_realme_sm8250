@@ -7143,6 +7143,32 @@ int binder_state_show(struct seq_file *m, void *unused)
 }
 
 #ifdef OPLUS_FEATURE_HANS_FREEZE
+/* Is there anything in the list a frozen process has to be woken up for? */
+static bool hans_has_urgent_work_ilocked(struct list_head *list)
+{
+	struct binder_transaction *t;
+	struct binder_work *w;
+
+	list_for_each_entry(w, list, entry) {
+		switch (w->type) {
+		case BINDER_WORK_TRANSACTION:
+			/* nobody waits for a oneway call */
+			t = container_of(w, struct binder_transaction, work);
+			if (!(t->flags & TF_ONE_WAY))
+				return true;
+			break;
+		case BINDER_WORK_TRANSACTION_COMPLETE:
+		case BINDER_WORK_TRANSACTION_ONEWAY_SPAM_SUSPECT:
+		case BINDER_WORK_NODE:
+			break;
+		default:
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static void hans_check_uid_proc_status(struct binder_proc *proc, enum message_type type)
 {
 	struct rb_node *n = NULL;
@@ -7155,7 +7181,7 @@ static void hans_check_uid_proc_status(struct binder_proc *proc, enum message_ty
 	binder_inner_proc_lock(proc);
 	for (n = rb_first(&proc->threads); n != NULL; n = rb_next(n)) {
 		thread = rb_entry(n, struct binder_thread, rb_node);
-		empty = binder_worklist_empty_ilocked(&thread->todo);
+		empty = !hans_has_urgent_work_ilocked(&thread->todo);
 
 		if (thread->task != NULL) {
 			/* has "todo" binder thread in worklist? */
@@ -7183,7 +7209,7 @@ static void hans_check_uid_proc_status(struct binder_proc *proc, enum message_ty
 	}
 
 	/* has "todo" binder proc in worklist */
-	empty = binder_worklist_empty_ilocked(&proc->todo);
+	empty = !hans_has_urgent_work_ilocked(&proc->todo);
 	if (proc->tsk != NULL && !empty) {
 		uid = task_uid(proc->tsk).val;
 		binder_inner_proc_unlock(proc);
