@@ -1694,6 +1694,8 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 	dma_cfg->num_channels = cfg->num_channels;
 	if (!cfg->active_channels_mask)
 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
+	else
+		dma_cfg->active_channels_mask = cfg->active_channels_mask;
 }
 EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
 /**

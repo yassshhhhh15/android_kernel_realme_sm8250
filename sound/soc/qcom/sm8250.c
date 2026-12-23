@@ -60,6 +60,9 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 
 }
 
+extern bool q6voice_tx_active;
+static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -71,7 +74,10 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
 	rate->min = rate->max = 48000;
-	channels->min = channels->max = 2;
+	if (cpu_dai->id == TX_CODEC_DMA_TX_3)
+		channels->min = channels->max = q6voice_tx_active ? 1 : sm8250_tx_cdc_dma_tx3_ch;
+	else
+		channels->min = channels->max = 2;
 	if (cpu_dai->id == TERTIARY_MI2S_RX)
 		snd_mask_none(fmt); /* TFA9874 playback uses 32-bit slots. */
 	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
@@ -141,6 +147,47 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 	qcom_snd_sdw_shutdown(substream);
 }
 
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	unsigned int tx_ch_cnt = 0, tx_ch_mask = 0;
+	unsigned int rx_ch_cnt = 0, rx_ch_mask = 0;
+	unsigned int target_ch = params_channels(params);
+	unsigned int trimmed_mask = 0, trimmed_cnt = 0;
+	int i, bit;
+
+	if (cpu_dai->id == TX_CODEC_DMA_TX_3 || cpu_dai->id == VA_CODEC_DMA_TX_0) {
+		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+			if (!codec_dai->name ||
+			    (strncmp(codec_dai->name, "tx_macro_", 9) != 0 &&
+			     strncmp(codec_dai->name, "va_macro_", 9) != 0))
+				continue;
+
+			if (snd_soc_dai_get_channel_map(codec_dai,
+							&tx_ch_cnt, &tx_ch_mask,
+							&rx_ch_cnt, &rx_ch_mask) == 0 &&
+			    tx_ch_mask) {
+				for (bit = 0; bit < 8 && trimmed_cnt < target_ch; bit++) {
+					if (tx_ch_mask & BIT(bit)) {
+						trimmed_mask |= BIT(bit);
+						trimmed_cnt++;
+					}
+				}
+				if (trimmed_mask)
+					snd_soc_dai_set_channel_map(cpu_dai,
+								    trimmed_cnt,
+								    &trimmed_mask,
+								    0, NULL);
+			}
+		}
+	}
+
+	return 0;
+}
+
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
@@ -162,6 +209,7 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
 	.shutdown = sm8250_snd_shutdown,
+	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
@@ -183,7 +231,6 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 
 #define SM8250_CVD_VERSION_SIZE 31
 
-static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
 static unsigned int sm8250_tx_cdc_dma_tx3_fmt;
 static unsigned int sm8250_tx_cdc_dma_tx3_rate;
 static unsigned int sm8250_tert_mi2s_rx_ch = 2;

@@ -722,14 +722,26 @@ static int va_macro_enable_dmic(struct snd_soc_dapm_widget *w,
 				struct snd_kcontrol *kcontrol, int event)
 {
 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct va_macro *va = snd_soc_component_get_drvdata(comp);
 	unsigned int dmic = w->shift;
+	int ret;
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		va_dmic_clk_enable(comp, dmic, true);
+		ret = pm_runtime_resume_and_get(va->dev);
+		if (ret < 0)
+			return ret;
+		ret = va_dmic_clk_enable(comp, dmic, true);
+		if (ret) {
+			pm_runtime_mark_last_busy(va->dev);
+			pm_runtime_put_autosuspend(va->dev);
+			return ret;
+		}
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		va_dmic_clk_enable(comp, dmic, false);
+		pm_runtime_mark_last_busy(va->dev);
+		pm_runtime_put_autosuspend(va->dev);
 		break;
 	}
 
@@ -1285,6 +1297,14 @@ static const struct snd_soc_dapm_route va_audio_map[] = {
 	{ "VA DMIC5", NULL, "DMIC5 Pin" },
 	{ "VA DMIC6", NULL, "DMIC6 Pin" },
 	{ "VA DMIC7", NULL, "DMIC7 Pin" },
+	{ "VA DMIC0", NULL, "VA_MCLK" },
+	{ "VA DMIC1", NULL, "VA_MCLK" },
+	{ "VA DMIC2", NULL, "VA_MCLK" },
+	{ "VA DMIC3", NULL, "VA_MCLK" },
+	{ "VA DMIC4", NULL, "VA_MCLK" },
+	{ "VA DMIC5", NULL, "VA_MCLK" },
+	{ "VA DMIC6", NULL, "VA_MCLK" },
+	{ "VA DMIC7", NULL, "VA_MCLK" },
 };
 
 static const char * const dec_mode_mux_text[] = {
