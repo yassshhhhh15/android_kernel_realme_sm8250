@@ -63,6 +63,9 @@ bool ux_task_misfit(struct task_struct *p, int cpu);
 #ifdef CONFIG_OPLUS_FEATURE_VT_CAP
 #include <linux/sched_assist/eas_opt/oplus_cap.h>
 #endif
+#ifdef CONFIG_OPLUS_CPUFREQ_IOWAIT_PROTECT
+#include <linux/sched_assist/eas_opt/oplus_iowait.h>
+#endif
 
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 bool prefer_silver_check_freq(int cpu);
@@ -5795,8 +5798,14 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	 * utilization updates, so do it here explicitly with the IOWAIT flag
 	 * passed.
 	 */
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_OPLUS_CPUFREQ_IOWAIT_PROTECT)
+	/* updates without the WALT flag are ignored */
+	if (p->in_iowait && sysctl_oplus_iowait_boost_enabled)
+		cpufreq_update_util(rq, SCHED_CPUFREQ_WALT | SCHED_CPUFREQ_IOWAIT);
+#else
 	if (p->in_iowait)
 		cpufreq_update_util(rq, SCHED_CPUFREQ_IOWAIT);
+#endif
 
 	for_each_sched_entity(se) {
 		if (se->on_rq)
