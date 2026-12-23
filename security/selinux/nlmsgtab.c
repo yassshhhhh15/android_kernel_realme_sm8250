@@ -231,3 +231,43 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
 	/* No messaging from userspace, or class unknown/unhandled */
 	return -ENOENT;
 }
+
+int selinux_nlmsg_lookup_legacy(u16 sclass, u16 nlmsg_type, u32 *perm)
+{
+	switch (sclass) {
+	case SECCLASS_NETLINK_ROUTE_SOCKET:
+		/*
+		 * Keep Android's tightened RTM_GETLINK/RTM_GETNEIGH split
+		 * (never fall back to plain nlmsg_read for these).
+		 */
+		if (nlmsg_type == RTM_GETLINK) {
+			*perm = NETLINK_ROUTE_SOCKET__NLMSG_READPRIV;
+			return 0;
+		}
+		if (nlmsg_type == RTM_GETNEIGH ||
+		    nlmsg_type == RTM_GETNEIGHTBL) {
+			*perm = NETLINK_ROUTE_SOCKET__NLMSG_GETNEIGH;
+			return 0;
+		}
+		return nlmsg_perm(nlmsg_type, perm, nlmsg_route_perms,
+				  sizeof(nlmsg_route_perms));
+	case SECCLASS_NETLINK_TCPDIAG_SOCKET:
+		return nlmsg_perm(nlmsg_type, perm, nlmsg_tcpdiag_perms,
+				  sizeof(nlmsg_tcpdiag_perms));
+	case SECCLASS_NETLINK_XFRM_SOCKET:
+		return nlmsg_perm(nlmsg_type, perm, nlmsg_xfrm_perms,
+				  sizeof(nlmsg_xfrm_perms));
+	case SECCLASS_NETLINK_AUDIT_SOCKET:
+		if ((nlmsg_type >= AUDIT_FIRST_USER_MSG &&
+		     nlmsg_type <= AUDIT_LAST_USER_MSG) ||
+		    (nlmsg_type >= AUDIT_FIRST_USER_MSG2 &&
+		     nlmsg_type <= AUDIT_LAST_USER_MSG2)) {
+			*perm = NETLINK_AUDIT_SOCKET__NLMSG_RELAY;
+			return 0;
+		}
+		return nlmsg_perm(nlmsg_type, perm, nlmsg_audit_perms,
+				  sizeof(nlmsg_audit_perms));
+	}
+
+	return -ENOENT;
+}

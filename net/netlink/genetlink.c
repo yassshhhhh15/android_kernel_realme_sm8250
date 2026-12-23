@@ -90,7 +90,8 @@ static DEFINE_IDR(genl_fam_idr);
  */
 static unsigned long mc_group_start = 0x3 | BIT(GENL_ID_CTRL) |
 				      BIT(GENL_ID_VFS_DQUOT) |
-				      BIT(GENL_ID_PMCRAID);
+				      BIT(GENL_ID_PMCRAID) |
+				      BIT(31);
 static unsigned long *mc_groups = &mc_group_start;
 static unsigned long mc_groups_longs = 1;
 
@@ -1829,6 +1830,15 @@ static int genl_bind(struct net *net, int group)
 	const struct genl_family *family;
 	unsigned int id;
 	int ret = -ENOENT;
+
+	/*
+	 * Qualcomm userspace data stack (libnetmgr.so: netmgrd/qcrild/ims/cnd)
+	 * broadcasts events over NETLINK_GENERIC multicast group 31 (0x40000000)
+	 * without registering a kernel genl family. Reserve BIT(31) and allow
+	 * binding group 31 to preserve pre-6.x behavior.
+	 */
+	if (group == 31)
+		return 0;
 
 	down_read(&cb_lock);
 

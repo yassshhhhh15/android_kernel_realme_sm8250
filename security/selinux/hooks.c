@@ -6215,6 +6215,29 @@ static int selinux_netlink_send(struct sock *sk, struct sk_buff *skb)
 			if (selinux_policycap_netlink_xperm()) {
 				rc = nlmsg_sock_has_extended_perms(
 					sk, perm, nlh->nlmsg_type);
+				/*
+				 * Android 17 plat_sepolicy enables policycap
+				 * netlink_xperm, while API 30 vendor_sepolicy
+				 * only grants legacy nlmsg_write/nlmsg_read/
+				 * nlmsg_readpriv/nlmsg_getneigh permissions
+				 * (e.g. vendor_netmgrd netlink_route/xfrm).
+				 * Fall back silently to the legacy permission
+				 * check on -EACCES without weakening Android's
+				 * RTM_GETLINK/RTM_GETNEIGH restrictions.
+				 */
+				if (rc == -EACCES) {
+					u32 legacy_perm;
+					struct av_decision avd;
+
+					if (selinux_nlmsg_lookup_legacy(
+						    sclass, nlh->nlmsg_type,
+						    &legacy_perm) == 0 &&
+					    avc_has_perm_noaudit(
+						    current_sid(), sksec->sid,
+						    sclass, legacy_perm, 0,
+						    &avd) == 0)
+						rc = 0;
+				}
 			} else {
 				rc = sock_has_perm(sk, perm);
 			}
