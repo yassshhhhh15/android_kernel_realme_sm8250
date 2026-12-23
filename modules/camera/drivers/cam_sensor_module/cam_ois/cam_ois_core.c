@@ -1803,8 +1803,11 @@ int cam_ois_driver_cmd(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 	}
 #endif
 
+	case CAM_FLUSH_REQ:
+		CAM_DBG(CAM_OIS, "CAM_FLUSH_REQ, ID: %d", o_ctrl->soc_info.index);
+		break;
 	default:
-		CAM_ERR(CAM_OIS, "invalid opcode");
+		CAM_ERR(CAM_OIS, "invalid opcode: 0x%x", cmd->op_code);
 		goto release_mutex;
 	}
 release_mutex:

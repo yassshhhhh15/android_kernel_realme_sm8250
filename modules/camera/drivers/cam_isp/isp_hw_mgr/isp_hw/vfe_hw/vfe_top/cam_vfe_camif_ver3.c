@@ -879,6 +879,7 @@ static int cam_vfe_camif_ver3_process_cmd(
 		camif_priv = (struct cam_vfe_mux_camif_ver3_data *)
 			rsrc_node->res_priv;
 		camif_priv->camif_debug = *((uint32_t *)cmd_args);
+		rc = 0;
 		break;
 	case CAM_ISP_HW_CMD_QUERY_REGSPACE_DATA:
 		camif_priv = (struct cam_vfe_mux_camif_ver3_data *)
