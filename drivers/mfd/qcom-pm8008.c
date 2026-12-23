@@ -37,6 +37,10 @@ enum {
 };
 
 #define PM8008_PERIPH_0_BASE	0x900
+#define PM8008_MISC_CHIP_ENABLE_REG	(PM8008_PERIPH_0_BASE + 0x50)
+#define PM8008_CHIP_ENABLE_BIT		BIT(0)
+#define PM8008_MISC_SHUTDOWN_CTRL_REG	(PM8008_PERIPH_0_BASE + 0x59)
+#define PM8008_IGNORE_LDO_OCP_SHUTDOWN	BIT(3)
 #define PM8008_PERIPH_1_BASE	0x2400
 #define PM8008_PERIPH_2_BASE	0xc000
 #define PM8008_PERIPH_3_BASE	0xc100
@@ -231,6 +235,23 @@ static int pm8008_probe(struct i2c_client *client)
 	 */
 	usleep_range(1000, 2000);
 
+	/*
+	 * Ensure the PM8008 bandgap/LDO master enable bit is active and keep
+	 * individual LDO OCP events from shutting down the entire PMIC.
+	 */
+	ret = regmap_update_bits(regmap, PM8008_MISC_CHIP_ENABLE_REG,
+				 PM8008_CHIP_ENABLE_BIT, PM8008_CHIP_ENABLE_BIT);
+	if (ret) {
+		dev_err(dev, "failed to enable PM8008 chip: %d\n", ret);
+		return ret;
+	}
+
+	ret = regmap_update_bits(regmap, PM8008_MISC_SHUTDOWN_CTRL_REG,
+				 PM8008_IGNORE_LDO_OCP_SHUTDOWN,
+				 PM8008_IGNORE_LDO_OCP_SHUTDOWN);
+	if (ret)
+		dev_warn(dev, "failed to mask LDO OCP shutdown: %d\n", ret);
+
 	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
 	if (!name)
 		return -ENOMEM;
@@ -245,19 +266,21 @@ static int pm8008_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
-				IRQF_SHARED, 0, &pm8008_irq_chip, &irq_data);
-	if (ret) {
-		dev_err(dev, "failed to add IRQ chip: %d\n", ret);
-		return ret;
+	irq_data = NULL;
+	if (client->irq > 0) {
+		ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
+					IRQF_SHARED, 0, &pm8008_irq_chip, &irq_data);
+		if (ret) {
+			dev_err(dev, "failed to add IRQ chip: %d\n", ret);
+			return ret;
+		}
+		/* Needed by GPIO driver. */
+		dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
 	}
-
-	/* Needed by GPIO driver. */
-	dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
 
 	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_cells,
 				ARRAY_SIZE(pm8008_cells), NULL, 0,
-				regmap_irq_get_domain(irq_data));
+				irq_data ? regmap_irq_get_domain(irq_data) : NULL);
 }
 
 static const struct of_device_id pm8008_match[] = {

@@ -92,6 +92,16 @@ config LEDS_QCOM_FLASH
 
 	  This driver can be built as a module, it will be called "leds-qcom-flash".
 
+config LEDS_QPNP_FLASH_V2
+	tristate "QTI QPNP Flash LED v2 driver (SM8250/PM8150L)"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	depends on LEDS_CLASS && OF && IIO
+	select REGMAP
+	help
+	  Legacy QTI QPNP Flash LED v2 driver for PM8150L/PM6150L/PMI632 PMICs
+	  exposing led:flash_*, led:torch_*, led:switch_* sysfs nodes and
+	  qpnp_flash_led_prepare() for QTI Spectra camera flash control.
+
 config LEDS_RT4505
 	tristate "LED support for RT4505 flashlight controller"
 	depends on I2C && OF
