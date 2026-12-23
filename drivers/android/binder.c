@@ -711,7 +711,10 @@ struct binder_transaction {
 	struct binder_priority	priority;
 	struct binder_priority	saved_priority;
 	bool    set_priority_called;
-	/* Set only for oneway transactions sent by an existing UX task. */
+	/*
+	 * Set only for oneway transactions sent by an existing UX task or by
+	 * one that asked for it with /proc/oplus_binder/ux_flag.
+	 */
 	bool    async_ux;
 	kuid_t	sender_euid;
 	binder_uintptr_t security_ctx;
@@ -3978,7 +3981,9 @@ static void binder_transaction(struct binder_proc *proc,
 	t->code = tr->code;
 	t->flags = tr->flags;
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
-	if ((t->flags & TF_ONE_WAY) && test_set_inherit_ux(current))
+	if ((t->flags & TF_ONE_WAY) &&
+	    (test_set_inherit_ux(current) ||
+	     READ_ONCE(current->binder_async_ux_enable)))
 		t->async_ux = true;
 #endif /* OPLUS_FEATURE_SCHED_ASSIST */
 	if (!(t->flags & TF_ONE_WAY) &&

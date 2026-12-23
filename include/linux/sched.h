@@ -1629,6 +1629,8 @@ struct task_struct {
 	u64 inherit_ux_start;
 	u64 sum_exec_baseline;
 	u64 total_exec;
+	/* The oneway binder calls of this task are UX, set by /proc/oplus_binder/ux_flag */
+	int binder_async_ux_enable;
 #ifdef CONFIG_OPLUS_UX_IM_FLAG
 	int ux_im_flag;
 #endif
