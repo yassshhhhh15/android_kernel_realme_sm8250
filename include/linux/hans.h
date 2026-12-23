@@ -85,7 +85,8 @@ static inline bool is_jobctl_frozen(struct task_struct *task)
 }
 static inline bool is_frozen_tg(struct task_struct* task)
 {
-	return ((cgroup_task_frozen(task) && is_jobctl_frozen(task)) || frozen(task->group_leader) || freezing(task->group_leader));
+	/* also true while the freezer is still busy with the task */
+	return (cgroup_task_frozen(task) || is_jobctl_frozen(task) || frozen(task->group_leader) || freezing(task->group_leader));
 }
 
 int hans_report(enum message_type type, int caller_pid, int caller_uid, int target_pid, int target_uid, const char *rpc_name, int code);
