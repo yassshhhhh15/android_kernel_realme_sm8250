@@ -51,14 +51,9 @@ int __oplus_display_set_aod_light_mode(int mode) {
 int oplus_update_aod_light_mode_unlock(struct dsi_panel *panel)
 {
 	int rc = 0;
-	enum dsi_cmd_set_type type;
 
-	if (aod_light_mode == 1)
-		type = DSI_CMD_AOD_LOW_LIGHT_MODE;
-	else
-		type = DSI_CMD_AOD_HIGH_LIGHT_MODE;
-
-	rc = dsi_panel_tx_cmd_set(panel, type);
+	/* always use the 50 nit mode, the 10 nit mode ColorOS requests is too dark */
+	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_AOD_HIGH_LIGHT_MODE);
 	if (rc) {
 		pr_err("[%s] failed to send DSI_CMD_AOD_LIGHT_MODE cmds, rc=%d\n",
 		       panel->name, rc);
