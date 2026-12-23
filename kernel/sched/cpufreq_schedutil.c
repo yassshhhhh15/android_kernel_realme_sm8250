@@ -262,6 +262,9 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 
 	sg_policy->next_freq = next_freq;
 	sg_policy->last_freq_update_time = time;
+#ifdef CONFIG_OPLUS_CPUFREQ_IOWAIT_PROTECT
+	sg_policy->last_update = time;
+#endif
 
 	return true;
 }
