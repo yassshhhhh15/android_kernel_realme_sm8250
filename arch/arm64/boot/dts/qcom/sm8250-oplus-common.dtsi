@@ -496,6 +496,35 @@
 &adsp {
 	firmware-name = "adsp.mdt";
 	status = "okay";
+
+	glink-edge {
+		apr {
+			q6mvm: service@9 {
+				compatible = "qcom,q6mvm";
+				reg = <APR_SVC_ADSP_MVM>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+				memory-region = <&mailbox_mem>;
+				qcom,adsp-dma-dev = <&q6asmdai>;
+
+				q6voicedai: dais {
+					compatible = "qcom,q6voice-dais";
+					#sound-dai-cells = <1>;
+				};
+			};
+
+			q6cvs: service@a {
+				compatible = "qcom,q6cvs";
+				reg = <APR_SVC_ADSP_CVS>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+			};
+
+			q6cvp: service@b {
+				compatible = "qcom,q6cvp";
+				reg = <APR_SVC_ADSP_CVP>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+			};
+		};
+	};
 };
 
 &q6afedai {
@@ -535,6 +564,64 @@
 	dai@7 {
 		reg = <7>;
 	};
+};
+
+&lpass_tlmm {
+	dmic01_active: dmic01-active-state {
+		clk-pins {
+			pins = "gpio6";
+			function = "dmic1_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+		data-pins {
+			pins = "gpio7";
+			function = "dmic1_data";
+			drive-strength = <8>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	dmic23_active: dmic23-active-state {
+		clk-pins {
+			pins = "gpio8";
+			function = "dmic2_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+		data-pins {
+			pins = "gpio9";
+			function = "dmic2_data";
+			drive-strength = <8>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	dmic45_active: dmic45-active-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <8>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
+&vamacro {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dmic01_active>, <&dmic23_active>, <&dmic45_active>;
+	vdd-micb-supply = <&vreg_s4a_1p8>;
+	qcom,dmic-sample-rate = <2400000>;
+	status = "okay";
 };
 
 &rxmacro {
@@ -589,7 +676,19 @@
 		"TX SWR_DMIC4", "DMIC5_OUTPUT",
 		"TX SWR_DMIC5", "DMIC6_OUTPUT",
 		"TX SWR_DMIC6", "DMIC7_OUTPUT",
-		"TX SWR_DMIC7", "DMIC8_OUTPUT";
+		"TX SWR_DMIC7", "DMIC8_OUTPUT",
+		"TX DMIC0", "VA DMIC0",
+		"TX DMIC1", "VA DMIC1",
+		"TX DMIC2", "VA DMIC2",
+		"TX DMIC3", "VA DMIC3",
+		"TX DMIC4", "VA DMIC4",
+		"TX DMIC5", "VA DMIC5",
+		"VA DMIC0", "MIC BIAS1",
+		"VA DMIC1", "MIC BIAS1",
+		"VA DMIC2", "MIC BIAS4",
+		"VA DMIC3", "MIC BIAS3",
+		"VA DMIC4", "MIC BIAS4",
+		"VA DMIC5", "MIC BIAS4";
 
 	mm1-dai-link {
 		link-name = "MultiMedia1";
@@ -644,6 +743,22 @@
 		qcom,pcm-id = <13>;
 		cpu {
 			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA8>;
+		};
+	};
+
+	voicemmode1-dai-link {
+		link-name = "VoiceMMode1";
+		qcom,pcm-id = <2>;
+		cpu {
+			sound-dai = <&q6voicedai 0>;
+		};
+	};
+
+	voicemmode2-dai-link {
+		link-name = "VoiceMMode2";
+		qcom,pcm-id = <15>;
+		cpu {
+			sound-dai = <&q6voicedai 1>;
 		};
 	};
 
@@ -704,6 +819,10 @@
 			};
 		};
 	};
+};
+
+&camcc {
+	status = "okay";
 };
 
 &dispcc {
@@ -911,8 +1030,26 @@
 	status = "disabled";
 };
 
+&intc {
+	msi-controller;
+	mbi-alias = <0x0 0x17a10000>;
+	/*
+	 * Stock SM8250 reserves SPI 0x320..0x33f (unused pcie1_msi) and
+	 * SPI 0x340..0x35f (pcie2_msi) -> GIC INTIDs 832..895 (64 vectors),
+	 * allowing pcieport 0002:00:00.0 + SDX55M 0002:01:00.0 (32 aligned).
+	 */
+	mbi-ranges = <832 64>;
+};
+
 &pcie2 {
-	status = "disabled";
+	msi-parent = <&intc>;
+	status = "okay";
+};
+
+&pcie2_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
 };
 
 &gpi_dma0 {
@@ -1319,6 +1456,74 @@
 		pins = "gpio7";
 		function = "gpio";
 		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&spmi_bus {
+	pmx55_0: pmic@8 {
+		compatible = "qcom,spmi-pmic";
+		reg = <0x8 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pmx55_pon: pon@800 {
+			compatible = "qcom,pmx55-pon";
+			reg = <0x0800>;
+			qcom,modem-reset;
+		};
+	};
+};
+
+&soc {
+	mdm0: qcom,mdm0 {
+		compatible = "qcom,ext-sdx55m";
+		cell-index = <0>;
+		qcom,ramdump-delay-ms = <3000>;
+		qcom,ramdump-timeout-ms = <120000>;
+		qcom,sysmon-id = <0x14>;
+		qcom,ssctl-instance-id = <0x10>;
+		qcom,support-shutdown;
+		qcom,pil-force-shutdown;
+		qcom,esoc-skip-restart-for-mdm-crash;
+		pinctrl-names = "mdm_active", "mdm_suspend";
+		pinctrl-0 = <&ap2mdm_active &mdm2ap_active>;
+		pinctrl-1 = <&ap2mdm_sleep &mdm2ap_sleep>;
+		qcom,mdm2ap-errfatal-gpio = <&tlmm 1 GPIO_ACTIVE_HIGH>;
+		qcom,ap2mdm-errfatal-gpio = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		qcom,mdm2ap-status-gpio = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		qcom,ap2mdm-status-gpio = <&tlmm 56 GPIO_ACTIVE_HIGH>;
+		qcom,mdm-link-info = "0306_02.01.00";
+		status = "okay";
+	};
+};
+
+&tlmm {
+	ap2mdm_active: ap2mdm-active-state {
+		pins = "gpio56", "gpio57";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+	};
+
+	ap2mdm_sleep: ap2mdm-sleep-state {
+		pins = "gpio56", "gpio57";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdm2ap_active: mdm2ap-active-state {
+		pins = "gpio1", "gpio3";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdm2ap_sleep: mdm2ap-sleep-state {
+		pins = "gpio1", "gpio3";
+		function = "gpio";
+		drive-strength = <8>;
 		bias-disable;
 	};
 };

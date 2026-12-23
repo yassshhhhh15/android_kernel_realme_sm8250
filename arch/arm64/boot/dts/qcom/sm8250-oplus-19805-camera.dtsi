@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * OnePlus 8T (KB2000 / kebab, Project 19805, SM8250) Camera Board DTSI for Linux 6.18.
+ *
+ * Includes the shared SM8250 Spectra SoC camera graph (sm8250-camera.dtsi) and adds
+ * exact 19805 dtbo_3.dts (fragments 82-85) flash, cam-res-mgr, actuator, OIS,
+ * 5 EEPROMs, 5 sensors, and TLMM pinctrl states.
+ */
+
+#include "sm8250-camera.dtsi"
+
+&soc {
+	led_flash_rear0: qcom,camera-flash0 {
+		cell-index = <0>;
+		compatible = "qcom,camera-flash";
+		flash-source = <&pm8150l_flash0 &pm8150l_flash1>;
+		torch-source = <&pm8150l_torch0 &pm8150l_torch1>;
+		switch-source = <&pm8150l_switch2>;
+		status = "okay";
+	};
+
+	led_flash_rear1: qcom,camera-flash1 {
+		cell-index = <1>;
+		compatible = "qcom,camera-flash";
+		flash-source = <&pm8150l_flash0 &pm8150l_flash1>;
+		torch-source = <&pm8150l_torch0 &pm8150l_torch1>;
+		switch-source = <&pm8150l_switch2>;
+		status = "okay";
+	};
+
+	led_flash_rear2: qcom,camera-flash2 {
+		cell-index = <2>;
+		compatible = "qcom,camera-flash";
+		flash-source = <&pm8150l_flash0 &pm8150l_flash1>;
+		torch-source = <&pm8150l_torch0 &pm8150l_torch1>;
+		switch-source = <&pm8150l_switch2>;
+		status = "okay";
+	};
+
+	led_flash_rear3: qcom,camera-flash3 {
+		cell-index = <3>;
+		compatible = "qcom,camera-flash";
+		flash-source = <&pm8150l_flash0 &pm8150l_flash1>;
+		torch-source = <&pm8150l_torch0 &pm8150l_torch1>;
+		switch-source = <&pm8150l_switch2>;
+		status = "okay";
+	};
+
+	qcom,cam-res-mgr {
+		compatible = "qcom,cam-res-mgr";
+		status = "okay";
+	};
+};
+
+&cam_cci0 {
+	actuator_rear: qcom,actuator@0 {
+		cell-index = <0>;
+		reg = <0>;
+		compatible = "qcom,actuator";
+		cci-master = <0>;
+		cam_vaf-supply = <&pm8008_l3>;
+		regulator-names = "cam_vaf";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <2800000>;
+		rgltr-max-voltage = <2800000>;
+		rgltr-load-current = <600000>;
+		status = "okay";
+	};
+
+	ois_rear: qcom,ois@0 {
+		cell-index = <0>;
+		reg = <0>;
+		compatible = "qcom,ois";
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&vreg_s8c_1p3>;
+		cam_vaf-supply = <&vreg_bob>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vaf";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1352000 3000000>;
+		rgltr-max-voltage = <0 1352000 3800000>;
+		rgltr-load-current = <1000000 1000000 1000000>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_0_ois_active>;
+		pinctrl-1 = <&cam_sensor_rear_0_ois_suspend>;
+		gpios = <&tlmm 140 0>;
+		gpio-vaf = <0>;
+		gpio-req-tbl-num = <0>;
+		gpio-req-tbl-flags = <0>;
+		gpio-req-tbl-label = "CAMIF_vaf";
+		cci-master = <0>;
+		status = "okay";
+		ois_gyro,position = <3>;
+		ois,type = <0>;
+		ois_gyro,type = <3>;
+		ois,name = "LC898124";
+		ois_module,vendor = <0>;
+		ois_actuator,vednor = <0>;
+		ois,fw = <1>;
+		download,fw = <1>;
+	};
+
+	eeprom_rear: qcom,eeprom@0 {
+		cell-index = <0>;
+		compatible = "qcom,eeprom";
+		reg = <0>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&vreg_s8c_1p3>;
+		cam_vana-supply = <&pm8008_l7>;
+		cam_v_custom1-supply = <&vreg_s5a_1p9>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_v_custom1", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1352000 2900000 2000000 0>;
+		rgltr-max-voltage = <0 1352000 2900000 2000000 0>;
+		rgltr-load-current = <1000000 1000000 300000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_0_clock_active
+			     &cam_sensor_rear_0_reset_active
+			     &cam_sensor_rear_0_avdd_active
+			     &cam_sensor_rear_0_dvdd_active>;
+		pinctrl-1 = <&cam_sensor_rear_0_clock_suspend
+			     &cam_sensor_rear_0_reset_suspend
+			     &cam_sensor_rear_0_avdd_suspend
+			     &cam_sensor_rear_0_dvdd_suspend>;
+		gpios = <&tlmm 94 0>,
+			<&tlmm 78 0>,
+			<&tlmm 139 0>,
+			<&tlmm 117 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-custom1 = <2>;
+		gpio-vdig = <3>;
+		gpio-req-tbl-num = <0 1 2 3>;
+		gpio-req-tbl-flags = <1 0 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK0", "CAM_RESET0", "CAM_CUSTOM1", "CAM_VDIG";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	eeprom_rear_aux: qcom,eeprom@1 {
+		cell-index = <1>;
+		compatible = "qcom,eeprom";
+		reg = <1>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vana-supply = <&vreg_bob>;
+		cam_vdig-supply = <&pm8008_l1>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1100000 3000000 0>;
+		rgltr-max-voltage = <0 1100000 3800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_1_clock_active
+			     &cam_sensor_rear_1_reset_active
+			     &cam_sensor_rear_1_avdd_active>;
+		pinctrl-1 = <&cam_sensor_rear_1_clock_suspend
+			     &cam_sensor_rear_1_reset_suspend
+			     &cam_sensor_rear_1_avdd_suspend>;
+		gpios = <&tlmm 95 0>,
+			<&tlmm 84 0>,
+			<&tlmm 114 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-vana = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK1", "CAM_RESET1", "CAM_VANA1";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	eeprom_rear_mono: qcom,eeprom@4 {
+		cell-index = <4>;
+		compatible = "qcom,eeprom";
+		reg = <4>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l4>;
+		cam_vana-supply = <&pm8008_l5>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1800000 2800000 0>;
+		rgltr-max-voltage = <0 1800000 2800000 0>;
+		rgltr-load-current = <0 300000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_3_clock_active
+			     &cam_sensor_rear_3_reset_active
+			     &cam_sensor_rear_3_custom_active>;
+		pinctrl-1 = <&cam_sensor_rear_3_clock_suspend
+			     &cam_sensor_rear_3_reset_suspend
+			     &cam_sensor_rear_3_custom_suspend>;
+		gpios = <&tlmm 96 0>,
+			<&tlmm 90 0>,
+			<&tlmm 74 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-custom1 = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK4", "CAM_RESET4", "CAM_RESET_NEW";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	qcom,cam-sensor@0 {
+		cell-index = <0>;
+		compatible = "qcom,cam-sensor";
+		reg = <0>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		csiphy-sd-index = <0>;
+		sensor-position-roll = <90>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <180>;
+		actuator-src = <&actuator_rear>;
+		eeprom-src = <&eeprom_rear>;
+		ois-src = <&ois_rear>;
+		led-flash-src = <&led_flash_rear0>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&vreg_s8c_1p3>;
+		cam_vana-supply = <&pm8008_l7>;
+		cam_v_custom1-supply = <&vreg_s5a_1p9>;
+		cam_vaf-supply = <&pm8008_l3>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_v_custom1", "cam_vaf", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1352000 2900000 2000000 2800000 0>;
+		rgltr-max-voltage = <0 1352000 2900000 2000000 2800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 300000 1000000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_0_clock_active
+			     &cam_sensor_rear_0_reset_active
+			     &cam_sensor_rear_0_avdd_active
+			     &cam_sensor_rear_0_dvdd_active>;
+		pinctrl-1 = <&cam_sensor_rear_0_clock_suspend
+			     &cam_sensor_rear_0_reset_suspend
+			     &cam_sensor_rear_0_avdd_suspend
+			     &cam_sensor_rear_0_dvdd_suspend>;
+		gpios = <&tlmm 94 0>,
+			<&tlmm 78 0>,
+			<&tlmm 139 0>,
+			<&tlmm 117 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-custom1 = <2>;
+		gpio-vdig = <3>;
+		gpio-req-tbl-num = <0 1 2 3>;
+		gpio-req-tbl-flags = <1 0 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK0", "CAM_RESET0", "CAM_CUSTOM1", "CAM_VDIG";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	qcom,cam-sensor@1 {
+		cell-index = <1>;
+		compatible = "qcom,cam-sensor";
+		reg = <1>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		csiphy-sd-index = <1>;
+		sensor-position-roll = <90>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <180>;
+		eeprom-src = <&eeprom_rear_aux>;
+		led-flash-src = <&led_flash_rear2>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vana-supply = <&vreg_bob>;
+		cam_vdig-supply = <&pm8008_l1>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1100000 3300000 0>;
+		rgltr-max-voltage = <0 1100000 3800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_1_clock_active
+			     &cam_sensor_rear_1_reset_active
+			     &cam_sensor_rear_1_avdd_active>;
+		pinctrl-1 = <&cam_sensor_rear_1_clock_suspend
+			     &cam_sensor_rear_1_reset_suspend
+			     &cam_sensor_rear_1_avdd_suspend>;
+		gpios = <&tlmm 95 0>,
+			<&tlmm 84 0>,
+			<&tlmm 114 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-vana = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK1", "CAM_RESET1", "CAM_VANA1";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	qcom,cam-sensor@4 {
+		cell-index = <4>;
+		compatible = "qcom,cam-sensor";
+		reg = <4>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		csiphy-sd-index = <2>;
+		sensor-position-roll = <90>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <180>;
+		eeprom-src = <&eeprom_rear_mono>;
+		led-flash-src = <&led_flash_rear1>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l4>;
+		cam_vana-supply = <&pm8008_l5>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1800000 2800000 0>;
+		rgltr-max-voltage = <0 1800000 2800000 0>;
+		rgltr-load-current = <0 300000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_3_clock_active
+			     &cam_sensor_rear_3_reset_active
+			     &cam_sensor_rear_3_custom_active>;
+		pinctrl-1 = <&cam_sensor_rear_3_clock_suspend
+			     &cam_sensor_rear_3_reset_suspend
+			     &cam_sensor_rear_3_custom_suspend>;
+		gpios = <&tlmm 96 0>,
+			<&tlmm 90 0>,
+			<&tlmm 74 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-custom1 = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_MCLK4", "CAM_RESET4", "CAM_RESET_NEW";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+};
+
+&cam_cci1 {
+	eeprom_front: qcom,eeprom@2 {
+		cell-index = <2>;
+		compatible = "qcom,eeprom";
+		reg = <2>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l1>;
+		cam_vana-supply = <&vreg_bob>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1100000 3000000 0>;
+		rgltr-max-voltage = <0 1100000 3800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_front_clock_active
+			     &cam_sensor_front_reset_active
+			     &cam_sensor_front_avdd_active>;
+		pinctrl-1 = <&cam_sensor_front_clock_suspend
+			     &cam_sensor_front_reset_suspend
+			     &cam_sensor_front_avdd_suspend>;
+		gpios = <&tlmm 98 0>,
+			<&tlmm 144 0>,
+			<&tlmm 156 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-vana = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_front_MCLK", "CAM_front_RESET", "CAM_front_VANA";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	eeprom_rear_macro: qcom,eeprom@3 {
+		cell-index = <3>;
+		compatible = "qcom,eeprom";
+		reg = <3>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l2>;
+		cam_vana-supply = <&pm8008_l6>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1200000 2800000 0>;
+		rgltr-max-voltage = <0 1200000 2800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_2_clock_active
+			     &cam_sensor_rear_2_reset_active>;
+		pinctrl-1 = <&cam_sensor_rear_2_clock_suspend
+			     &cam_sensor_rear_2_reset_suspend>;
+		gpios = <&tlmm 97 0>,
+			<&tlmm 92 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAM_MCLK2", "CAM_RESET2";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	qcom,cam-sensor@2 {
+		cell-index = <2>;
+		compatible = "qcom,cam-sensor";
+		reg = <2>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		csiphy-sd-index = <4>;
+		sensor-position-roll = <270>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <0>;
+		eeprom-src = <&eeprom_front>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l1>;
+		cam_vana-supply = <&vreg_bob>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1100000 3000000 0>;
+		rgltr-max-voltage = <0 1100000 3800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_front_clock_active
+			     &cam_sensor_front_reset_active
+			     &cam_sensor_front_avdd_active>;
+		pinctrl-1 = <&cam_sensor_front_clock_suspend
+			     &cam_sensor_front_reset_suspend
+			     &cam_sensor_front_avdd_suspend>;
+		gpios = <&tlmm 98 0>,
+			<&tlmm 144 0>,
+			<&tlmm 156 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-vana = <2>;
+		gpio-req-tbl-num = <0 1 2>;
+		gpio-req-tbl-flags = <1 0 0>;
+		gpio-req-tbl-label = "CAM_front_MCLK", "CAM_front_RESET", "CAM_front_VANA";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+
+	qcom,cam-sensor@3 {
+		cell-index = <3>;
+		compatible = "qcom,cam-sensor";
+		reg = <3>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		csiphy-sd-index = <3>;
+		sensor-position-roll = <90>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <180>;
+		eeprom-src = <&eeprom_rear_macro>;
+		led-flash-src = <&led_flash_rear3>;
+		cam_vio-supply = <&pm8008_l4>;
+		cam_vdig-supply = <&pm8008_l2>;
+		cam_vana-supply = <&pm8008_l6>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_vana", "cam_clk";
+		rgltr-cntrl-support;
+		rgltr-min-voltage = <0 1200000 2800000 0>;
+		rgltr-max-voltage = <0 1200000 2800000 0>;
+		rgltr-load-current = <1000000 1000000 300000 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_2_clock_active
+			     &cam_sensor_rear_2_reset_active>;
+		pinctrl-1 = <&cam_sensor_rear_2_clock_suspend
+			     &cam_sensor_rear_2_reset_suspend>;
+		gpios = <&tlmm 97 0>,
+			<&tlmm 92 0>;
+		use-shared-clk;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAM_MCLK2", "CAM_RESET2";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "okay";
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <19200000>;
+	};
+};
+
+&tlmm {
+	cam_sensor_front_clock_active: cam-sensor-front-clock-active-state {
+		pins = "gpio98";
+		function = "cam_mclk";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_front_clock_suspend: cam-sensor-front-clock-suspend-state {
+		pins = "gpio98";
+		function = "cam_mclk";
+		bias-pull-down;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_front_reset_active: cam-sensor-front-reset-active-state {
+		pins = "gpio144";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_front_reset_suspend: cam-sensor-front-reset-suspend-state {
+		pins = "gpio144";
+		function = "gpio";
+		bias-pull-down;
+		drive-strength = <2>;
+		output-low;
+	};
+
+	cam_sensor_front_avdd_active: cam-sensor-front-avdd-active-state {
+		pins = "gpio156";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_front_avdd_suspend: cam-sensor-front-avdd-suspend-state {
+		pins = "gpio156";
+		function = "gpio";
+		bias-pull-down;
+		drive-strength = <2>;
+		output-low;
+	};
+
+	cam_sensor_rear_0_clock_active: cam-sensor-rear-0-clock-active-state {
+		pins = "gpio94";
+		function = "cam_mclk";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_clock_suspend: cam-sensor-rear-0-clock-suspend-state {
+		pins = "gpio94";
+		function = "cam_mclk";
+		bias-pull-down;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_reset_active: cam-sensor-rear-0-reset-active-state {
+		pins = "gpio78";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_reset_suspend: cam-sensor-rear-0-reset-suspend-state {
+		pins = "gpio78";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_avdd_active: cam-sensor-rear-0-avdd-active-state {
+		pins = "gpio139";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_avdd_suspend: cam-sensor-rear-0-avdd-suspend-state {
+		pins = "gpio139";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_dvdd_active: cam-sensor-rear-0-dvdd-active-state {
+		pins = "gpio117";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_dvdd_suspend: cam-sensor-rear-0-dvdd-suspend-state {
+		pins = "gpio117";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_ois_active: cam-sensor-rear-0-ois-active-state {
+		pins = "gpio140";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_0_ois_suspend: cam-sensor-rear-0-ois-suspend-state {
+		pins = "gpio140";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_clock_active: cam-sensor-rear-1-clock-active-state {
+		pins = "gpio95";
+		function = "cam_mclk";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_clock_suspend: cam-sensor-rear-1-clock-suspend-state {
+		pins = "gpio95";
+		function = "cam_mclk";
+		bias-pull-down;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_reset_active: cam-sensor-rear-1-reset-active-state {
+		pins = "gpio84";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_reset_suspend: cam-sensor-rear-1-reset-suspend-state {
+		pins = "gpio84";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_avdd_active: cam-sensor-rear-1-avdd-active-state {
+		pins = "gpio114";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_1_avdd_suspend: cam-sensor-rear-1-avdd-suspend-state {
+		pins = "gpio114";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_2_clock_active: cam-sensor-rear-2-clock-active-state {
+		pins = "gpio97";
+		function = "cam_mclk";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_2_clock_suspend: cam-sensor-rear-2-clock-suspend-state {
+		pins = "gpio97";
+		function = "cam_mclk";
+		bias-pull-down;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_2_reset_active: cam-sensor-rear-2-reset-active-state {
+		pins = "gpio92";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_2_reset_suspend: cam-sensor-rear-2-reset-suspend-state {
+		pins = "gpio92";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_clock_active: cam-sensor-rear-3-clock-active-state {
+		pins = "gpio96";
+		function = "cam_mclk";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_clock_suspend: cam-sensor-rear-3-clock-suspend-state {
+		pins = "gpio96";
+		function = "cam_mclk";
+		bias-pull-down;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_reset_active: cam-sensor-rear-3-reset-active-state {
+		pins = "gpio90";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_reset_suspend: cam-sensor-rear-3-reset-suspend-state {
+		pins = "gpio90";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_custom_active: cam-sensor-rear-3-custom-active-state {
+		pins = "gpio74";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+
+	cam_sensor_rear_3_custom_suspend: cam-sensor-rear-3-custom-suspend-state {
+		pins = "gpio74";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+};
