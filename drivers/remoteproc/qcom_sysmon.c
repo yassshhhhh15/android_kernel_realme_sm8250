@@ -648,7 +648,8 @@ struct qcom_sysmon *qcom_add_sysmon_subdev(struct rproc *rproc,
 	sysmon->shutdown_irq = of_irq_get_byname(sysmon->dev->of_node,
 						 "shutdown-ack");
 	if (sysmon->shutdown_irq < 0) {
-		if (sysmon->shutdown_irq != -ENODATA) {
+		if (sysmon->shutdown_irq != -ENODATA &&
+		    sysmon->shutdown_irq != -EINVAL) {
 			dev_err(sysmon->dev,
 				"failed to retrieve shutdown-ack IRQ\n");
 			ret = sysmon->shutdown_irq;

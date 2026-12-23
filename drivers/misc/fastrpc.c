@@ -17,6 +17,7 @@
 #include <linux/remoteproc.h>
 #include <linux/sort.h>
 #include <linux/of_platform.h>
+#include <linux/esoc_client.h>
 #include <linux/rpmsg.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
@@ -2773,6 +2774,38 @@ static const struct bus_type sm8250_msm_subsys_bus = {
 	.name = "msm_subsys",
 };
 
+static bool sm8250_msm_subsys_bus_ready;
+static atomic_t sm8250_msm_subsys_next_idx = ATOMIC_INIT(0);
+
+static int sm8250_msm_subsys_ensure_bus(void)
+{
+	int ret;
+
+	if (READ_ONCE(sm8250_msm_subsys_bus_ready))
+		return 0;
+
+	ret = bus_register(&sm8250_msm_subsys_bus);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(sm8250_msm_subsys_bus_ready, true);
+	return 0;
+}
+
+const struct bus_type *sm8250_get_msm_subsys_bus(void)
+{
+	if (sm8250_msm_subsys_ensure_bus())
+		return NULL;
+	return &sm8250_msm_subsys_bus;
+}
+EXPORT_SYMBOL_GPL(sm8250_get_msm_subsys_bus);
+
+int sm8250_msm_subsys_alloc_id(void)
+{
+	return atomic_fetch_inc(&sm8250_msm_subsys_next_idx);
+}
+EXPORT_SYMBOL_GPL(sm8250_msm_subsys_alloc_id);
+
 static ssize_t sm8250_subsys_name_show(struct device *dev,
 				       struct device_attribute *attr, char *buf)
 {
@@ -2864,33 +2897,45 @@ static const struct file_operations sm8250_subsys_misc_fops = {
 
 static struct miscdevice sm8250_subsys_miscdevs[] = {
 	{ .minor = MISC_DYNAMIC_MINOR, .name = "subsys_adsp",  .fops = &sm8250_subsys_misc_fops, .mode = 0644 },
+#if !IS_ENABLED(CONFIG_QCOM_ESOC)
 	{ .minor = MISC_DYNAMIC_MINOR, .name = "subsys_modem", .fops = &sm8250_subsys_misc_fops, .mode = 0644 },
+#endif
 	{ .minor = MISC_DYNAMIC_MINOR, .name = "subsys_slpi",  .fops = &sm8250_subsys_misc_fops, .mode = 0644 },
 	{ .minor = MISC_DYNAMIC_MINOR, .name = "subsys_cdsp",  .fops = &sm8250_subsys_misc_fops, .mode = 0644 },
 };
 
 static int __init sm8250_msm_subsys_init(void)
 {
-	static const char *const subsys_names[] = { "adsp", "modem", "slpi", "cdsp" };
+	static const char *const subsys_names[] = {
+		"adsp",
+#if !IS_ENABLED(CONFIG_QCOM_ESOC)
+		"modem",
+#endif
+		"slpi",
+		"cdsp",
+	};
 	struct kobject *boot_slpi_kobj;
 	int i, ret;
 
 	if (!of_machine_is_compatible("qcom,sm8250"))
 		return 0;
 
-	ret = bus_register(&sm8250_msm_subsys_bus);
+	ret = sm8250_msm_subsys_ensure_bus();
 	if (ret)
 		return ret;
 
 	for (i = 0; i < ARRAY_SIZE(subsys_names); i++) {
 		struct sm8250_subsys_dev *sdev = kzalloc(sizeof(*sdev), GFP_KERNEL);
+		int id;
+
 		if (!sdev)
 			continue;
+		id = sm8250_msm_subsys_alloc_id();
 		sdev->subsys_name = subsys_names[i];
 		sdev->dev.bus = &sm8250_msm_subsys_bus;
 		sdev->dev.groups = sm8250_subsys_groups;
 		sdev->dev.release = sm8250_subsys_release;
-		dev_set_name(&sdev->dev, "subsys%d", i);
+		dev_set_name(&sdev->dev, "subsys%d", id);
 		if (device_register(&sdev->dev))
 			put_device(&sdev->dev);
 	}
@@ -2905,7 +2950,8 @@ static int __init sm8250_msm_subsys_init(void)
 	if (boot_slpi_kobj && sysfs_create_file(boot_slpi_kobj, &sm8250_boot_slpi_attr.attr))
 		pr_warn("sm8250_msm_subsys: failed to create boot_slpi/boot\n");
 
-	pr_info("sm8250_msm_subsys: registered /sys/bus/msm_subsys + /dev/subsys_{adsp,modem,slpi,cdsp}\n");
+	pr_info("sm8250_msm_subsys: registered /sys/bus/msm_subsys (%zu DSP entries)\n",
+		ARRAY_SIZE(subsys_names));
 	return 0;
 }
 late_initcall(sm8250_msm_subsys_init);

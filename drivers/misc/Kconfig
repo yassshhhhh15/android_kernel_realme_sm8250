@@ -744,4 +744,12 @@ config OPLUS_HAPTIC_AW8697
 	  Support for SM8250 OPLUS / OnePlus AW8697 LRA haptic motors with
 	  AAC RichTap (/dev/awinic_haptic) and /sys/class/leds/vibrator.
 
+config QCOM_ESOC
+	bool "Qualcomm External SoC (SDX55M) control and SSR framework"
+	depends on REMOTEPROC && GPIOLIB && QCOM_SMEM
+	help
+	  External modem control (ESOC) bus, /dev/esoc-0 ioctl interface,
+	  SDX55M PON/IPC driver, and /sys/bus/msm_subsys subsys_esoc0 SSR
+	  integration for SM8250 devices with external SDX55M 5G modems.
+
 endmenu
