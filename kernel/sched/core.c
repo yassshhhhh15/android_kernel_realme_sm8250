@@ -1462,6 +1462,11 @@ unsigned int uclamp_task(struct task_struct *p)
 
 bool uclamp_boosted(struct task_struct *p)
 {
+#ifdef CONFIG_SCHED_WALT
+	/* tiny tasks do not need a bigger CPU */
+	if (task_util_est(p) <= sysctl_sched_min_task_util_for_uclamp)
+		return false;
+#endif
 	return uclamp_eff_value(p, UCLAMP_MIN) > 0;
 }
 
