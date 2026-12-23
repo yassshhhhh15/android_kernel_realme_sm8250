@@ -9,6 +9,7 @@ OPLUS_KMSG_WB_PART          ?= kernel_log
 OPLUS_PANEL_FAMILY          ?= amb655x
 
 OPLUS_FEATURE_MSM_VIDC      ?= yes
+OPLUS_FEATURE_CAMERA        ?= yes
 OPLUS_FEATURE_TOUCH_SYNA    ?= yes
 OPLUS_FEATURE_TOUCH_SEC     ?= no
 OPLUS_FEATURE_CHG_2S_65W    ?= yes

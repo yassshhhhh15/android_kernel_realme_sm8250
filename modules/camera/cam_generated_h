@@ -1,0 +1,3 @@
+#define CAMERA_COMPILE_TIME "sm8250-6.18"
+#define CAMERA_COMPILE_BY "sm8250-builder"
+#define CAMERA_COMPILE_HOST "kernel-build"

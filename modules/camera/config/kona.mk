@@ -1,0 +1,31 @@
+# Settings for compiling kona camera architecture
+
+# Localized KCONFIG settings
+CONFIG_SPECTRA_FD := y
+CONFIG_SPECTRA_ISP := y
+CONFIG_SPECTRA_ICP := y
+CONFIG_SPECTRA_JPEG := y
+CONFIG_SPECTRA_SENSOR := y
+
+# Flags to pass into C preprocessor
+ccflags-y += -DCONFIG_SPECTRA_FD=1
+ccflags-y += -DCONFIG_SPECTRA_ISP=1
+ccflags-y += -DCONFIG_SPECTRA_ICP=1
+ccflags-y += -DCONFIG_SPECTRA_JPEG=1
+ccflags-y += -DCONFIG_SPECTRA_SENSOR=1
+
+ifeq ($(CAMERA_KONA_E5),1)
+CONFIG_SPECTRA_OPLUS := y
+ccflags-y += -DCONFIG_SPECTRA_OPLUS=1 -DOPLUS_FEATURE_CAMERA_COMMON
+endif
+
+
+ifeq ($(CAMERA_KONA_E5):$(CAMERA_KONA_FLASH),1:1)
+CONFIG_SPECTRA_FLASH := y
+ccflags-y += -DCONFIG_LEDS_QPNP_FLASH_V2=1
+endif
+
+ifeq ($(CAMERA_KONA_E5):$(CAMERA_KONA_SYNX),1:1)
+CONFIG_MSM_GLOBAL_SYNX := m
+ccflags-y += -DCONFIG_MSM_GLOBAL_SYNX_MODULE=1 -I$(SYNX_ROOT) -I$(SYNX_ROOT)/include
+endif

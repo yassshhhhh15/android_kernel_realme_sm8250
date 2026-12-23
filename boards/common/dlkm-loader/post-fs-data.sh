@@ -23,6 +23,12 @@ load_mod() {
 }
 
 load_mod "$MODDIR/modules/msm-vidc.ko" "msm_vidc"
+load_mod "$MODDIR/modules/camera.ko" "camera"
+
+for dev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+  [ -e "$dev" ] || continue
+  restorecon "$dev" 2>/dev/null || true
+done
 
 if [ -e /dev/goodix_fp ]; then
   chown system:system /dev/goodix_fp 2>/dev/null || true

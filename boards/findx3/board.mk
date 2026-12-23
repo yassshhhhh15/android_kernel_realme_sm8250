@@ -9,6 +9,7 @@ OPLUS_KMSG_WB_PART          ?= oplusreserve5
 OPLUS_PANEL_FAMILY          ?= s6e3hc3
 
 OPLUS_FEATURE_MSM_VIDC      ?= yes
+OPLUS_FEATURE_CAMERA        ?= yes
 OPLUS_FEATURE_TOUCH_SYNA    ?= yes
 OPLUS_FEATURE_TOUCH_SEC     ?= no
 OPLUS_FEATURE_CHG_2S_65W    ?= yes
