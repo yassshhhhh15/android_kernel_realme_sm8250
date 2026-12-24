@@ -1612,3 +1612,5 @@
 		bias-disable;
 	};
 };
+
+#include "sm8250-oplus-thermal.dtsi"
