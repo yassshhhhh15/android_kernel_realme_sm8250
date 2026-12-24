@@ -277,6 +277,10 @@ static void f2fs_unregister_tracepoint_probes(void)
 
 int __init file_monitor_init(void)
 {
+	/* io_metrics creates the parent directory if it is enabled */
+	if (!IS_ENABLED(CONFIG_OPLUS_FEATURE_STORAGE_IO_METRICS))
+		proc_mkdir("oplus_storage", NULL);
+
 	file_monitor_procfs = proc_mkdir("oplus_storage/file_monitor", NULL);
 	if (file_monitor_procfs == NULL) {
 		pr_err(FILE_MONITOR_LOG_TAG" Failed to create file_monitor procfs\n");
@@ -318,7 +322,7 @@ void __exit file_monitor_exit(void)
 	f2fs_unregister_tracepoint_probes();
 }
 
-module_init(file_monitor_init);
+late_initcall(file_monitor_init);
 module_exit(file_monitor_exit);
 
 MODULE_DESCRIPTION("oplus file monitor");
