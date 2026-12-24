@@ -109,6 +109,7 @@ struct oplus_display_panel_desc {
 	int (*set_hbm)(void *priv, bool enable);
 	u32 (*get_brightness)(void *priv);
 	int (*set_brightness)(void *priv, u32 val);
+	int (*set_refresh_rate)(void *priv, int vrefresh);
 };
 
 typedef int (*opticalfp_handler)(struct fp_underscreen_info *tp_info);
@@ -145,6 +146,8 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 void oplus_display_unregister_panel(void *priv);
 void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
+bool oplus_display_supports_seamless_fps(void);
+int oplus_display_set_refresh_rate(int vrefresh);
 #else
 static inline int oplus_display_register_panel(const struct oplus_display_panel_desc *desc,
 					       void *priv) { return 0; }
@@ -160,6 +163,8 @@ static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 	if (dim_alpha)
 		*dim_alpha = 0;
 }
+static inline bool oplus_display_supports_seamless_fps(void) { return false; }
+static inline int oplus_display_set_refresh_rate(int vrefresh) { return -EOPNOTSUPP; }
 #endif
 
 #endif /* _LINUX_SM8250_OPLUS_OFP_H */

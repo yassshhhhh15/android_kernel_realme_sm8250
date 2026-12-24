@@ -2151,6 +2151,23 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
  *	(i.e. ctl flush and start) immediately.
  * @drm_enc:	encoder pointer
  */
+void dpu_encoder_update_seamless_mode(struct drm_encoder *drm_enc,
+				      const struct drm_display_mode *adj_mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	int i;
+
+	mutex_lock(&dpu_enc->enc_lock);
+	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+
+		phys->cached_mode = *adj_mode;
+		if (phys->ops.update_tearcheck)
+			phys->ops.update_tearcheck(phys);
+	}
+	mutex_unlock(&dpu_enc->enc_lock);
+}
+
 void dpu_encoder_kickoff(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;

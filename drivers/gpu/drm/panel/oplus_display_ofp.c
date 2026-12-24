@@ -29,6 +29,7 @@ static DEFINE_MUTEX(oplus_ofp_ctrl_lock);
 
 static const struct oplus_display_panel_desc *g_panel_desc;
 static void *g_panel_priv;
+static u32 oplus_current_fps;
 static struct kobject *oplus_disp_kobj;
 static bool oplus_disp_misc_registered;
 
@@ -655,7 +656,7 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		val = READ_ONCE(oplus_longrui_aod);
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
 	case 0xBF:
-		val = desc ? desc->fps : 120;
+		val = READ_ONCE(oplus_current_fps) ?: (desc ? desc->fps : 120);
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
 	default:
 		pr_debug("oplus_ofp: unhandled ioctl nr=%#x cmd=%#x\n", nr, cmd);
@@ -684,6 +685,7 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	mutex_lock(&oplus_disp_lock);
 	WRITE_ONCE(g_panel_priv, priv);
 	WRITE_ONCE(g_panel_desc, desc);
+	WRITE_ONCE(oplus_current_fps, desc ? desc->fps : 120);
 
 	if (!oplus_disp_kobj) {
 		struct kobject *kobj = kobject_create_and_add("oplus_display", kernel_kobj);
@@ -718,6 +720,30 @@ void oplus_display_unregister_panel(void *priv)
 	mutex_unlock(&oplus_disp_lock);
 }
 EXPORT_SYMBOL_GPL(oplus_display_unregister_panel);
+
+bool oplus_display_supports_seamless_fps(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+
+	return desc && desc->set_refresh_rate;
+}
+EXPORT_SYMBOL_GPL(oplus_display_supports_seamless_fps);
+
+int oplus_display_set_refresh_rate(int vrefresh)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	int ret;
+
+	if (!desc || !desc->set_refresh_rate)
+		return -EOPNOTSUPP;
+
+	ret = desc->set_refresh_rate(priv, vrefresh);
+	if (!ret && vrefresh > 0)
+		WRITE_ONCE(oplus_current_fps, (u32)vrefresh);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(oplus_display_set_refresh_rate);
 
 MODULE_DESCRIPTION("Shared OPLUS /dev/oplus_display and OFP HW dim-layer bridge");
 MODULE_LICENSE("GPL");

@@ -226,6 +226,7 @@ struct dpu_crtc_state {
 
 	enum dpu_crtc_crc_source crc_source;
 	int crc_frame_skip_count;
+	bool seamless_fps_switch;
 };
 
 #define to_dpu_crtc_state(x) \

@@ -44,8 +44,10 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 	const char *panel_name = "samsung amb655x fhd cmd mode dsc dsi panel";
 	u64 bit_clk_rate = 1100000000ULL;
 	u32 transfer_time_us = 12000;
-	char caps[256];
-	int len, ret;
+	u32 refresh_rates[4] = { };
+	int nr_rates = 0;
+	char caps[512];
+	int i, len, ret;
 
 	if (!of_machine_is_compatible("qcom,sm8250") ||
 	    dsi->id != DSI_0 || connector->connector_type != DRM_MODE_CONNECTOR_DSI)
@@ -57,6 +59,11 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 			of_property_read_string(panel_np, "oplus,sdm-panel-name", &panel_name);
 			of_property_read_u64(panel_np, "oplus,sdm-bit-clk-rate", &bit_clk_rate);
 			of_property_read_u32(panel_np, "oplus,sdm-transfer-time-us", &transfer_time_us);
+			nr_rates = of_property_read_variable_u32_array(
+				panel_np, "oplus,sdm-refresh-rates",
+				refresh_rates, 1, ARRAY_SIZE(refresh_rates));
+			if (nr_rates < 0)
+				nr_rates = 0;
 			of_node_put(panel_np);
 		}
 	}
@@ -72,16 +79,35 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 
 	dsc = msm_dsi_get_dsc_config(dsi);
 	if (msm_dsi_is_cmd_mode(dsi) && dsc && dsc->pic_width && dsc->pic_height) {
-		mode.hdisplay = dsc->pic_width;
-		mode.vdisplay = dsc->pic_height;
-		drm_mode_set_name(&mode);
-		len = scnprintf(caps, sizeof(caps),
-				"mode_name=%s\nbit_clk_rate=%llu\n"
-				"topology=%s\nmdp_transfer_time_us=%u\n"
-				"allowed_mode_switch=1\n",
-				mode.name, bit_clk_rate,
-				dsc->slice_count >= 2 ? "sde_dualpipe_dscmerge" : "sde_singlepipe_dsc",
-				transfer_time_us);
+		const char *topo = dsc->slice_count >= 2 ?
+				   "sde_dualpipe_dscmerge" : "sde_singlepipe_dsc";
+
+		len = 0;
+		if (nr_rates > 0) {
+			u32 switch_mask = (1U << nr_rates) - 1;
+
+			for (i = 0; i < nr_rates; i++) {
+				len += scnprintf(caps + len, sizeof(caps) - len,
+						 "mode_name=%ux%ux%ucmd\n"
+						 "bit_clk_rate=%llu\n"
+						 "topology=%s\n"
+						 "mdp_transfer_time_us=%u\n"
+						 "allowed_mode_switch=%u\n",
+						 dsc->pic_width, dsc->pic_height,
+						 refresh_rates[i], bit_clk_rate,
+						 topo, transfer_time_us, switch_mask);
+			}
+		} else {
+			mode.hdisplay = dsc->pic_width;
+			mode.vdisplay = dsc->pic_height;
+			drm_mode_set_name(&mode);
+			len = scnprintf(caps, sizeof(caps),
+					"mode_name=%s\nbit_clk_rate=%llu\n"
+					"topology=%s\nmdp_transfer_time_us=%u\n"
+					"allowed_mode_switch=1\n",
+					mode.name, bit_clk_rate,
+					topo, transfer_time_us);
+		}
 		ret = sm8250_dsi_add_blob(connector, "mode_properties", caps, len);
 		if (ret)
 			return ret;

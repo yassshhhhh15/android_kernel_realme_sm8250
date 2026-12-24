@@ -230,6 +230,7 @@
 		oplus,sdm-panel-name = "samsung amb655x fhd cmd mode dsc dsi panel";
 		oplus,sdm-bit-clk-rate = /bits/ 64 <1100000000>;
 		oplus,sdm-transfer-time-us = <12000>;
+		oplus,sdm-refresh-rates = <120 60>;
 		reg = <0>;
 
 		vddio-supply = <&vreg_l14a_1p8>;

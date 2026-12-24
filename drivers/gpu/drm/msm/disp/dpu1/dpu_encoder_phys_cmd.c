@@ -737,6 +737,7 @@ static void dpu_encoder_phys_cmd_init_ops(
 	ops->prepare_idle_pc = dpu_encoder_phys_cmd_prepare_idle_pc;
 	ops->handle_post_kickoff = dpu_encoder_phys_cmd_handle_post_kickoff;
 	ops->get_line_count = dpu_encoder_phys_cmd_get_line_count;
+	ops->update_tearcheck = dpu_encoder_phys_cmd_tearcheck_config;
 }
 
 /**

@@ -1163,6 +1163,22 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 
 		dpu_vbif_clear_errors(dpu_kms);
 
+		if (cstate->seamless_fps_switch) {
+			int vrefresh = drm_mode_vrefresh(&crtc->state->adjusted_mode);
+			int ret = oplus_display_set_refresh_rate(vrefresh);
+
+			if (ret)
+				DPU_ERROR("crtc%d seamless fps %d failed: %d\n",
+					  crtc->base.id, vrefresh, ret);
+			drm_for_each_encoder_mask(encoder, crtc->dev,
+						  crtc->state->encoder_mask)
+				dpu_encoder_update_seamless_mode(encoder,
+								 &crtc->state->adjusted_mode);
+			drm_calc_timestamping_constants(crtc,
+							&crtc->state->adjusted_mode);
+			cstate->seamless_fps_switch = false;
+		}
+
 		if (of_machine_is_compatible("qcom,sm8250")) {
 			struct dma_fence *stale_retire = NULL;
 			unsigned long rflags;
@@ -1234,6 +1250,8 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 		DPU_ERROR("failed to allocate state\n");
 		return NULL;
 	}
+
+	cstate->seamless_fps_switch = false;
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
@@ -1594,6 +1612,25 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	int rc = 0;
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+
+	if (of_machine_is_compatible("qcom,sm8250") &&
+	    crtc_state->mode_changed && !crtc_state->active_changed &&
+	    !crtc_state->connectors_changed) {
+		struct drm_crtc_state *old_crtc_state =
+			drm_atomic_get_old_crtc_state(state, crtc);
+
+		if (old_crtc_state && old_crtc_state->active && crtc_state->active &&
+		    old_crtc_state->enable && crtc_state->enable &&
+		    old_crtc_state->mode.hdisplay == crtc_state->mode.hdisplay &&
+		    old_crtc_state->mode.vdisplay == crtc_state->mode.vdisplay &&
+		    drm_mode_vrefresh(&old_crtc_state->mode) !=
+		    drm_mode_vrefresh(&crtc_state->mode) &&
+		    dpu_crtc_get_intf_mode(crtc) == INTF_MODE_CMD &&
+		    oplus_display_supports_seamless_fps()) {
+			crtc_state->mode_changed = false;
+			cstate->seamless_fps_switch = true;
+		}
+	}
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
 	if (crtc_state->mode_changed || crtc_state->connectors_changed) {

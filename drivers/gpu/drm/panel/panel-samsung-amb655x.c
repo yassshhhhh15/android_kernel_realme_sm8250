@@ -151,6 +151,37 @@ static int amb655x_ofp_set_brightness(void *priv, u32 val)
 	return ret < 0 ? ret : 0;
 }
 
+static int amb655x_ofp_set_refresh_rate(void *priv, int vrefresh)
+{
+	struct samsung_amb655x *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx;
+	u8 cmd_val = (vrefresh <= 60) ? 0x00 : 0x10;
+
+	if (!ctx)
+		return -ENODEV;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared) {
+		mutex_unlock(&ctx->lock);
+		return -ENODEV;
+	}
+
+	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	dev_info(&ctx->dsi->dev, "AMB655X seamless %d Hz 0x60=0x%02x\n",
+		 vrefresh <= 60 ? 60 : 120, cmd_val);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	if (vrefresh <= 60)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	if (vrefresh <= 60)
+		mipi_dsi_msleep(&dsi_ctx, 12);
+	mutex_unlock(&ctx->lock);
+	return dsi_ctx.accum_err;
+}
+
 static const struct oplus_display_panel_desc amb655x_oplus_desc = {
 	.version = "amb655x", .manufacture = "samsung",
 	.panel_name = "oplus20828samsung_amb655x_1080_2400_cmd",
@@ -162,6 +193,7 @@ static const struct oplus_display_panel_desc amb655x_oplus_desc = {
 	.set_hbm = amb655x_ofp_set_hbm,
 	.get_brightness = amb655x_ofp_get_brightness,
 	.set_brightness = amb655x_ofp_set_brightness,
+	.set_refresh_rate = amb655x_ofp_set_refresh_rate,
 };
 
 static inline
@@ -483,6 +515,21 @@ static const struct drm_display_mode samsung_amb655x_modes[] = {
 		.height_mm = 151,
 		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 	},
+	{
+		/* 60 Hz (stock timing@0: vfp=1208 vpw=4 vbp=8): 1100 Mbps fixed DSI HS */
+		.clock = (1080 + 136 + 24 + 24) * (2400 + 1208 + 4 + 8) * 60 / 1000,
+		.hdisplay = 1080,
+		.hsync_start = 1080 + 136,
+		.hsync_end = 1080 + 136 + 24,
+		.htotal = 1080 + 136 + 24 + 24,
+		.vdisplay = 2400,
+		.vsync_start = 2400 + 1208,
+		.vsync_end = 2400 + 1208 + 4,
+		.vtotal = 2400 + 1208 + 4 + 8,
+		.width_mm = 70,
+		.height_mm = 151,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
 };
 
 static int samsung_amb655x_get_modes(struct drm_panel *panel,
@@ -501,7 +548,8 @@ static int samsung_amb655x_get_modes(struct drm_panel *panel,
 		if (!mode)
 			return -ENOMEM;
 
-		drm_mode_set_name(mode);
+		snprintf(mode->name, DRM_DISPLAY_MODE_LEN, "%dx%dx%dcmd",
+			 mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode));
 		mode->type = samsung_amb655x_modes[i].type;
 		connector->display_info.width_mm = mode->width_mm;
 		connector->display_info.height_mm = mode->height_mm;
