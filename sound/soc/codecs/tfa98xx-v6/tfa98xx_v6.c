@@ -50,6 +50,8 @@
 //extern int get_boot_mode(void);
 
 struct tfa98xx *tfa98xx_whole_v6;
+/* The amp that owns the controls which exist once per card */
+static struct tfa98xx *tfa98xx_ctl_owner;
 extern bool g_speaker_resistance_fail;
 #endif /* OPLUS_ARCH_EXTENDS */
 
@@ -4563,6 +4565,11 @@ static int tfa98xx_probe(struct snd_soc_component *component)
 #endif
 	tfa98xx_add_widgets(tfa98xx);
 
+	/* These have fixed names, a second amp cannot add them again */
+	if (tfa98xx_ctl_owner)
+		goto out;
+	tfa98xx_ctl_owner = tfa98xx;
+
 	#ifdef OPLUS_ARCH_EXTENDS
 	snd_soc_add_component_controls(tfa98xx->component,
 		tfa98xx_snd_controls, ARRAY_SIZE(tfa98xx_snd_controls));
@@ -4591,6 +4598,7 @@ static int tfa98xx_probe(struct snd_soc_component *component)
 	add_smartpa_pm_controls(tfa98xx->component);
 	#endif /* OPLUS_FEATURE_SMARTPA_PM */
 
+out:
 	dev_info(component->dev, "%s: codec registered (%s) ret=%d",
 							__func__, tfa98xx->fw.name, ret);
 
@@ -4601,6 +4609,9 @@ static void tfa98xx_remove(struct snd_soc_component *component)
 {
 	struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
 	pr_debug("\n");
+
+	if (tfa98xx_ctl_owner == tfa98xx)
+		tfa98xx_ctl_owner = NULL;
 
 	tfa98xx_interrupt_enable(tfa98xx, false);
 
