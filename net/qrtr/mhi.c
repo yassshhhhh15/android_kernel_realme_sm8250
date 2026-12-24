@@ -20,7 +20,7 @@
 
 #define SDX55M_PCI_DEV_ID	0x0306
 
-static unsigned int ul_wait_ms = 3000;
+static unsigned int ul_wait_ms = 200;
 module_param(ul_wait_ms, uint, 0644);
 
 static unsigned int hello_defer_ms = 5000;
@@ -175,9 +175,17 @@ static void qcom_mhi_qrtr_ul_callback(struct mhi_device *mhi_dev,
 		wake_up(&qdev->ul_wq);
 }
 
+static bool qrtr_mhi_ctrl_active(struct qrtr_mhi_dev *qdev)
+{
+	struct mhi_controller *mhi_cntrl =
+		qdev->mhi_dev ? qdev->mhi_dev->mhi_cntrl : NULL;
+
+	return mhi_cntrl && READ_ONCE(mhi_cntrl->dev_state) == MHI_STATE_M0;
+}
+
 static bool qrtr_mhi_ul_ready(struct qrtr_mhi_dev *qdev)
 {
-	return READ_ONCE(qdev->dead) ||
+	return READ_ONCE(qdev->dead) || !qrtr_mhi_ctrl_active(qdev) ||
 	       !mhi_queue_is_full(qdev->mhi_dev, DMA_TO_DEVICE);
 }
 
@@ -187,7 +195,7 @@ static int qrtr_mhi_xmit(struct qrtr_mhi_dev *qdev, struct sk_buff *skb)
 	long left;
 	int rc;
 
-	if (READ_ONCE(qdev->dead)) {
+	if (READ_ONCE(qdev->dead) || !qrtr_mhi_ctrl_active(qdev)) {
 		rc = -ENODEV;
 		goto free_skb;
 	}
@@ -208,17 +216,20 @@ static int qrtr_mhi_xmit(struct qrtr_mhi_dev *qdev, struct sk_buff *skb)
 		if (rc != -EAGAIN)
 			goto free_skb;
 
+		if (!skb->sk || !qdev->defer_hello || !qrtr_mhi_ctrl_active(qdev))
+			goto free_skb;
+
 		left = (long)deadline - (long)jiffies;
 		if (left <= 0)
 			goto free_skb;
-		left = wait_event_killable_timeout(qdev->ul_wq,
-						   qrtr_mhi_ul_ready(qdev),
-						   left);
+		left = wait_event_interruptible_timeout(qdev->ul_wq,
+							qrtr_mhi_ul_ready(qdev),
+							left);
 		if (left < 0) {
 			rc = left;
 			goto free_skb;
 		}
-		if (READ_ONCE(qdev->dead)) {
+		if (READ_ONCE(qdev->dead) || !qrtr_mhi_ctrl_active(qdev)) {
 			rc = -ENODEV;
 			goto free_skb;
 		}
@@ -373,6 +384,13 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 
+	/*
+	 * If the controller has already transitioned to M3 (and may have
+	 * gated PCIe RC clocks), avoid an unclocked BAR0 register read.
+	 */
+	if (READ_ONCE(mhi_dev->mhi_cntrl->dev_state) == MHI_STATE_M3)
+		return 0;
+
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
@@ -391,6 +409,13 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 	int rc;
+
+	/*
+	 * resume_early runs before the PCIe RC/MHI controller resumes;
+	 * rely on cached M3 state to avoid an unclocked BAR0 read.
+	 */
+	if (READ_ONCE(mhi_dev->mhi_cntrl->dev_state) == MHI_STATE_M3)
+		return 0;
 
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
