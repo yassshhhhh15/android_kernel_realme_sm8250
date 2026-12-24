@@ -753,6 +753,18 @@ static struct i2c_driver oplus_mp2650_driver = {
 #define MAX77932_PVC_MODE_AUTO		0
 #define MAX77938_REG_PVC_CTRL		0x06
 
+/*
+ * "oplus,charge_pump-divider": the same socket can hold one of four parts.
+ * Two of them share each level of the ID pin and differ in an ID register.
+ */
+#define DIVIDER_REG_ID_LOW		0x31
+#define DIVIDER_REG_ID_HIGH		0x16
+#define DIVIDER_ID_UNKNOWN		0x00
+#define DIVIDER_ID_DA9313		0x81
+#define DIVIDER_ID_SD77313		0xf2
+#define DIVIDER_ID_MAX77932		0x60
+#define DIVIDER_ID_MAX77938		0x63
+
 struct oplus_da9313_dev {
 	struct i2c_client *client;
 	struct device *dev;
@@ -761,6 +773,7 @@ struct oplus_da9313_dev {
 	struct proc_dir_entry *proc_mode;
 	int hwid;
 	int work_mode;
+	bool is_charge_pump;
 };
 
 static struct oplus_da9313_dev *g_da9313;
@@ -779,6 +792,10 @@ static int da9313_update_bits(struct oplus_da9313_dev *da, u8 reg, u8 mask, u8 v
 		return cur;
 	}
 	cur = (cur & ~mask) | (val & mask);
+	/* The DA9313 must never have bit 0 of this register cleared. */
+	if (da->is_charge_pump && da->hwid == DIVIDER_ID_DA9313 &&
+	    reg == DA9313_REG_PVC_CTRL)
+		cur |= BIT(0);
 	ret = i2c_smbus_write_byte_data(da->client, reg, (u8)cur);
 	mutex_unlock(&da->i2c_lock);
 	return ret;
@@ -790,6 +807,10 @@ int oplus_da9313_set_work_mode(int mode)
 	int ret = 0;
 
 	if (!da || !g_oplus_chg.allow_i2c_reading)
+		return 0;
+
+	/* Never write to a divider that could not be identified. */
+	if (da->is_charge_pump && da->hwid == DIVIDER_ID_UNKNOWN)
 		return 0;
 
 	mode = mode ? OPLUS_DA9313_MODE_AUTO : OPLUS_DA9313_MODE_FIXED;
@@ -854,6 +875,77 @@ int oplus_da9313_dump_summary(char *buf, size_t len)
 			 g_da9313->hwid, g_da9313->work_mode);
 }
 
+static int divider_read_id(struct oplus_da9313_dev *da, u8 reg, int id_a, int id_b)
+{
+	int val = i2c_smbus_read_byte_data(da->client, reg);
+
+	return (val == id_a || val == id_b) ? val : DIVIDER_ID_UNKNOWN;
+}
+
+static int divider_detect(struct oplus_da9313_dev *da)
+{
+	struct pinctrl_state *active, *sleep;
+	struct device *dev = da->dev;
+	struct pinctrl *pinctrl;
+	int gpio, high, low;
+
+	gpio = of_get_named_gpio(dev->of_node, "oplus,charge_pump-hwid-gpio", 0);
+	if (gpio == -EPROBE_DEFER)
+		return gpio;
+	if (!gpio_is_valid(gpio))
+		return divider_read_id(da, DIVIDER_REG_ID_LOW,
+				       DIVIDER_ID_DA9313, DIVIDER_ID_SD77313);
+
+	pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(pinctrl))
+		return PTR_ERR(pinctrl) == -EPROBE_DEFER ?
+			-EPROBE_DEFER : DIVIDER_ID_UNKNOWN;
+	active = pinctrl_lookup_state(pinctrl, "charge_pump_hwid_active");
+	sleep = pinctrl_lookup_state(pinctrl, "charge_pump_hwid_sleep");
+	if (IS_ERR(active) || IS_ERR(sleep))
+		return DIVIDER_ID_UNKNOWN;
+
+	/* The ID pin is strapped if it ignores both our pull-up and pull-down. */
+	pinctrl_select_state(pinctrl, active);
+	usleep_range(10000, 11000);
+	high = gpio_get_value(gpio);
+	pinctrl_select_state(pinctrl, sleep);
+	usleep_range(10000, 11000);
+	low = gpio_get_value(gpio);
+
+	if (!high && !low)
+		return divider_read_id(da, DIVIDER_REG_ID_LOW,
+				       DIVIDER_ID_DA9313, DIVIDER_ID_SD77313);
+	if (high && low)
+		return divider_read_id(da, DIVIDER_REG_ID_HIGH,
+				       DIVIDER_ID_MAX77932, DIVIDER_ID_MAX77938);
+	return DIVIDER_ID_UNKNOWN;
+}
+
+/* Per-part settings from the stock charge pump driver. */
+static void divider_hw_config(struct oplus_da9313_dev *da)
+{
+	switch (da->hwid) {
+	case DIVIDER_ID_MAX77932:
+		da9313_update_bits(da, 0x05, BIT(0) | BIT(4) | BIT(5),
+				   BIT(4) | BIT(5));
+		da9313_update_bits(da, 0x06, BIT(5), BIT(5));
+		da9313_update_bits(da, 0x07, BIT(3), BIT(3));
+		da9313_update_bits(da, 0x08, BIT(1), BIT(1));
+		da9313_update_bits(da, 0x09, BIT(0) | BIT(2), BIT(0) | BIT(2));
+		break;
+	case DIVIDER_ID_MAX77938:
+		da9313_update_bits(da, 0x08, BIT(4) | BIT(5), BIT(4) | BIT(5));
+		break;
+	case DIVIDER_ID_SD77313:
+		da9313_update_bits(da, 0x10, BIT(2) | BIT(3) | BIT(4) | BIT(5),
+				   BIT(2));
+		break;
+	default:
+		break;
+	}
+}
+
 static int oplus_da9313_probe(struct i2c_client *client)
 {
 	struct oplus_da9313_dev *da;
@@ -873,14 +965,33 @@ static int oplus_da9313_probe(struct i2c_client *client)
 		dev_err(&client->dev, "da9313 I2C probe read failed: %d\n", reg01);
 		return reg01;
 	}
-	da->hwid = reg01;
+	da->is_charge_pump = of_device_is_compatible(client->dev.of_node,
+						     "oplus,charge_pump-divider");
+	if (da->is_charge_pump) {
+		da->hwid = divider_detect(da);
+		if (da->hwid < 0)
+			return da->hwid;
+		if (da->hwid == DIVIDER_ID_UNKNOWN)
+			dev_err(&client->dev, "unknown divider, leaving it alone\n");
+	} else {
+		da->hwid = reg01;
+	}
 	da->work_mode = OPLUS_DA9313_MODE_AUTO;
 
 	g_da9313 = da;
 	g_oplus_chg.da9313_ready = true;
-	oplus_da9313_set_work_mode(OPLUS_DA9313_MODE_AUTO);
+	/*
+	 * The stock driver leaves the work mode of the MAX77938 and SD77313 at
+	 * its reset value.
+	 */
+	if (!da->is_charge_pump || da->hwid == DIVIDER_ID_DA9313 ||
+	    da->hwid == DIVIDER_ID_MAX77932)
+		oplus_da9313_set_work_mode(OPLUS_DA9313_MODE_AUTO);
+	if (da->is_charge_pump)
+		divider_hw_config(da);
 
-	da->proc_dir = proc_mkdir("da9313", NULL);
+	da->proc_dir = proc_mkdir(da->is_charge_pump ? "oplus_charge_pump" : "da9313",
+				  NULL);
 	if (da->proc_dir)
 		da->proc_mode = proc_create_data("work_mode", 0644,
 						 da->proc_dir,
@@ -903,6 +1014,7 @@ static void oplus_da9313_remove(struct i2c_client *client)
 
 static const struct of_device_id oplus_da9313_of_match[] = {
 	{ .compatible = "oplus,da9313-divider" },
+	{ .compatible = "oplus,charge_pump-divider" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, oplus_da9313_of_match);
