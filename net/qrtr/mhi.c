@@ -4,6 +4,8 @@
  */
 
 #include <linux/jiffies.h>
+#include <linux/device/devres.h>
+#include <linux/gfp.h>
 #include <linux/mhi.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -325,7 +327,7 @@ static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 
 	/* Channel got reset. So just free the buffer */
 	if (mhi_res->transaction_status == -ENOTCONN) {
-		devm_kfree(&mhi_dev->dev, mhi_res->buf_addr);
+		devm_free_pages(&mhi_dev->dev, (unsigned long)mhi_res->buf_addr);
 		return;
 	}
 
@@ -476,21 +478,35 @@ static int qcom_mhi_qrtr_send(struct qrtr_endpoint *ep, struct sk_buff *skb)
 	return qrtr_mhi_xmit(qdev, skb);
 }
 
+/* Go on with fewer DL buffers than descriptors, but not with fewer than this. */
+#define QRTR_MHI_MIN_DL_BUFS	8
+
 static int qcom_mhi_qrtr_queue_dl_buffers(struct mhi_device *mhi_dev)
 {
-	u32 free_desc;
+	size_t len = mhi_dev->mhi_cntrl->buffer_len;
+	int total, queued, ret;
 	void *buf;
-	int ret;
 
-	free_desc = mhi_get_free_desc_count(mhi_dev, DMA_FROM_DEVICE);
-	while (free_desc--) {
-		buf = devm_kmalloc(&mhi_dev->dev, mhi_dev->mhi_cntrl->buffer_len, GFP_KERNEL);
-		if (!buf)
-			return -ENOMEM;
+	total = mhi_get_free_desc_count(mhi_dev, DMA_FROM_DEVICE);
+	for (queued = 0; queued < total; queued++) {
+		/*
+		 * Whole pages: devm_kmalloc() adds its header to the power of
+		 * two length, which doubles the contiguous memory needed.
+		 */
+		buf = (void *)devm_get_free_pages(&mhi_dev->dev,
+						  GFP_KERNEL | __GFP_RETRY_MAYFAIL,
+						  get_order(len));
+		if (!buf) {
+			if (queued < QRTR_MHI_MIN_DL_BUFS)
+				return -ENOMEM;
+			dev_warn(&mhi_dev->dev, "only %d of %d DL buffers\n",
+				 queued, total);
+			break;
+		}
 
-		ret = mhi_queue_buf(mhi_dev, DMA_FROM_DEVICE, buf, mhi_dev->mhi_cntrl->buffer_len,
-				    MHI_EOT);
+		ret = mhi_queue_buf(mhi_dev, DMA_FROM_DEVICE, buf, len, MHI_EOT);
 		if (ret) {
+			devm_free_pages(&mhi_dev->dev, (unsigned long)buf);
 			dev_err(&mhi_dev->dev, "Failed to queue buffer: %d\n", ret);
 			return ret;
 		}
