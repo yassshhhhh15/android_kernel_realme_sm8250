@@ -7,6 +7,7 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/debugfs.h>
 
@@ -659,6 +660,10 @@ static int component_bind(struct component *component, struct aggregate_device *
 	ret = component->ops->bind(component->dev, adev->parent, data);
 	if (!ret) {
 		component->bound = true;
+		if (component->dev->pm_domain &&
+		    component->dev->pm_domain->sync &&
+		    pm_runtime_suspended(component->dev))
+			component->dev->pm_domain->sync(component->dev);
 
 		/*
 		 * Close the component device's group so that resources
