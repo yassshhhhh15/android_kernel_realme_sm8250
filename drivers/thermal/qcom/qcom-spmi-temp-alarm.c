@@ -298,6 +298,26 @@ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
 		if (ret < 0)
 			return ret;
 
+		if (mili_celsius >= 120000) {
+			int retry_temp = 0;
+			int retry_ret;
+
+			dev_warn(chip->dev,
+				 "high die temp reading %d mC, retrying ADC\n",
+				 mili_celsius);
+			usleep_range(2000, 3000);
+			retry_ret = iio_read_channel_processed(chip->adc,
+							       &retry_temp);
+			if (retry_ret < 0)
+				return retry_ret;
+			dev_warn(chip->dev,
+				 "retry die temp reading %d mC\n", retry_temp);
+			if (retry_temp > 180000 ||
+			    abs(mili_celsius - retry_temp) > 25000)
+				return -EAGAIN;
+			mili_celsius = retry_temp;
+		}
+
 		chip->temp = mili_celsius;
 	}
 
