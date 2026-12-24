@@ -373,6 +373,7 @@ struct drm_crtc_state {
 	 * update, but it should avoid tearing.
 	 */
 	struct drm_pending_vblank_event *event;
+	struct dma_fence *sde_retire_fence;
 
 	/**
 	 * @commit:

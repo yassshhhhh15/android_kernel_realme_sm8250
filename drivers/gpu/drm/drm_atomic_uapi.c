@@ -1463,6 +1463,33 @@ static int sm8250_sde_prepare_fence(struct drm_crtc *crtc,
 	return setup_out_fence(f, fence);
 }
 
+static int sm8250_sde_prepare_retire_fence(struct drm_crtc *crtc,
+					   struct drm_crtc_state *crtc_state,
+					   s64 __user *ptr,
+					   struct drm_out_fence_state **fence_state,
+					   unsigned int *num_fences)
+{
+	struct drm_out_fence_state *f;
+	struct dma_fence *fence;
+
+	fence = crtc_state->sde_retire_fence;
+	if (!fence) {
+		fence = drm_crtc_create_fence(crtc);
+		if (!fence)
+			return -ENOMEM;
+		crtc_state->sde_retire_fence = fence;
+	}
+
+	f = krealloc_array(*fence_state, *num_fences + 1, sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	*fence_state = f;
+	f = &f[(*num_fences)++];
+	*f = (struct drm_out_fence_state) { .sde_fence_ptr = ptr };
+
+	return setup_out_fence(f, fence);
+}
+
 static int prepare_signaling(struct drm_device *dev,
 				  struct drm_atomic_state *state,
 				  struct drm_mode_atomic *arg,
@@ -1560,7 +1587,7 @@ static int prepare_signaling(struct drm_device *dev,
 			crtc_state = drm_atomic_get_crtc_state(state, crtc);
 			if (IS_ERR(crtc_state))
 				return PTR_ERR(crtc_state);
-			ret = sm8250_sde_prepare_fence(crtc, crtc_state,
+			ret = sm8250_sde_prepare_retire_fence(crtc, crtc_state,
 					state->connectors[i].sde_retire_fence_ptr,
 					fence_state, num_fences);
 			if (ret)
@@ -1646,6 +1673,10 @@ static void complete_signaling(struct drm_device *dev,
 				drm_crtc_commit_put(crtc_state->commit);
 			drm_event_cancel_free(dev, &event->base);
 			crtc_state->event = NULL;
+		}
+		if (crtc_state->sde_retire_fence) {
+			dma_fence_put(crtc_state->sde_retire_fence);
+			crtc_state->sde_retire_fence = NULL;
 		}
 	}
 

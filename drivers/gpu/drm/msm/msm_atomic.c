@@ -20,26 +20,26 @@
  * on pageflip events (if requested)
  */
 
-static void vblank_get(struct msm_kms *kms, unsigned crtc_mask)
+static unsigned vblank_get(struct msm_kms *kms, unsigned crtc_mask)
 {
 	struct drm_crtc *crtc;
+	unsigned active_mask = 0;
 
 	for_each_crtc_mask(kms->dev, crtc, crtc_mask) {
 		if (!crtc->state->active)
 			continue;
 		drm_crtc_vblank_get(crtc);
+		active_mask |= drm_crtc_mask(crtc);
 	}
+	return active_mask;
 }
 
-static void vblank_put(struct msm_kms *kms, unsigned crtc_mask)
+static void vblank_put(struct msm_kms *kms, unsigned active_mask)
 {
 	struct drm_crtc *crtc;
 
-	for_each_crtc_mask(kms->dev, crtc, crtc_mask) {
-		if (!crtc->state->active)
-			continue;
+	for_each_crtc_mask(kms->dev, crtc, active_mask)
 		drm_crtc_vblank_put(crtc);
-	}
 }
 
 static void lock_crtcs(struct msm_kms *kms, unsigned int crtc_mask)
@@ -78,22 +78,18 @@ static void msm_atomic_async_commit(struct msm_kms *kms, int crtc_idx)
 
 	kms->funcs->enable_commit(kms);
 
-	vblank_get(kms, crtc_mask);
+	{
+		unsigned vbl_mask = vblank_get(kms, crtc_mask);
 
-	/*
-	 * Flush hardware updates:
-	 */
-	trace_msm_atomic_flush_commit(crtc_mask);
-	kms->funcs->flush_commit(kms, crtc_mask);
+		trace_msm_atomic_flush_commit(crtc_mask);
+		kms->funcs->flush_commit(kms, crtc_mask);
 
-	/*
-	 * Wait for flush to complete:
-	 */
-	trace_msm_atomic_wait_flush_start(crtc_mask);
-	kms->funcs->wait_flush(kms, crtc_mask);
-	trace_msm_atomic_wait_flush_finish(crtc_mask);
+		trace_msm_atomic_wait_flush_start(crtc_mask);
+		kms->funcs->wait_flush(kms, crtc_mask);
+		trace_msm_atomic_wait_flush_finish(crtc_mask);
 
-	vblank_put(kms, crtc_mask);
+		vblank_put(kms, vbl_mask);
+	}
 
 	kms->funcs->complete_commit(kms, crtc_mask);
 	unlock_crtcs(kms, crtc_mask);
@@ -212,21 +208,60 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
 	return drm_atomic_helper_check(dev, state);
 }
 
-static int msm_atomic_wait_flip_done(struct drm_crtc_commit *commit)
+static int msm_atomic_wait_commit(struct drm_crtc_commit *commit, bool wait_flip)
 {
+	struct completion *comp;
 	long ret;
 
-	if (!commit || try_wait_for_completion(&commit->flip_done))
+	if (!commit)
+		return 0;
+
+	comp = wait_flip ? &commit->flip_done : &commit->hw_done;
+	if (try_wait_for_completion(comp))
 		return 0;
 
 	drm_crtc_commit_get(commit);
-	ret = wait_for_completion_interruptible_timeout(&commit->flip_done,
+	ret = wait_for_completion_interruptible_timeout(comp,
 							msecs_to_jiffies(500));
 	drm_crtc_commit_put(commit);
 	if (ret < 0)
 		return ret;
 
 	return 0;
+}
+
+struct msm_rt_commit_work {
+	struct kthread_work work;
+	struct drm_atomic_state *state;
+};
+
+static void msm_rt_commit_work_fn(struct kthread_work *work)
+{
+	struct msm_rt_commit_work *cw = container_of(work,
+						     struct msm_rt_commit_work,
+						     work);
+	struct drm_atomic_state *state = cw->state;
+
+	kfree(cw);
+	drm_atomic_helper_wait_for_fences(state->dev, state, false);
+	drm_atomic_helper_wait_for_dependencies(state);
+	msm_atomic_commit_tail(state);
+	drm_atomic_helper_commit_cleanup_done(state);
+	drm_atomic_state_put(state);
+}
+
+static bool msm_atomic_needs_sync(struct drm_atomic_state *state)
+{
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	int i;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
+		if (drm_atomic_crtc_needs_modeset(new_crtc_state) ||
+		    old_crtc_state->mode_blob != new_crtc_state->mode_blob)
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -244,6 +279,7 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
 		struct drm_connector_state *old_conn_state;
 		struct drm_plane *plane;
 		struct drm_plane_state *old_plane_state;
+		bool wait_flip = msm_atomic_needs_sync(state);
 		int i, ret;
 
 		for_each_old_crtc_in_state(state, crtc, old_crtc_state, i) {
@@ -258,7 +294,7 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
 			spin_unlock(&crtc->commit_lock);
 
 			if (commit) {
-				ret = msm_atomic_wait_flip_done(commit);
+				ret = msm_atomic_wait_commit(commit, wait_flip);
 				drm_crtc_commit_put(commit);
 				if (ret)
 					return ret;
@@ -266,15 +302,50 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
 		}
 
 		for_each_old_connector_in_state(state, conn, old_conn_state, i) {
-			ret = msm_atomic_wait_flip_done(old_conn_state->commit);
+			ret = msm_atomic_wait_commit(old_conn_state->commit, wait_flip);
 			if (ret)
 				return ret;
 		}
 
 		for_each_old_plane_in_state(state, plane, old_plane_state, i) {
-			ret = msm_atomic_wait_flip_done(old_plane_state->commit);
+			ret = msm_atomic_wait_commit(old_plane_state->commit, wait_flip);
 			if (ret)
 				return ret;
+		}
+
+		if (!state->async_update) {
+			struct msm_drm_private *priv = dev->dev_private;
+			struct msm_kms *kms = priv ? priv->kms : NULL;
+			struct msm_rt_commit_work *cw;
+
+			if (kms && kms->commit_workers[0]) {
+				cw = kmalloc(sizeof(*cw), GFP_KERNEL);
+				if (cw) {
+					ret = drm_atomic_helper_setup_commit(state, true);
+					if (ret) {
+						kfree(cw);
+						return ret;
+					}
+					ret = drm_atomic_helper_prepare_planes(dev, state);
+					if (ret) {
+						kfree(cw);
+						return ret;
+					}
+					ret = drm_atomic_helper_swap_state(state, true);
+					if (ret) {
+						drm_atomic_helper_unprepare_planes(dev, state);
+						kfree(cw);
+						return ret;
+					}
+					drm_atomic_state_get(state);
+					kthread_init_work(&cw->work, msm_rt_commit_work_fn);
+					cw->state = state;
+					i = atomic_inc_return(&kms->commit_worker_idx) &
+					    (MSM_COMMIT_WORKERS - 1);
+					kthread_queue_work(kms->commit_workers[i], &cw->work);
+					return 0;
+				}
+			}
 		}
 	}
 
@@ -360,36 +431,37 @@ void msm_atomic_commit_tail(struct drm_atomic_state *state)
 	}
 
 fallback:
-	/*
-	 * If there is any async flush pending on updated crtcs, fold
-	 * them into the current flush.
-	 */
-	kms->pending_crtc_mask &= ~crtc_mask;
+	{
+		unsigned vbl_mask;
+		bool early_hw_done = of_machine_is_compatible("qcom,sm8250") &&
+				     !msm_atomic_needs_sync(state);
 
-	vblank_get(kms, crtc_mask);
+		kms->pending_crtc_mask &= ~crtc_mask;
 
-	/*
-	 * Flush hardware updates:
-	 */
-	trace_msm_atomic_flush_commit(crtc_mask);
-	kms->funcs->flush_commit(kms, crtc_mask);
-	unlock_crtcs(kms, crtc_mask);
-	/*
-	 * Wait for flush to complete:
-	 */
-	trace_msm_atomic_wait_flush_start(crtc_mask);
-	kms->funcs->wait_flush(kms, crtc_mask);
-	trace_msm_atomic_wait_flush_finish(crtc_mask);
+		vbl_mask = vblank_get(kms, crtc_mask);
 
-	vblank_put(kms, crtc_mask);
+		trace_msm_atomic_flush_commit(crtc_mask);
+		kms->funcs->flush_commit(kms, crtc_mask);
+		unlock_crtcs(kms, crtc_mask);
 
-	lock_crtcs(kms, crtc_mask);
-	kms->funcs->complete_commit(kms, crtc_mask);
-	unlock_crtcs(kms, crtc_mask);
-	kms->funcs->disable_commit(kms);
+		if (early_hw_done)
+			drm_atomic_helper_commit_hw_done(state);
 
-	drm_atomic_helper_commit_hw_done(state);
-	drm_atomic_helper_cleanup_planes(dev, state);
+		trace_msm_atomic_wait_flush_start(crtc_mask);
+		kms->funcs->wait_flush(kms, vbl_mask);
+		trace_msm_atomic_wait_flush_finish(crtc_mask);
+
+		vblank_put(kms, vbl_mask);
+
+		lock_crtcs(kms, crtc_mask);
+		kms->funcs->complete_commit(kms, crtc_mask);
+		unlock_crtcs(kms, crtc_mask);
+		kms->funcs->disable_commit(kms);
+
+		if (!early_hw_done)
+			drm_atomic_helper_commit_hw_done(state);
+		drm_atomic_helper_cleanup_planes(dev, state);
+	}
 
 	trace_msm_atomic_commit_tail_finish(async, crtc_mask);
 }

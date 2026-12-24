@@ -501,13 +501,8 @@ static void dpu_kms_wait_for_commit_done(struct msm_kms *kms,
 
 	dev = crtc->dev;
 
-	if (!crtc->state->enable) {
-		DPU_DEBUG("[crtc:%d] not enable\n", crtc->base.id);
-		return;
-	}
-
-	if (!drm_atomic_crtc_effectively_active(crtc->state)) {
-		DPU_DEBUG("[crtc:%d] not active\n", crtc->base.id);
+	if (!to_dpu_crtc(crtc)->enabled) {
+		DPU_DEBUG("[crtc:%d] not enabled\n", crtc->base.id);
 		return;
 	}
 

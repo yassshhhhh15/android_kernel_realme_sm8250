@@ -647,11 +647,40 @@ static void _dpu_crtc_blend_setup(struct drm_crtc *crtc)
  * DRM_IOCTL_MODE_PAGE_FLIP and are cached in the dpu_crtc->event.
  * @crtc: Pointer to drm crtc structure
  */
+static void _dpu_crtc_signal_retire_fence(struct drm_crtc *crtc, bool include_state)
+{
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+	struct drm_device *dev = crtc->dev;
+	struct dma_fence *armed = NULL;
+	struct dma_fence *pending = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev->event_lock, flags);
+	armed = dpu_crtc->sde_retire_fence;
+	dpu_crtc->sde_retire_fence = NULL;
+	if (include_state && crtc->state && crtc->state->sde_retire_fence) {
+		pending = crtc->state->sde_retire_fence;
+		crtc->state->sde_retire_fence = NULL;
+	}
+	spin_unlock_irqrestore(&dev->event_lock, flags);
+
+	if (armed) {
+		dma_fence_signal(armed);
+		dma_fence_put(armed);
+	}
+	if (pending) {
+		dma_fence_signal(pending);
+		dma_fence_put(pending);
+	}
+}
+
 static void _dpu_crtc_complete_flip(struct drm_crtc *crtc)
 {
 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct drm_device *dev = crtc->dev;
 	unsigned long flags;
+
+	_dpu_crtc_signal_retire_fence(crtc, false);
 
 	spin_lock_irqsave(&dev->event_lock, flags);
 	if (dpu_crtc->event) {
@@ -705,6 +734,8 @@ void dpu_crtc_vblank_callback(struct drm_crtc *crtc)
 		dpu_crtc->vblank_cb_count++;
 
 	dpu_crtc_get_crc(crtc);
+
+	_dpu_crtc_signal_retire_fence(crtc, false);
 
 	drm_crtc_handle_vblank(crtc);
 	trace_dpu_crtc_vblank_cb(DRMID(crtc));
@@ -1129,6 +1160,21 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 		dpu_vbif_clear_errors(dpu_kms);
 
 		if (of_machine_is_compatible("qcom,sm8250")) {
+			struct dma_fence *stale_retire = NULL;
+			unsigned long rflags;
+
+			spin_lock_irqsave(&crtc->dev->event_lock, rflags);
+			if (crtc->state->sde_retire_fence) {
+				stale_retire = dpu_crtc->sde_retire_fence;
+				dpu_crtc->sde_retire_fence = crtc->state->sde_retire_fence;
+				crtc->state->sde_retire_fence = NULL;
+			}
+			spin_unlock_irqrestore(&crtc->dev->event_lock, rflags);
+			if (stale_retire) {
+				dma_fence_signal(stale_retire);
+				dma_fence_put(stale_retire);
+			}
+
 			reinit_completion(&dpu_crtc->frame_done_comp);
 			atomic_inc(&dpu_crtc->frame_pending);
 			dpu_crtc->play_count++;
@@ -1273,6 +1319,8 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
 	/* disable clk & bw control until clk & bw properties are set */
 	cstate->bw_control = false;
 	cstate->bw_split_vote = false;
+
+	_dpu_crtc_signal_retire_fence(crtc, true);
 
 	if (crtc->state->event && !crtc->state->active) {
 		spin_lock_irqsave(&crtc->dev->event_lock, flags);

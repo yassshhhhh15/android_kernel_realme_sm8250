@@ -2380,7 +2380,10 @@ static int stall_checks(struct drm_crtc *crtc, bool nonblock)
 	i = 0;
 	list_for_each_entry(commit, &crtc->commit_list, commit_entry) {
 		if (i == 0) {
-			completed = try_wait_for_completion(&commit->flip_done);
+			if (nonblock && !strcmp(crtc->dev->driver->name, "msm_drm"))
+				completed = try_wait_for_completion(&commit->hw_done);
+			else
+				completed = try_wait_for_completion(&commit->flip_done);
 			/*
 			 * Userspace is not allowed to get ahead of the previous
 			 * commit with nonblocking ones.
@@ -2574,7 +2577,9 @@ int drm_atomic_helper_setup_commit(struct drm_atomic_state *state,
 		 * commit with nonblocking ones.
 		 */
 		if (nonblock && old_conn_state->commit &&
-		    !try_wait_for_completion(&old_conn_state->commit->flip_done)) {
+		    !try_wait_for_completion(!strcmp(conn->dev->driver->name, "msm_drm") ?
+					     &old_conn_state->commit->hw_done :
+					     &old_conn_state->commit->flip_done)) {
 			drm_dbg_atomic(conn->dev,
 				       "[CONNECTOR:%d:%s] busy with a previous commit\n",
 				       conn->base.id, conn->name);
@@ -2596,7 +2601,9 @@ int drm_atomic_helper_setup_commit(struct drm_atomic_state *state,
 		 * commit with nonblocking ones.
 		 */
 		if (nonblock && old_plane_state->commit &&
-		    !try_wait_for_completion(&old_plane_state->commit->flip_done)) {
+		    !try_wait_for_completion(!strcmp(plane->dev->driver->name, "msm_drm") ?
+					     &old_plane_state->commit->hw_done :
+					     &old_plane_state->commit->flip_done)) {
 			drm_dbg_atomic(plane->dev,
 				       "[PLANE:%d:%s] busy with a previous commit\n",
 				       plane->base.id, plane->name);

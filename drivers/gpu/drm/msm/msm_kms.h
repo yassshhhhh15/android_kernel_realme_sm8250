@@ -170,6 +170,9 @@ struct msm_kms {
 
 	struct workqueue_struct *wq;
 	struct msm_drm_thread event_thread[MAX_CRTCS];
+#define MSM_COMMIT_WORKERS 4
+	struct kthread_worker *commit_workers[MSM_COMMIT_WORKERS];
+	atomic_t commit_worker_idx;
 };
 
 static inline int msm_kms_init(struct msm_kms *kms,

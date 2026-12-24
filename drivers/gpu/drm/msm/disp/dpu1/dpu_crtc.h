@@ -158,6 +158,7 @@ struct dpu_crtc {
 	char name[DPU_CRTC_NAME_SIZE];
 
 	struct drm_pending_vblank_event *event;
+	struct dma_fence *sde_retire_fence;
 	u32 vsync_count;
 
 	u32 vblank_cb_count;

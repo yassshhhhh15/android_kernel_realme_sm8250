@@ -242,6 +242,14 @@ void msm_drm_kms_uninit(struct device *dev)
 
 	flush_workqueue(kms->wq);
 
+	/* clean up RT commit worker threads */
+	for (i = 0; i < MSM_COMMIT_WORKERS; i++) {
+		if (kms->commit_workers[i]) {
+			kthread_destroy_worker(kms->commit_workers[i]);
+			kms->commit_workers[i] = NULL;
+		}
+	}
+
 	/* clean up event worker threads */
 	for (i = 0; i < MAX_CRTCS; i++) {
 		if (kms->event_thread[i].worker)
@@ -315,6 +323,19 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 		}
 
 		sched_set_fifo(ev_thread->worker->task);
+	}
+
+	for (int i = 0; i < MSM_COMMIT_WORKERS; i++) {
+		struct kthread_worker *w;
+
+		w = kthread_run_worker(0, "crtc_commit:%d", i);
+		if (IS_ERR(w)) {
+			ret = PTR_ERR(w);
+			DRM_DEV_ERROR(dev, "failed to create crtc_commit kthread\n");
+			goto err_msm_uninit;
+		}
+		sched_set_fifo(w->task);
+		kms->commit_workers[i] = w;
 	}
 
 	ret = drm_vblank_init(ddev, ddev->mode_config.num_crtc);
