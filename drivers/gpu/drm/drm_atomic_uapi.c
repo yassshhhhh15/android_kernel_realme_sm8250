@@ -402,7 +402,17 @@ static bool sm8250_sde_property(struct drm_property *property, const char *name)
 static bool sm8250_sde_crtc_noop_property(struct drm_property *property)
 {
 	static const char * const names[] = {
-		"SDE_DSPP_PCC_V4",
+		"SDE_DSPP_IGC_V3",
+		"SDE_DSPP_GAMUT_V4",
+		"SDE_DSPP_GC_V1",
+		"SDE_DSPP_PA_HSIC_V1",
+		"SDE_DSPP_PA_SIXZONE_V1",
+		"SDE_DSPP_PA_MEMCOL_SKIN_V1",
+		"SDE_DSPP_PA_MEMCOL_SKY_V1",
+		"SDE_DSPP_PA_MEMCOL_FOLIAGE_V1",
+		"SDE_DSPP_PA_MEMCOL_PROT_V1",
+		"SDE_DSPP_PA_DITHER_V1",
+		"SDE_LM_GC_V1",
 		"SDE_DSPP_AD_V4_MODE",
 		"SDE_DSPP_AD_V4_INIT",
 		"SDE_DSPP_AD_V4_CFG",
@@ -453,6 +463,13 @@ static int drm_atomic_crtc_set_property(struct drm_crtc *crtc,
 	if (sm8250_sde_property(property, "output_fence"))
 		return sm8250_sde_set_fence_ptr(
 			&state->state->crtcs[drm_crtc_index(crtc)].sde_output_fence_ptr, val);
+	if (sm8250_sde_property(property, "SDE_DSPP_PCC_V4")) {
+		ret = drm_property_replace_blob_from_id(dev,
+					&state->sde_pcc_blob,
+					val, -1, -1, &replaced);
+		state->color_mgmt_changed |= replaced;
+		return ret;
+	}
 	if (sm8250_sde_crtc_noop_property(property))
 		return 0;
 	if (property == config->prop_active)
@@ -534,6 +551,8 @@ drm_atomic_crtc_get_property(struct drm_crtc *crtc,
 		*val = (state->ctm) ? state->ctm->base.id : 0;
 	else if (property == config->gamma_lut_property)
 		*val = (state->gamma_lut) ? state->gamma_lut->base.id : 0;
+	else if (sm8250_sde_property(property, "SDE_DSPP_PCC_V4"))
+		*val = state->sde_pcc_blob ? state->sde_pcc_blob->base.id : 0;
 	else if (property == config->prop_out_fence_ptr ||
 		 sm8250_sde_property(property, "output_fence") ||
 		 sm8250_sde_crtc_noop_property(property))
@@ -964,6 +983,8 @@ static int drm_atomic_connector_set_property(struct drm_connector *connector,
 		return sm8250_sde_set_fence_ptr(
 			&state->state->connectors[drm_connector_index(connector)].sde_retire_fence_ptr,
 			val);
+	} else if (sm8250_sde_property(property, "SDE_PP_DITHER_V1")) {
+		return 0;
 	} else if (property == config->writeback_out_fence_ptr_property) {
 		s32 __user *fence_ptr = u64_to_user_ptr(val);
 
@@ -1053,7 +1074,8 @@ drm_atomic_connector_get_property(struct drm_connector *connector,
 		/* Writeback framebuffer is one-shot, write and forget */
 		*val = 0;
 	} else if (property == config->writeback_out_fence_ptr_property ||
-		   sm8250_sde_property(property, "RETIRE_FENCE")) {
+		   sm8250_sde_property(property, "RETIRE_FENCE") ||
+		   sm8250_sde_property(property, "SDE_PP_DITHER_V1")) {
 		*val = 0;
 	} else if (property == connector->max_bpc_property) {
 		*val = state->max_requested_bpc;

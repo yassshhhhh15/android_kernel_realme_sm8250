@@ -99,6 +99,12 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 			return ret;
 	}
 
+	property = drm_property_create(dev, DRM_MODE_PROP_BLOB,
+				       "SDE_PP_DITHER_V1", 0);
+	if (!property)
+		return -ENOMEM;
+	drm_object_attach_property(&connector->base, property, 0);
+
 	property = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
 					     "RETIRE_FENCE", 0, U64_MAX);
 	if (!property)

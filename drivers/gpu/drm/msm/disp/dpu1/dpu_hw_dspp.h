@@ -33,6 +33,33 @@ struct dpu_hw_pcc_cfg {
 	struct dpu_hw_pcc_coeff b;
 };
 
+struct dpu_hw_pcc_v4_coeff {
+	__u32 c;
+	__u32 r;
+	__u32 g;
+	__u32 b;
+	__u32 rg;
+	__u32 gb;
+	__u32 rb;
+	__u32 rgb;
+};
+
+struct dpu_hw_pcc_v4_cfg {
+	__u64 flags;
+	struct dpu_hw_pcc_v4_coeff r;
+	struct dpu_hw_pcc_v4_coeff g;
+	struct dpu_hw_pcc_v4_coeff b;
+	__u32 r_rr;
+	__u32 r_gg;
+	__u32 r_bb;
+	__u32 g_rr;
+	__u32 g_gg;
+	__u32 g_bb;
+	__u32 b_rr;
+	__u32 b_gg;
+	__u32 b_bb;
+};
+
 /**
  * struct dpu_hw_dspp_ops - interface to the dspp hardware driver functions
  * Caller must call the init function to get the dspp context for each dspp
@@ -45,6 +72,7 @@ struct dpu_hw_dspp_ops {
 	 * @cfg: Pointer to configuration
 	 */
 	void (*setup_pcc)(struct dpu_hw_dspp *ctx, struct dpu_hw_pcc_cfg *cfg);
+	void (*setup_pcc_v4)(struct dpu_hw_dspp *ctx, const struct dpu_hw_pcc_v4_cfg *cfg);
 
 };
 

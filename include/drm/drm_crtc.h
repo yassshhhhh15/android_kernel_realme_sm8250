@@ -260,6 +260,7 @@ struct drm_crtc_state {
 	 * blob (if not NULL) is a &struct drm_color_ctm.
 	 */
 	struct drm_property_blob *ctm;
+	struct drm_property_blob *sde_pcc_blob;
 
 	/**
 	 * @gamma_lut:

@@ -924,11 +924,15 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 		if (!dspp || !dspp->ops.setup_pcc)
 			continue;
 
-		if (!state->ctm) {
-			dspp->ops.setup_pcc(dspp, NULL);
-		} else {
+		if (state->sde_pcc_blob &&
+		    state->sde_pcc_blob->length >= sizeof(struct dpu_hw_pcc_v4_cfg) &&
+		    dspp->ops.setup_pcc_v4) {
+			dspp->ops.setup_pcc_v4(dspp, state->sde_pcc_blob->data);
+		} else if (state->ctm) {
 			_dpu_crtc_get_pcc_coeff(state, &cfg);
 			dspp->ops.setup_pcc(dspp, &cfg);
+		} else {
+			dspp->ops.setup_pcc(dspp, NULL);
 		}
 
 		/* stage config flush mask */
@@ -1478,7 +1482,9 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	else
 		topology.num_lm = 1;
 
-	if (crtc_state->ctm)
+	if (crtc_state->ctm || crtc_state->sde_pcc_blob ||
+	    (of_machine_is_compatible("qcom,sm8250") &&
+	     dpu_kms->catalog->dspp_count && !topology.cwb_enabled))
 		topology.num_dspp = topology.num_lm;
 
 	return topology;

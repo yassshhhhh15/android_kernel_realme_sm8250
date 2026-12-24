@@ -10,8 +10,21 @@ static void sm8250_dpu_put_crtc_caps(struct drm_device *dev, void *data)
 
 static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 {
-	static const char * const sde_crtc_noop_props[] = {
+	static const char * const sde_crtc_blob_props[] = {
 		"SDE_DSPP_PCC_V4",
+		"SDE_DSPP_IGC_V3",
+		"SDE_DSPP_GAMUT_V4",
+		"SDE_DSPP_GC_V1",
+		"SDE_DSPP_PA_HSIC_V1",
+		"SDE_DSPP_PA_SIXZONE_V1",
+		"SDE_DSPP_PA_MEMCOL_SKIN_V1",
+		"SDE_DSPP_PA_MEMCOL_SKY_V1",
+		"SDE_DSPP_PA_MEMCOL_FOLIAGE_V1",
+		"SDE_DSPP_PA_MEMCOL_PROT_V1",
+		"SDE_DSPP_PA_DITHER_V1",
+		"SDE_LM_GC_V1",
+	};
+	static const char * const sde_crtc_noop_props[] = {
 		"SDE_DSPP_AD_V4_MODE",
 		"SDE_DSPP_AD_V4_INIT",
 		"SDE_DSPP_AD_V4_CFG",
@@ -84,6 +97,14 @@ static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 	if (!property)
 		return -ENOMEM;
 	drm_object_attach_property(&crtc->base, property, 0);
+
+	for (i = 0; i < ARRAY_SIZE(sde_crtc_blob_props); i++) {
+		property = drm_property_create(dev, DRM_MODE_PROP_BLOB,
+					       sde_crtc_blob_props[i], 0);
+		if (!property)
+			return -ENOMEM;
+		drm_object_attach_property(&crtc->base, property, 0);
+	}
 
 	for (i = 0; i < ARRAY_SIZE(sde_crtc_noop_props); i++) {
 		property = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
