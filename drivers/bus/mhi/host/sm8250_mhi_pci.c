@@ -1229,7 +1229,9 @@ static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
 						       mhi_cntrl);
 
 	if (unlikely(mhi_pci_modem_hw_crashed(mhi_pdev) ||
-		     test_bit(MHI_PCI_DEV_LINK_DOWN_GUARD, &mhi_pdev->status))) {
+		     test_bit(MHI_PCI_DEV_LINK_DOWN_GUARD, &mhi_pdev->status) ||
+		     test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
+		     test_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status))) {
 		*out = U32_MAX;
 		return -EIO;
 	}
@@ -1245,7 +1247,9 @@ static void mhi_pci_write_reg(struct mhi_controller *mhi_cntrl,
 						       mhi_cntrl);
 
 	if (unlikely(mhi_pci_modem_hw_crashed(mhi_pdev) ||
-		     test_bit(MHI_PCI_DEV_LINK_DOWN_GUARD, &mhi_pdev->status)))
+		     test_bit(MHI_PCI_DEV_LINK_DOWN_GUARD, &mhi_pdev->status) ||
+		     test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
+		     test_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status)))
 		return;
 	writel(val, addr);
 }
@@ -2380,31 +2384,49 @@ static void mhi_pci_link_recover_work(struct work_struct *work)
 }
 
 static struct dev_pm_domain mhi_pci_pm_domain;
+static struct dev_pm_domain mhi_pci_rp_pm_domain;
 
 static void mhi_pci_attach_pm_domain(struct pci_dev *pdev)
 {
 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
+	struct pci_dev *rp = pdev->bus ? pdev->bus->self : NULL;
 
 	if (!mhi_pdev || !mhi_pdev->esoc_hook_registered || !sys_link_mode)
 		return;
-	if (pdev->dev.pm_domain == &mhi_pci_pm_domain)
-		return;
-	if (pdev->dev.pm_domain) {
-		dev_warn(&pdev->dev,
-			 "%s: dev already has pm_domain=%ps, keeping existing\n",
-			 MHI_PCI_BUILD_ID, pdev->dev.pm_domain);
-		return;
+	if (pdev->dev.pm_domain != &mhi_pci_pm_domain) {
+		if (pdev->dev.pm_domain) {
+			dev_warn(&pdev->dev,
+				 "%s: dev already has pm_domain=%ps, keeping existing\n",
+				 MHI_PCI_BUILD_ID, pdev->dev.pm_domain);
+		} else {
+			pdev->dev.pm_domain = &mhi_pci_pm_domain;
+			dev_info(&pdev->dev,
+				 "%s: attached mhi_pci_pm_domain (sys_link_mode=%u)\n",
+				 MHI_PCI_BUILD_ID, sys_link_mode);
+		}
 	}
-	pdev->dev.pm_domain = &mhi_pci_pm_domain;
-	dev_info(&pdev->dev,
-		 "%s: attached mhi_pci_pm_domain (sys_link_mode=%u)\n",
-		 MHI_PCI_BUILD_ID, sys_link_mode);
+	if (rp && rp->dev.pm_domain != &mhi_pci_rp_pm_domain) {
+		if (rp->dev.pm_domain) {
+			dev_warn(&rp->dev,
+				 "%s: rp already has pm_domain=%ps, keeping existing\n",
+				 MHI_PCI_BUILD_ID, rp->dev.pm_domain);
+		} else {
+			rp->dev.pm_domain = &mhi_pci_rp_pm_domain;
+			dev_info(&rp->dev,
+				 "%s: attached mhi_pci_rp_pm_domain (RC%d)\n",
+				 MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus));
+		}
+	}
 }
 
 static void mhi_pci_detach_pm_domain(struct pci_dev *pdev)
 {
+	struct pci_dev *rp = pdev->bus ? pdev->bus->self : NULL;
+
 	if (pdev->dev.pm_domain == &mhi_pci_pm_domain)
 		pdev->dev.pm_domain = NULL;
+	if (rp && rp->dev.pm_domain == &mhi_pci_rp_pm_domain)
+		rp->dev.pm_domain = NULL;
 }
 
 static void mhi_pci_bringup_work(struct work_struct *work)
@@ -3145,6 +3167,26 @@ static const struct dev_pm_ops mhi_pci_pm_ops = {
  * powered-down RC2 (cfg_access=false), eliminating D3hot/D3cold -> D0 errors
  * and ~61 ms noirq BAR restore busy-waiting on every s2idle wakeup (BUG-008).
  */
+#ifdef CONFIG_PM_SLEEP
+static int mhi_pci_rp_pm_noop(struct device *dev)
+{
+	return 0;
+}
+#endif
+
+static struct dev_pm_domain mhi_pci_rp_pm_domain = {
+	.ops = {
+#ifdef CONFIG_PM_SLEEP
+		.suspend = mhi_pci_rp_pm_noop,
+		.resume = mhi_pci_rp_pm_noop,
+		.suspend_late = mhi_pci_rp_pm_noop,
+		.resume_early = mhi_pci_rp_pm_noop,
+		.suspend_noirq = mhi_pci_rp_pm_noop,
+		.resume_noirq = mhi_pci_rp_pm_noop,
+#endif
+	},
+};
+
 static struct dev_pm_domain mhi_pci_pm_domain = {
 	.ops = {
 		SET_RUNTIME_PM_OPS(mhi_pci_runtime_suspend,

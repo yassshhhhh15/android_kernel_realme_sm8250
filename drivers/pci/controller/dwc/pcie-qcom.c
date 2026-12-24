@@ -2403,6 +2403,7 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 			pci_restore_state(rp);
 			pci_set_master(rp);
 		}
+		rp->current_state = PCI_D0;
 		if (rp->aer_cap) {
 			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_COR_STATUS, ~0U);
 			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_UNCOR_STATUS, ~0U);
