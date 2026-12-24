@@ -517,4 +517,11 @@ config LOONGSON2_THERMAL
 	  is higher than the high temperature threshold or lower than the low
 	  temperature threshold, the interrupt will occur.
 
+config OPLUS_HORAE_SHELL_TEMP
+	tristate "OPlus Horae shell temperature thermal zones and /proc/shell-temp"
+	depends on OF && PROC_FS
+	help
+	  Exposes /proc/shell-temp and shell_{front,frame,back} thermal zones
+	  expected by OPlus Horae and QTI ThermalHAL 2.0 on ColorOS.
+
 endif
