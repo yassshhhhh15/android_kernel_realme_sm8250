@@ -17,6 +17,7 @@
 #include <linux/energy_model.h>
 #include <linux/err.h>
 #include <linux/export.h>
+#include <linux/of.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/slab.h>
@@ -589,7 +590,10 @@ __cpufreq_cooling_register(struct device_node *np,
 	}
 
 	cdev = ERR_PTR(-ENOMEM);
-	name = kasprintf(GFP_KERNEL, "cpufreq-%s", dev_name(dev));
+	if (of_machine_is_compatible("qcom,sm8250"))
+		name = kasprintf(GFP_KERNEL, "thermal-cpufreq-%u", policy->cpu);
+	else
+		name = kasprintf(GFP_KERNEL, "cpufreq-%s", dev_name(dev));
 	if (!name)
 		goto remove_qos_req;
 

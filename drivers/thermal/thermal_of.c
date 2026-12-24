@@ -90,6 +90,8 @@ static int thermal_of_populate_trip(struct device_node *np,
 	}
 
 	trip->flags = THERMAL_TRIP_FLAG_RW_TEMP;
+	if (of_machine_is_compatible("qcom,sm8250"))
+		trip->flags |= THERMAL_TRIP_FLAG_RW_HYST;
 
 	trip->priv = np;
 	trace_android_vh_update_thermal_trip_flag(trip);
