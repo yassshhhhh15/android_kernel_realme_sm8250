@@ -423,6 +423,8 @@ static int msm_probe_cvp_device(struct platform_device *pdev)
 	if (rc)
 		dprintk(CVP_WARN, "Failed to initialize DSP driver\n");
 
+	pm_runtime_put_sync(&pdev->dev);
+
 	return rc;
 
 err_fail_sub_device_probe:
