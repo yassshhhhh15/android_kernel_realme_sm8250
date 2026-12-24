@@ -231,6 +231,7 @@ int msm_cvp_map_smem(struct msm_cvp_inst *inst,
 	temp = (u32)iova;
 	if ((dma_addr_t)temp != iova) {
 		dprintk(CVP_ERR, "iova(%pa) truncated to %#x", &iova, temp);
+		msm_dma_put_device_address(smem->flags, &smem->mapping_info);
 		rc = -EINVAL;
 		goto exit;
 	}
@@ -326,6 +327,7 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags, int map_kernel,
 	mem->size = size;
 	mem->dma_buf = dbuf;
 	mem->kvaddr = NULL;
+	mem->device_addr = 0x0;
 
 	rc = msm_dma_get_device_address(dbuf, align, &iova, flags,
 			ion_flags, res, &mem->mapping_info);
@@ -334,6 +336,13 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags, int map_kernel,
 			rc);
 		goto fail_device_address;
 	}
+	/* Validate the HFI address before transferring secure buffer ownership. */
+	if ((dma_addr_t)(u32)iova != iova) {
+		dprintk(CVP_ERR, "iova(%pa) truncated to %#x", &iova, (u32)iova);
+		rc = -EINVAL;
+		goto fail_put_address;
+	}
+
 	/* Internal ARP buffers are physically contiguous and inaccessible to HLOS. */
 	if (flags & SMEM_SECURE) {
 		struct sg_table *table = mem->mapping_info.table;
@@ -343,9 +352,10 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags, int map_kernel,
 		};
 
 		if (!(flags & SMEM_NON_PIXEL) || map_kernel ||
-		    table->orig_nents != 1 || table->sgl->length < size) {
+		    !table || !table->sgl || table->orig_nents != 1 ||
+		    table->sgl->length < size) {
 			rc = -EINVAL;
-			goto fail_secure;
+			goto fail_put_address;
 		}
 		mem->protected_phys = sg_phys(table->sgl);
 		mem->protected_vmids = BIT_ULL(QCOM_SCM_VMID_HLOS);
@@ -354,45 +364,50 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags, int map_kernel,
 		pr_info("CVP_PROTECT: assign phys=%pa bytes=%zu iova=%pad vmids=%#llx rc=%d\n",
 			&mem->protected_phys, size, &iova, mem->protected_vmids, rc);
 		if (rc) {
+			mem->protected_phys = 0;
 			mem->protected_vmids = 0;
-			goto fail_secure;
+			goto fail_put_address;
 		}
-	}
-	mem->device_addr = (u32)iova;
-	if ((dma_addr_t)mem->device_addr != iova) {
-		dprintk(CVP_ERR, "iova(%pa) truncated to %#x",
-			&iova, mem->device_addr);
-		goto fail_device_address;
 	}
 
 	if (map_kernel) {
-		dma_buf_begin_cpu_access(dbuf, DMA_BIDIRECTIONAL);
-		{
-			struct iosys_map map;
-			if (dma_buf_vmap_unlocked(dbuf, &map) == 0)
-				mem->kvaddr = map.vaddr;
-		}
-		if (!mem->kvaddr) {
+		struct iosys_map map;
+
+		rc = dma_buf_begin_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+		if (rc)
+			goto fail_put_address;
+
+		rc = dma_buf_vmap_unlocked(dbuf, &map);
+		if (rc) {
 			dprintk(CVP_ERR,
-				"Failed to map shared mem in kernel\n");
-			rc = -EIO;
-			goto fail_map;
+				"Failed to map shared mem in kernel: %d\n", rc);
+			goto fail_cpu_access;
 		}
+
+		/* HFI queue accesses require system memory, not I/O memory. */
+		if (map.is_iomem) {
+			dma_buf_vunmap_unlocked(dbuf, &map);
+			rc = -EINVAL;
+			goto fail_cpu_access;
+		}
+		mem->kvaddr = map.vaddr;
 	}
 
+	mem->device_addr = (u32)iova;
 	dprintk(CVP_MEM,
 		"%s: dma_buf = %pK, device_addr = %x, size = %d, kvaddr = %pK, ion_flags = %#x, flags = %#lx\n",
 		__func__, mem->dma_buf, mem->device_addr, mem->size,
 		mem->kvaddr, mem->ion_flags, mem->flags);
 	return rc;
 
-fail_secure:
-	msm_dma_put_device_address(flags, &mem->mapping_info);
-fail_map:
-	if (map_kernel)
-		dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+fail_cpu_access:
+	dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+fail_put_address:
+	if (mem->mapping_info.attach)
+		msm_dma_put_device_address(flags, &mem->mapping_info);
 fail_device_address:
 	dma_buf_put(dbuf);
+	mem->dma_buf = NULL;
 fail_shared_mem_alloc:
 	return rc;
 }
