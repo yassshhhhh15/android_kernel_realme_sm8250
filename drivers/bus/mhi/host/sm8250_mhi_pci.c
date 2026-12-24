@@ -2900,6 +2900,10 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 	int err;
 
+	if (test_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status) ||
+	    test_bit(MHI_PCI_DEV_REMOVING, &mhi_pdev->status))
+		return 0;
+
 	if (!test_and_clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
 		return 0;
 

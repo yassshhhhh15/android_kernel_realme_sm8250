@@ -737,6 +737,9 @@ static void __iomem *dw_pcie_other_conf_map_bus(struct pci_bus *bus,
 	 * the system from triggering an SError if the link goes down
 	 * after this check is performed.
 	 */
+	if (READ_ONCE(pci->cfg_access_disabled))
+		return NULL;
+
 	if (!dw_pcie_link_up(pci))
 		return NULL;
 
@@ -823,6 +826,9 @@ void __iomem *dw_pcie_own_conf_map_bus(struct pci_bus *bus, unsigned int devfn, 
 	struct dw_pcie_rp *pp = bus->sysdata;
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 
+	if (READ_ONCE(pci->cfg_access_disabled))
+		return NULL;
+
 	if (PCI_SLOT(devfn) > 0)
 		return NULL;
 
@@ -836,6 +842,9 @@ static void __iomem *dw_pcie_ecam_conf_map_bus(struct pci_bus *bus, unsigned int
 	struct dw_pcie_rp *pp = cfg->priv;
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	unsigned int busn = bus->number;
+
+	if (READ_ONCE(pci->cfg_access_disabled))
+		return NULL;
 
 	if (busn > 0)
 		return pci_ecam_map_bus(bus, devfn, where);

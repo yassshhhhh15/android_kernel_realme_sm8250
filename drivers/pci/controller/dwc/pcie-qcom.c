@@ -1345,8 +1345,14 @@ static int qcom_pcie_post_init_2_9_0(struct qcom_pcie *pcie)
 
 static bool qcom_pcie_link_up(struct dw_pcie *pci)
 {
-	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
-	u16 val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+	u16 offset;
+	u16 val;
+
+	if (READ_ONCE(pci->cfg_access_disabled))
+		return false;
+
+	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
 
 	return val & PCI_EXP_LNKSTA_DLLLA;
 }
@@ -2106,6 +2112,8 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	 * like NVMe.
 	 */
 	if (!dw_pcie_link_up(pcie->pci)) {
+		WRITE_ONCE(pcie->pci->cfg_access_disabled, true);
+		smp_wmb();
 		qcom_pcie_host_deinit(&pcie->pci->pp);
 		pcie->suspended = true;
 	}
@@ -2152,6 +2160,8 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 		if (ret)
 			return ret;
 
+		WRITE_ONCE(pcie->pci->cfg_access_disabled, false);
+		smp_wmb();
 		pcie->suspended = false;
 	}
 
@@ -2322,6 +2332,9 @@ int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 	writel(val, pcie->parf + PARF_PHY_CTRL);
 	wmb();
 
+	WRITE_ONCE(pci->cfg_access_disabled, true);
+	smp_wmb();
+
 	qcom_pcie_phy_power_off(pcie);
 	pcie->cfg->ops->deinit(pcie);
 
@@ -2358,6 +2371,9 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 		mutex_unlock(&pcie->rc_lock);
 		return ret;
 	}
+
+	WRITE_ONCE(pci->cfg_access_disabled, false);
+	smp_wmb();
 
 	ret = dw_pcie_setup_rc(&pci->pp);
 	if (ret) {
@@ -2406,6 +2422,8 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 	return 0;
 
 err_deinit:
+	WRITE_ONCE(pci->cfg_access_disabled, true);
+	smp_wmb();
 	qcom_ep_reset_assert(pcie);
 	writel(readl(pcie->parf + PARF_PHY_CTRL) | PHY_TEST_PWR_DOWN,
 	       pcie->parf + PARF_PHY_CTRL);
