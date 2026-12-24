@@ -765,9 +765,8 @@ static u32 cam_legacy_read_chipid(struct cam_sensor_ctrl_t *s_ctrl)
 	struct cam_camera_slave_info *slave = &s_ctrl->sensordata->slave_info;
 	struct camera_io_master *io = &s_ctrl->io_master_info;
 	struct cam_sensor_cci_client eeprom;
-	enum camera_sensor_i2c_type data_type = s_ctrl->sensor_probe_data_type;
 	u32 high, low, chipid, version, vcm;
-	int rc;
+	int rc, retry;
 
 	if (slave->sensor_id == 0x5035) {
 		rc = camera_io_dev_read(io, 0xf0, &high, CAMERA_SENSOR_I2C_TYPE_BYTE,
@@ -779,14 +778,39 @@ static u32 cam_legacy_read_chipid(struct cam_sensor_ctrl_t *s_ctrl)
 		return rc ? 0 : ((high & 0xff) << 8) | (low & 0xff);
 	}
 
-	/* Stock 4.19 reads the full 16-bit IMX615/616 ID at the probe address. */
-	if (slave->sensor_id == 0x0615 || slave->sensor_id == 0x0616)
-		data_type = CAMERA_SENSOR_I2C_TYPE_WORD;
-
-	rc = camera_io_dev_read(io, slave->sensor_id_reg_addr, &chipid,
-		s_ctrl->sensor_probe_addr_type, data_type, false);
-	if (rc)
+	/*
+	 * Stock 4.19 ignores the data type in the probe command and always
+	 * reads a 16-bit ID, trying up to three times while it reads as zero.
+	 * The 4.19 HAL asks for a byte on some sensors (IMX471, 0x2b), which
+	 * would only return the high half of the ID.
+	 */
+	for (retry = 0, chipid = 0; retry < 3 && !chipid; retry++) {
+		rc = camera_io_dev_read(io, slave->sensor_id_reg_addr, &chipid,
+			s_ctrl->sensor_probe_addr_type,
+			CAMERA_SENSOR_I2C_TYPE_WORD, false);
+		if (rc)
+			chipid = 0;
+	}
+	if (!chipid)
 		return 0;
+
+	/*
+	 * Both OV64B modules report 0x5664; like stock, tell them apart by the
+	 * VCM ID in the module EEPROM.
+	 */
+	if (slave->sensor_id == 0x5a64 || slave->sensor_id == 0x6b64) {
+		if (io->master_type != CCI_MASTER || !io->cci_client)
+			return 0;
+		eeprom = *io->cci_client;
+		eeprom.sid = 0xa0 >> 1;
+		rc = cam_cci_i2c_read(&eeprom, 0x0a, &vcm,
+			CAMERA_SENSOR_I2C_TYPE_WORD,
+			CAMERA_SENSOR_I2C_TYPE_BYTE, false);
+		CAM_INFO(CAM_SENSOR, "OV64B id 0x%x, module VCM id 0x%x rc %d",
+			chipid, rc ? 0 : vcm, rc);
+		return (!rc && vcm == 0xea) ? 0x5a64 : 0x6b64;
+	}
+
 	if (slave->sensor_id != 0x766 && slave->sensor_id != 0x766e &&
 	    slave->sensor_id != 0x766f)
 		return chipid;
