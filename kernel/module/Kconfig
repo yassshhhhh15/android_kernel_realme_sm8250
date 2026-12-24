@@ -450,6 +450,18 @@ config MODULE_ALLOW_MISSING_NAMESPACE_IMPORTS
 
 	  If unsure, say N.
 
+config MODULE_LATE_RAMDISK
+	bool "Load modules from the ramdisk once /data is mounted"
+	depends on BLK_DEV_INITRD
+	help
+	  Read the modules listed in /late_modules/modules.list of the
+	  ramdisk (the one linked into the kernel or the bootloader's) at
+	  boot and load them when init has mounted /data. This is for
+	  out-of-tree drivers that need firmware from later mounted
+	  partitions, on systems without another way to load them.
+
+	  Without that file nothing happens. If unsure, say N.
+
 config MODPROBE_PATH
 	string "Path to modprobe binary"
 	default "/sbin/modprobe"

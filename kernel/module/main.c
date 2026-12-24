@@ -2512,6 +2512,9 @@ out:
 	return err;
 }
 
+/* load_module() flag, never set from user space: uargs is a kernel string */
+#define MODULE_INIT_KERNEL_ARGS		(1 << 30)
+
 static void free_copy(struct load_info *info, int flags)
 {
 	if (flags & MODULE_INIT_COMPRESSED_FILE)
@@ -3515,7 +3518,13 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	flush_module_icache(mod);
 
 	/* Now copy in args */
-	mod->args = strndup_user(uargs, ~0UL >> 1);
+	if (flags & MODULE_INIT_KERNEL_ARGS) {
+		mod->args = kstrdup((const char __force *)uargs, GFP_KERNEL);
+		if (!mod->args)
+			mod->args = ERR_PTR(-ENOMEM);
+	} else {
+		mod->args = strndup_user(uargs, ~0UL >> 1);
+	}
 	if (IS_ERR(mod->args)) {
 		err = PTR_ERR(mod->args);
 		goto free_arch_cleanup;
@@ -3626,6 +3635,20 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	free_copy(info, flags);
 	return err;
 }
+
+#ifdef CONFIG_MODULE_LATE_RAMDISK
+/*
+ * Load a module from a vmalloc()ed kernel buffer, with parameters from the
+ * kernel. The buffer is always freed.
+ */
+int load_module_from_buffer(void *buf, unsigned long len, const char *args)
+{
+	struct load_info info = { .hdr = buf, .len = len };
+
+	return load_module(&info, (const char __force __user *)args,
+			   MODULE_INIT_KERNEL_ARGS);
+}
+#endif
 
 SYSCALL_DEFINE3(init_module, void __user *, umod,
 		unsigned long, len, const char __user *, uargs)
