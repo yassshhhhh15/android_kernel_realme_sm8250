@@ -1779,27 +1779,31 @@ static void zoneinfo_show_print(struct seq_file *m, pg_data_t *pgdat,
 				   pages);
 		}
 	}
+	/*
+	 * Vendor lmkd builds read "pages free" to "managed" with one sscanf()
+	 * in the order of older kernels, so keep newer fields behind those.
+	 */
 	seq_printf(m,
 		   "\n  pages free     %lu"
-		   "\n        boost    %lu"
 		   "\n        min      %lu"
 		   "\n        low      %lu"
 		   "\n        high     %lu"
-		   "\n        promo    %lu"
 		   "\n        spanned  %lu"
 		   "\n        present  %lu"
 		   "\n        managed  %lu"
-		   "\n        cma      %lu",
+		   "\n        cma      %lu"
+		   "\n        boost    %lu"
+		   "\n        promo    %lu",
 		   __page_size_count(zone_page_state(zone, NR_FREE_PAGES)),
-		   __page_size_count(zone->watermark_boost),
 		   __page_size_count(min_wmark_pages(zone)),
 		   __page_size_count(low_wmark_pages(zone)),
 		   __page_size_count(high_wmark_pages(zone)),
-		   __page_size_count(promo_wmark_pages(zone)),
 		   __page_size_count(zone->spanned_pages),
 		   __page_size_count(zone->present_pages),
 		   __page_size_count(zone_managed_pages(zone)),
-		   __page_size_count(zone_cma_pages(zone)));
+		   __page_size_count(zone_cma_pages(zone)),
+		   __page_size_count(zone->watermark_boost),
+		   __page_size_count(promo_wmark_pages(zone)));
 
 	seq_printf(m,
 		   "\n        protection: (%lu",
