@@ -1238,14 +1238,19 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 
-	mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
-
-	if (destroy_device)
+	/*
+	 * When keeping MHI devices across suspend (mhi_power_down_keep_dev),
+	 * emitting a KOBJ_CHANGE uevent activates the NETLINK wakeup source
+	 * and aborts dpm_suspend_late() in an endless loop.
+	 */
+	if (destroy_device) {
+		mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
 		mhi_queue_state_transition(mhi_cntrl,
 					   DEV_ST_TRANSITION_DISABLE_DESTROY_DEVICE);
-	else
+	} else {
 		mhi_queue_state_transition(mhi_cntrl,
 					   DEV_ST_TRANSITION_DISABLE);
+	}
 
 	/* Wait for shutdown to complete */
 	flush_work(&mhi_cntrl->st_worker);
