@@ -631,6 +631,11 @@ static void ath11k_pci_aspm_disable(struct ath11k_pci *ab_pci)
 
 static void ath11k_pci_aspm_restore(struct ath11k_pci *ab_pci)
 {
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		clear_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags);
+		return;
+	}
+
 	if (test_and_clear_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags))
 		pcie_capability_clear_and_set_word(ab_pci->pdev, PCI_EXP_LNKCTL,
 						   PCI_EXP_LNKCTL_ASPMC,
@@ -873,8 +878,21 @@ static int ath11k_pci_hif_suspend(struct ath11k_base *ab)
 static int ath11k_pci_hif_resume(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ar_pci = ath11k_pci_priv(ab);
+	int ret;
 
-	return ath11k_mhi_resume(ar_pci);
+	ret = ath11k_mhi_resume(ar_pci);
+	if (ret)
+		return ret;
+
+	if (!ab->hw_params.static_window_map) {
+		spin_lock_bh(&ar_pci->window_lock);
+		ar_pci->register_window = ~0U;
+		spin_unlock_bh(&ar_pci->window_lock);
+	} else {
+		ath11k_pci_select_static_window(ar_pci);
+	}
+
+	return 0;
 }
 
 static void ath11k_pci_hif_ce_irq_enable(struct ath11k_base *ab)
@@ -1011,13 +1029,58 @@ static void ath11k_pci_unregister_wlan_dev(void)
 	}
 }
 
+static void ath11k_pci_cache_sm8250_fw(struct ath11k_pci *ab_pci,
+				       const struct firmware *amss_fw)
+{
+	struct ath11k_base *ab = ab_pci->ab;
+	const struct firmware *m3_fw, *bdf_fw;
+
+	if (!of_machine_is_compatible("qcom,sm8250") ||
+	    ab->hw_rev != ATH11K_HW_QCA6390_HW20) {
+		release_firmware(amss_fw);
+		return;
+	}
+
+	if (amss_fw && !ab->fw.amss_fw) {
+		ab->fw.amss_fw = amss_fw;
+		ab->fw.amss_data = amss_fw->data;
+		ab->fw.amss_len = amss_fw->size;
+		if (ab_pci->mhi_ctrl) {
+			ab_pci->mhi_ctrl->fw_data = amss_fw->data;
+			ab_pci->mhi_ctrl->fw_sz = amss_fw->size;
+			ab_pci->mhi_ctrl->fw_image = NULL;
+		}
+	} else {
+		release_firmware(amss_fw);
+	}
+
+	if (!ab->fw.m3_fw) {
+		m3_fw = ath11k_core_firmware_request(ab, ATH11K_M3_FILE);
+		if (!IS_ERR(m3_fw)) {
+			ab->fw.m3_fw = m3_fw;
+			ab->fw.m3_data = m3_fw->data;
+			ab->fw.m3_len = m3_fw->size;
+		}
+	}
+
+	if (!ab->fw.bdf_fw) {
+		bdf_fw = ath11k_core_firmware_request(ab, ATH11K_DEFAULT_BOARD_FILE);
+		if (!IS_ERR(bdf_fw))
+			ab->fw.bdf_fw = bdf_fw;
+	}
+
+	ath11k_info(ab, "cached SM8250 firmware in RAM (amss=%zu m3=%zu bdf=%zu)\n",
+		    ab->fw.amss_len, ab->fw.m3_len,
+		    ab->fw.bdf_fw ? ab->fw.bdf_fw->size : 0);
+}
+
 static void ath11k_pci_delayed_core_init(struct work_struct *work)
 {
 	struct ath11k_pci *ab_pci = container_of(to_delayed_work(work),
 						 struct ath11k_pci,
 						 delayed_init_work);
 	struct ath11k_base *ab = ab_pci->ab;
-	const struct firmware *fw;
+	const struct firmware *fw = NULL;
 	int ret;
 
 	if (test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
@@ -1030,7 +1093,7 @@ static void ath11k_pci_delayed_core_init(struct work_struct *work)
 		return;
 	}
 	if (!ret)
-		release_firmware(fw);
+		ath11k_pci_cache_sm8250_fw(ab_pci, fw);
 
 	ret = ath11k_core_init(ab);
 	if (ret) {
@@ -1237,9 +1300,11 @@ unsupported_wcn6855_soc:
 			  ath11k_pci_delayed_core_init);
 
 	if (of_machine_is_compatible("qcom,sm8250") && ab_pci->amss_path[0]) {
-		const struct firmware *fw;
+		const struct firmware *fw = NULL;
+		int fw_ret;
 
-		if (firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev) == -ENOENT) {
+		fw_ret = firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev);
+		if (fw_ret == -ENOENT) {
 			ath11k_info(ab, "deferring core init until %s is mounted\n",
 				    ab_pci->amss_path);
 			ab_pci->delayed_init_deadline =
@@ -1248,7 +1313,8 @@ unsupported_wcn6855_soc:
 					      msecs_to_jiffies(1000));
 			return 0;
 		}
-		release_firmware(fw);
+		if (!fw_ret)
+			ath11k_pci_cache_sm8250_fw(ab_pci, fw);
 	}
 
 	ret = ath11k_core_init(ab);

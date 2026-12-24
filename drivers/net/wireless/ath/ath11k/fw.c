@@ -167,5 +167,12 @@ out:
 void ath11k_fw_destroy(struct ath11k_base *ab)
 {
 	release_firmware(ab->fw.fw);
+	ab->fw.fw = NULL;
+	release_firmware(ab->fw.amss_fw);
+	ab->fw.amss_fw = NULL;
+	release_firmware(ab->fw.m3_fw);
+	ab->fw.m3_fw = NULL;
+	release_firmware(ab->fw.bdf_fw);
+	ab->fw.bdf_fw = NULL;
 }
 EXPORT_SYMBOL(ath11k_fw_destroy);

@@ -1053,6 +1053,9 @@ struct ath11k_base {
 		u32 api_version;
 
 		const struct firmware *fw;
+		const struct firmware *amss_fw;
+		const struct firmware *m3_fw;
+		const struct firmware *bdf_fw;
 		const u8 *amss_data;
 		size_t amss_len;
 		const u8 *m3_data;
