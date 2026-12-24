@@ -3222,6 +3222,13 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 			    arvif->vdev_id, ret);
 
 	ath11k_mac_11d_scan_stop_all(ar->ab);
+
+	/*
+	 * Without this the firmware sends nothing while the station is idle,
+	 * and some APs drop it. ath11k_mac_vif_set_keepalive() logs a failure.
+	 */
+	ath11k_mac_vif_set_keepalive(arvif, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+				     WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
 }
 
 static void ath11k_bss_disassoc(struct ieee80211_hw *hw,
