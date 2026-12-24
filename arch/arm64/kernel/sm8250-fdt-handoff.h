@@ -223,6 +223,30 @@ static int __init sm8250_rename_node(void *fdt, const char *old_path,
 	return 0;
 }
 
+/*
+ * The merged stock tree keeps the project list of the base DTB; which overlay
+ * was applied only shows in what the overlay changed.  Boards that need it
+ * repeat the stock compass calibration in their sm8250-ssc node.
+ */
+static bool __init sm8250_calibration_matches(const void *stock,
+					      const void *stage)
+{
+	const void *stock_cal, *stage_cal;
+	int stock_node, stage_node, stock_len, stage_len;
+
+	stock_node = fdt_path_offset(stock, "/soc/oplus_sensor/msensor@1");
+	stage_node = fdt_path_offset(stage, "/sm8250-ssc");
+	if (stock_node < 0 || stage_node < 0)
+		return false;
+
+	stock_cal = fdt_getprop(stock, stock_node, "soft-mag-parameter",
+				&stock_len);
+	stage_cal = fdt_getprop(stage, stage_node, "oplus,soft-mag-parameter",
+				&stage_len);
+	return stock_cal && stage_cal && stock_len == stage_len &&
+	       !memcmp(stock_cal, stage_cal, stock_len);
+}
+
 static int __init sm8250_prepare_fdt(void *dst, size_t capacity,
 				     const void *stock, size_t stock_size,
 				     u32 *out_project)
@@ -243,11 +267,34 @@ static int __init sm8250_prepare_fdt(void *dst, size_t capacity,
 		return -FDT_ERR_BADVALUE;
 
 	stock_proj = fdt_getprop(stock, 0, "oplus,dtsi_no", &len);
-	if (!stock_proj || len != sizeof(*stock_proj))
+	if (!stock_proj || len < (int)sizeof(*stock_proj) ||
+	    len % sizeof(*stock_proj))
 		return -FDT_ERR_BADVALUE;
-	proj_val = fdt32_ld(stock_proj);
 
-	stage = sm8250_find_stage_dtb(proj_val, &stage_size);
+	/*
+	 * One stock base DTB can serve several projects (e.g. 0x5477, 0x54e5).
+	 * Take the one with the calibration of this phone, else the first.
+	 */
+	stage = NULL;
+	proj_val = 0;
+	for (i = 0; i < len / (int)sizeof(*stock_proj); i++) {
+		u32 project = fdt32_ld(stock_proj + i);
+		const void *dtb;
+		size_t size;
+		bool match;
+
+		dtb = sm8250_find_stage_dtb(project, &size);
+		if (!dtb)
+			continue;
+		match = sm8250_calibration_matches(stock, dtb);
+		if (stage && !match)
+			continue;
+		stage = dtb;
+		stage_size = size;
+		proj_val = project;
+		if (match)
+			break;
+	}
 	if (!stage)
 		return -FDT_ERR_NOTFOUND;
 
