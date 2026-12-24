@@ -135,12 +135,15 @@ int msm_cvp_map_buf_dsp(struct msm_cvp_inst *inst, struct cvp_kmd_buffer *buf)
 	}
 
 	cbuf = kmem_cache_zalloc(cvp_driver->buf_cache, GFP_KERNEL);
-	if (!cbuf)
+	if (!cbuf) {
+		msm_cvp_smem_put_dma_buf(dma_buf);
 		return -ENOMEM;
+	}
 
 	smem = kmem_cache_zalloc(cvp_driver->smem_cache, GFP_KERNEL);
 	if (!smem) {
 		kmem_cache_free(cvp_driver->buf_cache, cbuf);
+		msm_cvp_smem_put_dma_buf(dma_buf);
 		return -ENOMEM;
 	}
 
@@ -183,10 +186,9 @@ int msm_cvp_map_buf_dsp(struct msm_cvp_inst *inst, struct cvp_kmd_buffer *buf)
 	return rc;
 
 exit:
-	if (smem->device_addr) {
+	if (smem->mapping_info.attach)
 		msm_cvp_unmap_smem(inst, smem, "unmap dsp");
-		msm_cvp_smem_put_dma_buf(smem->dma_buf);
-	}
+	msm_cvp_smem_put_dma_buf(dma_buf);
 	kmem_cache_free(cvp_driver->buf_cache, cbuf);
 	cbuf = NULL;
 	kmem_cache_free(cvp_driver->smem_cache, smem);
@@ -375,8 +377,10 @@ static struct msm_cvp_smem *msm_cvp_session_get_smem(struct msm_cvp_inst *inst,
 	if (!smem) {
 		found = 0;
 		smem = kmem_cache_zalloc(cvp_driver->smem_cache, GFP_KERNEL);
-		if (!smem)
+		if (!smem) {
+			msm_cvp_smem_put_dma_buf(dma_buf);
 			return NULL;
+		}
 
 		smem->dma_buf = dma_buf;
 		smem->bitmap_index = MAX_DMABUF_NUMS;
