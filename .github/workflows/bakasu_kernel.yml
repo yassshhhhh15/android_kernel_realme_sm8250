@@ -1,0 +1,156 @@
+name: Build Aurora with BakaSU
+
+on:
+  push:
+    branches: [ cos17-4.19.y-cip ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout kernel source
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt update
+        sudo apt install -y \
+          bc bison build-essential ccache flex git \
+          libssl-dev libelf-dev lld llvm \
+          python3 python-is-python3 \
+          zip unzip cpio rsync curl gawk \
+          gcc g++ \
+          binutils-aarch64-linux-gnu
+
+    - name: Clone Clang 23
+      run: |
+        git clone --depth=1 https://gitlab.com/yassshhhhh15/clang-23.git tc
+
+    - name: Setup BakaSU
+      run: |
+        curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
+
+    - name: Setup NoMount
+      run: |
+        curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | bash
+
+    - name: Setup Baseband-guard
+      run: |
+        curl -LSs "https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh" | bash
+
+    - name: Configure BakaSU, SUSFS, NoMount and Baseband-guard
+      run: |
+        cat >> arch/arm64/configs/vendor/kona-perf_defconfig << 'EOF'
+
+        # BakaSU with SUSFS
+        CONFIG_KSU_SUSFS=y
+
+        # NoMount
+        CONFIG_NOMOUNT=y
+
+        # Baseband-guard, CONFIG_LSM is the default list with it added
+        CONFIG_BBG=y
+        CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,selinux,smack,tomoyo,apparmor,bpf,baseband_guard"
+        EOF
+
+    - name: Restore compiler caches
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/ccache
+          out/.thinlto-cache
+        key: build-bakasu-${{ github.run_id }}
+        restore-keys: build-bakasu-
+
+    - name: Build & Package Kernel
+      run: |
+        echo "Cloning AnyKernel..."
+        git clone --filter=blob:none --depth=1 https://github.com/yassshhhhh15/AnyKernel3.git anykernel
+
+        DT=$(date +"%Y%m%d-%H%M")
+        CONFIG=vendor/kona-perf_defconfig
+
+        export ARCH=arm64
+        export OUT_DIR=$(pwd)/out
+        export CROSS_COMPILE=$(pwd)/tc/aarch64-linux-android-4.9/bin/aarch64-linux-android-
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+
+        # Run clang through ccache. The toolchain is a fresh clone every time,
+        # so identify it by commit instead of by mtime.
+        mkdir -p ccache-bin
+        ln -sf "$(command -v ccache)" ccache-bin/clang
+        ln -sf "$(command -v ccache)" ccache-bin/clang++
+        export CCACHE_COMPILERCHECK="string:$(git -C tc rev-parse HEAD)"
+        export CCACHE_MAXSIZE=2G
+
+        export PATH="$(pwd)/ccache-bin:$(pwd)/tc/clang/bin:$PATH"
+
+        export CC=clang
+        export HOSTCC=clang
+        export HOSTCXX=clang++
+
+        compile() {
+          echo "Compiling kernel..."
+
+          make O=${OUT_DIR} \
+            ARCH=${ARCH} \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=${CROSS_COMPILE} \
+            CC=${CC} \
+            LD=ld.lld \
+            AR=llvm-ar \
+            HOSTCC=${HOSTCC} \
+            HOSTCXX=${HOSTCXX} \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            ${CONFIG}
+
+          for opt in LTO_CLANG CFI_CLANG; do
+            if ! grep -q "^CONFIG_${opt}=y" ${OUT_DIR}/.config; then
+              echo "${opt} was dropped from the config"
+              exit 1
+            fi
+          done
+
+          make O=${OUT_DIR} \
+            ARCH=${ARCH} \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=${CROSS_COMPILE} \
+            CC=${CC} \
+            LD=ld.lld \
+            AR=llvm-ar \
+            HOSTCC=${HOSTCC} \
+            HOSTCXX=${HOSTCXX} \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            -j$(nproc)
+        }
+
+        package() {
+          echo "Packaging kernel..."
+
+          cp out/arch/arm64/boot/Image anykernel/
+          cp out/arch/arm64/boot/dtbo.img anykernel/
+          cp out/arch/arm64/boot/dtb anykernel/
+
+          cd anykernel
+          zip -r9 Aurora-COS17-${DT}.zip *
+        }
+
+        ccache -z
+        compile
+        ccache -s
+        du -sh out/.thinlto-cache
+        package
+
+    - name: Upload flashable zip
+      uses: actions/upload-artifact@v4
+      with:
+        name: Aurora-COS17-BakaSU
+        path: anykernel/*.zip
