@@ -1,0 +1,38 @@
+# Native SM8250 Linux 6.18 vendor orchestration (zero KSU dependency).
+# Installed at /vendor/etc/init/init.sm8250-6.18.rc (auto-loaded by init;
+# no init.qcom.rc import required).
+#
+# Strict 6.18-only gating (100% no-op on 5.15 / 4.19):
+#   1. /vendor/bin/vendor_modprobe_618.sh checks /proc/version for 'Linux version 6.18.*'.
+#   2. Property triggers check ro.boot.sm8250_kernel=6.18 (bootloader_prop, readable
+#      by vendor_init per plat_property_contexts:1087 & plat_sepolicy.cil:25141),
+#      provided by 6.18 boot cmdline 'androidboot.sm8250_kernel=6.18'.
+#   3. Goodix unlocked calibration is handled via boot cmdline
+#      'androidboot.vbmeta.device_state=unlocked' (spoofed back to locked at
+#      boot_completed=1 by ROM's init.xeu.ext.rc / fake_verified_boot.sh).
+
+service sm8250_618_modules /vendor/bin/vendor_modprobe_618.sh -a -d /vendor/lib/modules/6.18 msm-vidc camera
+    disabled
+    oneshot
+    seclabel u:r:vendor_modprobe:s0
+
+on post-fs-data
+    # Load 6.18 DLKMs before 'on boot' / class_start hal so camera & video HALs
+    # see /dev/video*, /dev/media*, /dev/v4l-subdev* (labeled by ueventd) on first launch.
+    exec_start sm8250_618_modules
+
+on post-fs-data && property:ro.boot.sm8250_kernel=6.18
+    # Allowed directly in vendor_init via vendor_sensors_prop (no shell / AVC).
+    setprop persist.vendor.sensors.allow_non_default_discovery true
+
+on boot && property:ro.boot.sm8250_kernel=6.18
+    # Linux 6.18 built-in qrtr_ns owns QRTR control port; stop redundant userspace daemon.
+    stop vendor.qrtr-ns
+    # Idempotent safeguards (no-op if already started by early_hal / hal).
+    start vendor.sensors
+    start vendor.sensors-hal-2-0-multihal
+
+# Catch any race where class_start core launches vendor.qrtr-ns after the 'on boot' action above.
+# init.svc.* is init_service_status_prop (readable by domain per plat_sepolicy.cil:25216).
+on property:init.svc.vendor.qrtr-ns=running && property:ro.boot.sm8250_kernel=6.18
+    stop vendor.qrtr-ns
