@@ -1255,9 +1255,40 @@
 		drive-strength = <8>;
 		bias-disable;
 	};
+
+	qup_uart6_sleep_cts: qup-uart6-sleep-cts-state {
+		pins = "gpio16";
+		function = "gpio";
+		bias-bus-hold;
+	};
+
+	qup_uart6_sleep_rts: qup-uart6-sleep-rts-state {
+		pins = "gpio17";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	qup_uart6_sleep_tx: qup-uart6-sleep-tx-state {
+		pins = "gpio18";
+		function = "gpio";
+		bias-pull-up;
+	};
+
+	qup_uart6_sleep_rx: qup-uart6-sleep-rx-state {
+		pins = "gpio19";
+		function = "gpio";
+		bias-pull-up;
+	};
 };
 
 &uart6 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 607 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 19 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_uart6_default>;
+	pinctrl-1 = <&qup_uart6_sleep_cts>, <&qup_uart6_sleep_rts>,
+		    <&qup_uart6_sleep_tx>, <&qup_uart6_sleep_rx>;
 	status = "okay";
 };
 

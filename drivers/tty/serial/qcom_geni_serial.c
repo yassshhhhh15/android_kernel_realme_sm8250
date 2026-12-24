@@ -9,6 +9,9 @@
 
 #include <linux/clk.h>
 #include <linux/console.h>
+#include <linux/delay.h>
+#include <linux/mutex.h>
+#include <linux/workqueue.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
@@ -141,6 +144,16 @@ struct qcom_geni_serial_port {
 	bool rx_tx_swap;
 	bool cts_rts_swap;
 
+	struct mutex pm_lock;
+	struct work_struct wakeup_work;
+	struct delayed_work wakeup_timeout_work;
+	atomic_t wakeup_irq_en;
+	bool clk_off;
+	bool wakeup_armed;
+	bool port_open;
+	bool hal_voted_on;
+	bool suspended_while_clk_off;
+
 	struct qcom_geni_private_data private_data;
 	const struct qcom_geni_device_data *dev_data;
 };
@@ -154,6 +167,7 @@ static void qcom_geni_serial_stop_tx_dma(struct uart_port *uport);
 static void __qcom_geni_serial_cancel_tx_cmd(struct uart_port *uport);
 static void qcom_geni_serial_cancel_tx_cmd(struct uart_port *uport);
 static int qcom_geni_serial_port_setup(struct uart_port *uport);
+static int qcom_geni_serial_pm_wake(struct qcom_geni_serial_port *port);
 
 static inline struct qcom_geni_serial_port *to_dev_port(struct uart_port *uport)
 {
@@ -221,7 +235,7 @@ static unsigned int qcom_geni_serial_get_mctrl(struct uart_port *uport)
 	unsigned int mctrl = TIOCM_DSR | TIOCM_CAR;
 	u32 geni_ios;
 
-	if (uart_console(uport)) {
+	if (uart_console(uport) || READ_ONCE(to_dev_port(uport)->clk_off)) {
 		mctrl |= TIOCM_CTS;
 	} else {
 		geni_ios = readl(uport->membase + SE_GENI_IOS);
@@ -238,7 +252,7 @@ static void qcom_geni_serial_set_mctrl(struct uart_port *uport,
 	u32 uart_manual_rfr = 0;
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
 
-	if (uart_console(uport))
+	if (uart_console(uport) || READ_ONCE(port->clk_off))
 		return;
 
 	if (mctrl & TIOCM_LOOP)
@@ -626,6 +640,8 @@ static void handle_rx_uart(struct uart_port *uport, u32 bytes)
 
 static unsigned int qcom_geni_serial_tx_empty(struct uart_port *uport)
 {
+	if (READ_ONCE(to_dev_port(uport)->clk_off))
+		return TIOCSER_TEMT;
 	return !readl(uport->membase + SE_GENI_TX_FIFO_STATUS);
 }
 
@@ -641,6 +657,9 @@ static void qcom_geni_serial_flush_buffer_dma(struct uart_port *uport)
 static void qcom_geni_serial_stop_tx_dma(struct uart_port *uport)
 {
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
+
+	if (READ_ONCE(port->clk_off))
+		return;
 
 	if (qcom_geni_serial_main_active(uport))
 		__qcom_geni_serial_cancel_tx_cmd(uport);
@@ -666,6 +685,11 @@ static void qcom_geni_serial_start_tx_dma(struct uart_port *uport)
 	unsigned int xmit_size;
 	u8 *tail;
 	int ret;
+
+	if (READ_ONCE(port->clk_off)) {
+		schedule_work(&port->wakeup_work);
+		return;
+	}
 
 	if (port->tx_dma_addr)
 		return;
@@ -1165,6 +1189,18 @@ static int setup_fifos(struct qcom_geni_serial_port *port)
 
 static void qcom_geni_serial_shutdown(struct uart_port *uport)
 {
+	struct qcom_geni_serial_port *port = to_dev_port(uport);
+
+	if (!uart_console(uport)) {
+		cancel_work_sync(&port->wakeup_work);
+		cancel_delayed_work_sync(&port->wakeup_timeout_work);
+		qcom_geni_serial_pm_wake(port);
+		mutex_lock(&port->pm_lock);
+		port->port_open = false;
+		port->hal_voted_on = false;
+		mutex_unlock(&port->pm_lock);
+	}
+
 	disable_irq(uport->irq);
 
 	uart_port_lock_irq(uport);
@@ -1265,6 +1301,13 @@ static int qcom_geni_serial_startup(struct uart_port *uport)
 
 	enable_irq(uport->irq);
 
+	if (!uart_console(uport)) {
+		mutex_lock(&port->pm_lock);
+		port->port_open = true;
+		port->hal_voted_on = true;
+		mutex_unlock(&port->pm_lock);
+	}
+
 	return 0;
 }
 
@@ -1337,6 +1380,9 @@ static void qcom_geni_serial_set_termios(struct uart_port *uport,
 	u32 rx_parity_cfg;
 	u32 stop_bit_len;
 	int ret = 0;
+
+	if (!uart_console(uport))
+		qcom_geni_serial_pm_wake(port);
 
 	/* baud rate */
 	baud = uart_get_baud_rate(uport, termios, old, 300, 8000000);
@@ -1665,20 +1711,180 @@ static int geni_serial_resource_init(struct qcom_geni_serial_port *port)
 	return 0;
 }
 
+static void qcom_geni_serial_disarm_wakeup_locked(struct qcom_geni_serial_port *port)
+{
+	if (!port->wakeup_armed)
+		return;
+	irq_set_irq_wake(port->wakeup_irq, 0);
+	if (atomic_xchg(&port->wakeup_irq_en, 0))
+		disable_irq(port->wakeup_irq);
+	port->wakeup_armed = false;
+}
+
+static int qcom_geni_serial_pm_wake_locked(struct qcom_geni_serial_port *port)
+{
+	struct uart_port *uport = &port->uport;
+	struct tty_port *tport;
+	int ret;
+
+	if (!port->clk_off)
+		return 0;
+
+	qcom_geni_serial_disarm_wakeup_locked(port);
+
+	ret = geni_serial_resources_on(uport);
+	if (ret) {
+		dev_err(uport->dev, "IBS wake resources_on failed: %d\n", ret);
+		return ret;
+	}
+
+	uart_port_lock_irq(uport);
+	WRITE_ONCE(port->clk_off, false);
+	if (port->port_open) {
+		qcom_geni_serial_start_rx(uport);
+		tport = uport->state ? &uport->state->port : NULL;
+		if (tport && !kfifo_is_empty(&tport->xmit_fifo))
+			qcom_geni_serial_start_tx_dma(uport);
+	}
+	uart_port_unlock_irq(uport);
+
+	if (port->port_open)
+		enable_irq(uport->irq);
+
+	return 0;
+}
+
+static int qcom_geni_serial_pm_wake(struct qcom_geni_serial_port *port)
+{
+	int ret;
+
+	mutex_lock(&port->pm_lock);
+	ret = qcom_geni_serial_pm_wake_locked(port);
+	mutex_unlock(&port->pm_lock);
+	return ret;
+}
+
+static int qcom_geni_serial_pm_sleep_locked(struct qcom_geni_serial_port *port)
+{
+	struct uart_port *uport = &port->uport;
+	struct tty_port *tport;
+	int tries, ret;
+
+	if (port->clk_off || !port->port_open || port->wakeup_irq <= 0)
+		return 0;
+
+	for (tries = 0; tries < 20; tries++) {
+		bool tx_busy;
+
+		uart_port_lock_irq(uport);
+		tport = uport->state ? &uport->state->port : NULL;
+		tx_busy = port->tx_dma_addr ||
+			  (tport && !kfifo_is_empty(&tport->xmit_fifo)) ||
+			  !qcom_geni_serial_tx_empty(uport);
+		uart_port_unlock_irq(uport);
+		if (!tx_busy)
+			break;
+		usleep_range(1000, 1500);
+	}
+
+	disable_irq(uport->irq);
+	uart_port_lock_irq(uport);
+	tport = uport->state ? &uport->state->port : NULL;
+	if (port->tx_dma_addr ||
+	    (tport && !kfifo_is_empty(&tport->xmit_fifo)) ||
+	    !qcom_geni_serial_tx_empty(uport)) {
+		uart_port_unlock_irq(uport);
+		enable_irq(uport->irq);
+		return -EAGAIN;
+	}
+	qcom_geni_serial_stop_rx_dma(uport);
+	qcom_geni_serial_stop_tx_dma(uport);
+	WRITE_ONCE(port->clk_off, true);
+	uart_port_unlock_irq(uport);
+
+	ret = geni_serial_resources_off(uport);
+	if (ret) {
+		dev_err(uport->dev, "IBS sleep resources_off failed: %d\n", ret);
+		WRITE_ONCE(port->clk_off, false);
+		uart_port_lock_irq(uport);
+		qcom_geni_serial_start_rx(uport);
+		uart_port_unlock_irq(uport);
+		enable_irq(uport->irq);
+		return ret;
+	}
+
+	atomic_set(&port->wakeup_irq_en, 1);
+	enable_irq(port->wakeup_irq);
+	irq_set_irq_wake(port->wakeup_irq, 1);
+	port->wakeup_armed = true;
+	return 0;
+}
+
+static irqreturn_t qcom_geni_serial_wakeup_isr(int irq, void *dev)
+{
+	struct qcom_geni_serial_port *port = dev;
+
+	if (atomic_xchg(&port->wakeup_irq_en, 0))
+		disable_irq_nosync(port->wakeup_irq);
+	pm_wakeup_event(port->uport.dev, 2000);
+	schedule_work(&port->wakeup_work);
+	return IRQ_HANDLED;
+}
+
+static void qcom_geni_serial_wakeup_work_fn(struct work_struct *work)
+{
+	struct qcom_geni_serial_port *port =
+		container_of(work, struct qcom_geni_serial_port, wakeup_work);
+
+	mutex_lock(&port->pm_lock);
+	if (port->port_open && port->clk_off) {
+		if (!qcom_geni_serial_pm_wake_locked(port) && !port->hal_voted_on)
+			mod_delayed_work(system_wq, &port->wakeup_timeout_work,
+					 msecs_to_jiffies(2000));
+	}
+	mutex_unlock(&port->pm_lock);
+}
+
+static void qcom_geni_serial_wakeup_timeout_fn(struct work_struct *work)
+{
+	struct qcom_geni_serial_port *port =
+		container_of(work, struct qcom_geni_serial_port,
+			     wakeup_timeout_work.work);
+
+	mutex_lock(&port->pm_lock);
+	if (port->port_open && !port->hal_voted_on && !port->clk_off)
+		qcom_geni_serial_pm_sleep_locked(port);
+	mutex_unlock(&port->pm_lock);
+}
+
 static void qcom_geni_serial_pm(struct uart_port *uport,
 		unsigned int new_state, unsigned int old_state)
 {
+	struct qcom_geni_serial_port *port = to_dev_port(uport);
 
-	/* If we've never been called, treat it as off */
 	if (old_state == UART_PM_STATE_UNDEFINED)
 		old_state = UART_PM_STATE_OFF;
 
-	if (new_state == UART_PM_STATE_ON && old_state == UART_PM_STATE_OFF)
+	if (new_state == UART_PM_STATE_ON && old_state == UART_PM_STATE_OFF) {
+		mutex_lock(&port->pm_lock);
+		WRITE_ONCE(port->clk_off, false);
+		port->hal_voted_on = true;
 		geni_serial_resources_on(uport);
-	else if (new_state == UART_PM_STATE_OFF &&
-		 old_state == UART_PM_STATE_ON)
-		geni_serial_resources_off(uport);
-
+		mutex_unlock(&port->pm_lock);
+	} else if (new_state == UART_PM_STATE_OFF &&
+		   old_state == UART_PM_STATE_ON) {
+		if (!uart_console(uport)) {
+			cancel_work_sync(&port->wakeup_work);
+			cancel_delayed_work_sync(&port->wakeup_timeout_work);
+		}
+		mutex_lock(&port->pm_lock);
+		qcom_geni_serial_disarm_wakeup_locked(port);
+		if (!port->clk_off)
+			geni_serial_resources_off(uport);
+		WRITE_ONCE(port->clk_off, false);
+		port->hal_voted_on = false;
+		mutex_unlock(&port->pm_lock);
+	}
 }
 
 /**
@@ -1733,16 +1939,31 @@ static const struct uart_ops qcom_geni_console_pops = {
 static int qcom_geni_serial_ioctl(struct uart_port *uport,
 				  unsigned int cmd, unsigned long arg)
 {
+	struct qcom_geni_serial_port *port = to_dev_port(uport);
+	int ret;
+
 	switch (cmd) {
 	case QCOM_TIOCPMGET:
 	case QCOM_MSM_GENI_TIOCPMGET:
+		cancel_delayed_work_sync(&port->wakeup_timeout_work);
+		mutex_lock(&port->pm_lock);
+		port->hal_voted_on = true;
+		ret = qcom_geni_serial_pm_wake_locked(port);
+		mutex_unlock(&port->pm_lock);
+		return ret;
 	case QCOM_TIOCPMPUT:
 	case QCOM_MSM_GENI_TIOCPMPUT:
+		cancel_delayed_work_sync(&port->wakeup_timeout_work);
+		mutex_lock(&port->pm_lock);
+		port->hal_voted_on = false;
+		ret = qcom_geni_serial_pm_sleep_locked(port);
+		mutex_unlock(&port->pm_lock);
+		return ret;
 	case QCOM_MSM_GENI_TIOCFAULT:
 		return 0;
 	case QCOM_TIOCPMACT:
 	case QCOM_MSM_GENI_TIOCPMACT:
-		return 1;
+		return READ_ONCE(port->clk_off) ? 0 : 1;
 	default:
 		return -ENOIOCTLCMD;
 	}
@@ -1802,6 +2023,16 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 	/* Don't allow 2 drivers to access the same port */
 	if (uport->private_data)
 		return -ENODEV;
+
+	mutex_init(&port->pm_lock);
+	INIT_WORK(&port->wakeup_work, qcom_geni_serial_wakeup_work_fn);
+	INIT_DELAYED_WORK(&port->wakeup_timeout_work, qcom_geni_serial_wakeup_timeout_fn);
+	atomic_set(&port->wakeup_irq_en, 0);
+	port->clk_off = false;
+	port->wakeup_armed = false;
+	port->port_open = false;
+	port->hal_voted_on = false;
+	port->suspended_while_clk_off = false;
 
 	uport->dev = &pdev->dev;
 	port->dev_data = data;
@@ -1873,8 +2104,10 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 
 	if (port->wakeup_irq > 0) {
 		device_init_wakeup(&pdev->dev, true);
-		ret = dev_pm_set_dedicated_wake_irq(&pdev->dev,
-						port->wakeup_irq);
+		ret = devm_request_irq(uport->dev, port->wakeup_irq,
+				       qcom_geni_serial_wakeup_isr,
+				       IRQF_TRIGGER_FALLING | IRQF_NO_AUTOEN,
+				       "geni_uart_wakeup", port);
 		if (ret) {
 			device_init_wakeup(&pdev->dev, false);
 			ida_free(&port_ida, uport->line);
@@ -1892,7 +2125,8 @@ static void qcom_geni_serial_remove(struct platform_device *pdev)
 	struct uart_port *uport = &port->uport;
 	struct uart_driver *drv = port->private_data.drv;
 
-	dev_pm_clear_wake_irq(&pdev->dev);
+	cancel_work_sync(&port->wakeup_work);
+	cancel_delayed_work_sync(&port->wakeup_timeout_work);
 	device_init_wakeup(&pdev->dev, false);
 	ida_free(&port_ida, uport->line);
 	uart_remove_one_port(drv, &port->uport);
@@ -1904,10 +2138,16 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
 
-	/*
-	 * This is done so we can hit the lowest possible state in suspend
-	 * even with no_console_suspend
-	 */
+	if (!uart_console(uport)) {
+		mutex_lock(&port->pm_lock);
+		if (port->clk_off) {
+			port->suspended_while_clk_off = true;
+			mutex_unlock(&port->pm_lock);
+			return 0;
+		}
+		mutex_unlock(&port->pm_lock);
+	}
+
 	if (uart_console(uport)) {
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
 		geni_icc_set_bw(&port->se);
@@ -1921,6 +2161,16 @@ static int qcom_geni_serial_resume(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+
+	if (!uart_console(uport)) {
+		mutex_lock(&port->pm_lock);
+		if (port->suspended_while_clk_off) {
+			port->suspended_while_clk_off = false;
+			mutex_unlock(&port->pm_lock);
+			return 0;
+		}
+		mutex_unlock(&port->pm_lock);
+	}
 
 	ret = uart_resume_port(private_data->drv, uport);
 	if (uart_console(uport)) {
