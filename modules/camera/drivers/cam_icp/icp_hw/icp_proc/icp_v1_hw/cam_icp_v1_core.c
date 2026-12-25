@@ -356,6 +356,7 @@ static int cam_icp_v1_power_collapse(struct cam_hw_info *icp_v1_info)
 {
 	uint32_t val, status = 0;
 	void __iomem *base;
+	int rc = 0;
 
 	if (!icp_v1_info) {
 		CAM_ERR(CAM_ICP, "invalid ICP device info");
@@ -376,14 +377,19 @@ static int cam_icp_v1_power_collapse(struct cam_hw_info *icp_v1_info)
 			ICP_V1_CSR_STANDBYWFI,
 			ICP_V1_CSR_STANDBYWFI, &status)) {
 		CAM_ERR(CAM_ICP, "WFI poll timed out: status=0x%08x", status);
-		return -ETIMEDOUT;
+		rc = -ETIMEDOUT;
 	}
 
+	/*
+	 * Always halt the A5 core before clocks or SMMU firmware mappings are
+	 * torn down so an abrupt camera-provider restart cannot leave A5
+	 * running into the next firmware download.
+	 */
 	val = cam_io_r(base + ICP_V1_CSR_CONTROL);
 	val &= ~(ICP_V1_CSR_CPU_EN | ICP_V1_CSR_WAKE_UP_EN);
 	cam_io_w_mb(val, base + ICP_V1_CSR_CONTROL);
 
-	return 0;
+	return rc;
 }
 
 static void prepare_boot(struct cam_hw_info *icp_v1_dev,
@@ -420,6 +426,8 @@ static void prepare_shutdown(struct cam_hw_info *icp_v1_dev)
 static int cam_icp_v1_boot(struct cam_hw_info *icp_v1_dev,
 	struct cam_icp_boot_args *args, size_t arg_size)
 {
+	void __iomem *base;
+	uint32_t val;
 	int rc;
 
 	if (!icp_v1_dev || !args) {
@@ -435,6 +443,16 @@ static int cam_icp_v1_boot(struct cam_hw_info *icp_v1_dev,
 	}
 
 	prepare_boot(icp_v1_dev, args);
+
+	/* Ensure A5 is halted while programming CAMERA_ICP.elf. */
+	base = icp_v1_dev->soc_info.reg_map[ICP_V1_BASE].mem_base;
+	if (base) {
+		val = cam_io_r(base + ICP_V1_CSR_CONTROL);
+		if (val & (ICP_V1_CSR_CPU_EN | ICP_V1_CSR_WAKE_UP_EN)) {
+			val &= ~(ICP_V1_CSR_CPU_EN | ICP_V1_CSR_WAKE_UP_EN);
+			cam_io_w_mb(val, base + ICP_V1_CSR_CONTROL);
+		}
+	}
 
 	rc = cam_icp_v1_download_fw(icp_v1_dev);
 	if (rc) {
