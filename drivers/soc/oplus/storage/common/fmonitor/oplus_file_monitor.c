@@ -126,7 +126,12 @@ static ssize_t pfliter_proc_write(struct file *file, const char __user *buf,
 	ptr = strstr(pfliter_buf, "*");
 	if (ptr) {
 		size_t len1 = ptr - pfliter_buf;
-		size_t len2 = count - len1 - 2;
+		size_t len2 = strlen(ptr + 1);
+
+		if (len1 >= sizeof(pfliter_front) || len2 >= sizeof(pfliter_back)) {
+			memset(pfliter_buf, 0, sizeof(pfliter_buf));
+			return -EINVAL;
+		}
 
 		strncpy(pfliter_front, pfliter_buf, len1);
 		strncpy(pfliter_back, ptr + 1, len2);
@@ -141,11 +146,7 @@ static ssize_t pfliter_proc_write(struct file *file, const char __user *buf,
 static ssize_t pfliter_proc_read(struct file *file, char __user *buf,
 		size_t count, loff_t *ppos)
 {
-	char bpath[100];
-	size_t len = 0;
-
-	len = snprintf(bpath, sizeof(bpath), "%s", pfliter_buf);
-	return simple_read_from_buffer(buf, count, ppos, bpath, len);
+	return simple_read_from_buffer(buf, count, ppos, pfliter_buf, strlen(pfliter_buf));
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
