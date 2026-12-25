@@ -31,7 +31,7 @@
 #include <qdf_types.h>
 
 /* hrtimer data type */
-typedef struct {
+typedef struct __qdf_hrtimer_data {
 	union {
 		struct hrtimer hrtimer;
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0))
@@ -39,7 +39,25 @@ typedef struct {
 #endif
 	} u;
 	enum qdf_context_mode ctx;
+	enum qdf_hrtimer_restart_status (*cback)(struct __qdf_hrtimer_data *);
 } __qdf_hrtimer_data_t;
+
+/**
+ * __qdf_hrtimer_func() - hrtimer handler
+ * @hrtimer: pointer to the hrtimer in __qdf_hrtimer_data_t
+ *
+ * A tasklet_hrtimer passes its hrtimer too, which is at the same address.
+ *
+ * Return: hrtimer restart status
+ */
+static inline enum hrtimer_restart __qdf_hrtimer_func(struct hrtimer *hrtimer)
+{
+	__qdf_hrtimer_data_t *timer = container_of(hrtimer,
+						   __qdf_hrtimer_data_t,
+						   u.hrtimer);
+
+	return (enum hrtimer_restart)timer->cback(timer);
+}
 
 /**
  * __qdf_hrtimer_get_mode() - Get hrtimer_mode with qdf mode
@@ -141,10 +159,11 @@ static inline void  __qdf_hrtimer_init(__qdf_hrtimer_data_t *timer,
 	enum hrtimer_mode hrt_mode = __qdf_hrtimer_get_mode(mode);
 
 	timer->ctx = ctx;
+	timer->cback = cback;
 
 	if (timer->ctx == QDF_CONTEXT_HARDWARE) {
 		hrtimer_init(hrtimer, clock, hrt_mode);
-		hrtimer->function = cback;
+		hrtimer->function = __qdf_hrtimer_func;
 	} else if (timer->ctx == QDF_CONTEXT_TASKLET) {
 		QDF_BUG(0);
 	}
@@ -161,12 +180,14 @@ static inline void  __qdf_hrtimer_init(__qdf_hrtimer_data_t *timer,
 	enum hrtimer_mode hrt_mode = __qdf_hrtimer_get_mode(mode);
 
 	timer->ctx = ctx;
+	timer->cback = cback;
 
 	if (timer->ctx == QDF_CONTEXT_HARDWARE) {
 		hrtimer_init(hrtimer, clock, hrt_mode);
-		hrtimer->function = cback;
+		hrtimer->function = __qdf_hrtimer_func;
 	} else if (timer->ctx == QDF_CONTEXT_TASKLET) {
-		tasklet_hrtimer_init(tasklet_hrtimer, cback, clock, hrt_mode);
+		tasklet_hrtimer_init(tasklet_hrtimer, __qdf_hrtimer_func,
+				     clock, hrt_mode);
 	}
 }
 #endif

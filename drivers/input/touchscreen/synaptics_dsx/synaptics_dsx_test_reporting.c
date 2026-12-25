@@ -218,34 +218,34 @@
 
 #define show_prototype(propname)\
 static ssize_t propname##_show(\
-		struct device *dev,\
-		struct device_attribute *attr,\
+		struct kobject *kobj,\
+		struct kobj_attribute *attr,\
 		char *buf);\
 \
-static struct device_attribute dev_attr_##propname =\
+static struct kobj_attribute dev_attr_##propname =\
 		__ATTR_RO(propname)
 
 #define store_prototype(propname)\
 static ssize_t propname##_store(\
-		struct device *dev,\
-		struct device_attribute *attr,\
+		struct kobject *kobj,\
+		struct kobj_attribute *attr,\
 		const char *buf, size_t count);\
 \
-static struct device_attribute dev_attr_##propname =\
+static struct kobj_attribute dev_attr_##propname =\
 		__ATTR_WO(propname)
 
 #define show_store_prototype(propname)\
 static ssize_t propname##_show(\
-		struct device *dev,\
-		struct device_attribute *attr,\
+		struct kobject *kobj,\
+		struct kobj_attribute *attr,\
 		char *buf);\
 \
 static ssize_t propname##_store(\
-		struct device *dev,\
-		struct device_attribute *attr,\
+		struct kobject *kobj,\
+		struct kobj_attribute *attr,\
 		const char *buf, size_t count);\
 \
-static struct device_attribute dev_attr_##propname =\
+static struct kobj_attribute dev_attr_##propname =\
 		__ATTR_RW(propname)
 
 #define disable_cbc(ctrl_num)\
@@ -2017,20 +2017,20 @@ static enum hrtimer_restart test_get_report_timeout(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-static ssize_t num_of_mapped_tx_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t num_of_mapped_tx_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->tx_assigned);
 }
 
-static ssize_t num_of_mapped_rx_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t num_of_mapped_rx_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->rx_assigned);
 }
 
-static ssize_t tx_mapping_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t tx_mapping_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int cnt;
 	int count = 0;
@@ -2059,8 +2059,8 @@ static ssize_t tx_mapping_show(struct device *dev,
 	return count;
 }
 
-static ssize_t rx_mapping_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t rx_mapping_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int cnt;
 	int count = 0;
@@ -2089,20 +2089,20 @@ static ssize_t rx_mapping_show(struct device *dev,
 	return count;
 }
 
-static ssize_t num_of_mapped_force_tx_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t num_of_mapped_force_tx_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f21->tx_assigned);
 }
 
-static ssize_t num_of_mapped_force_rx_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t num_of_mapped_force_rx_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f21->rx_assigned);
 }
 
-static ssize_t force_tx_mapping_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t force_tx_mapping_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int cnt;
 	int count = 0;
@@ -2149,8 +2149,8 @@ static ssize_t force_tx_mapping_show(struct device *dev,
 	return count;
 }
 
-static ssize_t force_rx_mapping_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t force_rx_mapping_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int cnt;
 	int count = 0;
@@ -2197,14 +2197,14 @@ static ssize_t force_rx_mapping_show(struct device *dev,
 	return count;
 }
 
-static ssize_t report_size_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t report_size_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->report_size);
 }
 
-static ssize_t status_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t status_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int retval;
 
@@ -2217,8 +2217,8 @@ static ssize_t status_show(struct device *dev,
 	return retval;
 }
 
-static ssize_t do_preparation_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t do_preparation_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned long setting;
@@ -2253,8 +2253,8 @@ exit:
 	return retval;
 }
 
-static ssize_t force_cal_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t force_cal_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned long setting;
@@ -2289,8 +2289,8 @@ exit:
 	return retval;
 }
 
-static ssize_t get_report_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t get_report_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char command;
@@ -2349,8 +2349,8 @@ exit:
 	return retval;
 }
 
-static ssize_t resume_touch_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t resume_touch_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char device_ctrl;
@@ -2437,8 +2437,8 @@ static ssize_t resume_touch_store(struct device *dev,
 	return count;
 }
 
-static ssize_t do_afe_calibration_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t do_afe_calibration_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned long setting;
@@ -2466,14 +2466,14 @@ static ssize_t do_afe_calibration_store(struct device *dev,
 		return count;
 }
 
-static ssize_t report_type_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t report_type_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->report_type);
 }
 
-static ssize_t report_type_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t report_type_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char data;
@@ -2519,8 +2519,8 @@ exit:
 	return retval;
 }
 
-static ssize_t fifoindex_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t fifoindex_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int retval;
 	unsigned char data[2];
@@ -2542,8 +2542,8 @@ static ssize_t fifoindex_show(struct device *dev,
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->fifoindex);
 }
 
-static ssize_t fifoindex_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t fifoindex_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char data[2];
@@ -2572,14 +2572,14 @@ static ssize_t fifoindex_store(struct device *dev,
 	return count;
 }
 
-static ssize_t no_auto_cal_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t no_auto_cal_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->no_auto_cal);
 }
 
-static ssize_t no_auto_cal_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t no_auto_cal_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char data;
@@ -2625,8 +2625,8 @@ static ssize_t no_auto_cal_store(struct device *dev,
 	return count;
 }
 
-static ssize_t read_report_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t read_report_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	unsigned int ii;
 	unsigned int jj;
@@ -2842,8 +2842,8 @@ static ssize_t read_report_show(struct device *dev,
 	return count;
 }
 
-static ssize_t read_report_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t read_report_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned char timeout = GET_REPORT_TIMEOUT_S * 10;
@@ -2851,15 +2851,15 @@ static ssize_t read_report_store(struct device *dev,
 	const char cmd[] = {'1', 0};
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
 
-	retval = report_type_store(dev, attr, buf, count);
+	retval = report_type_store(kobj, attr, buf, count);
 	if (retval < 0)
 		goto exit;
 
-	retval = do_preparation_store(dev, attr, cmd, 1);
+	retval = do_preparation_store(kobj, attr, cmd, 1);
 	if (retval < 0)
 		goto exit;
 
-	retval = get_report_store(dev, attr, cmd, 1);
+	retval = get_report_store(kobj, attr, cmd, 1);
 	if (retval < 0)
 		goto exit;
 
@@ -2879,7 +2879,7 @@ static ssize_t read_report_store(struct device *dev,
 		goto exit;
 	}
 
-	retval = resume_touch_store(dev, attr, cmd, 1);
+	retval = resume_touch_store(kobj, attr, cmd, 1);
 	if (retval < 0)
 		goto exit;
 

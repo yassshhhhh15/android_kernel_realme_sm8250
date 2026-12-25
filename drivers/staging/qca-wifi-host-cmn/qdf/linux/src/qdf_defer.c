@@ -47,3 +47,17 @@ void __qdf_defer_func(struct work_struct *work)
 }
 qdf_export_symbol(__qdf_defer_func);
 
+/**
+ * __qdf_bh_func() - bottom half handler
+ * @data: Pointer to the bottom half
+ *
+ * Return: none
+ */
+void __qdf_bh_func(unsigned long data)
+{
+	__qdf_bh_t *bh = (__qdf_bh_t *)data;
+
+	bh->fn(bh->arg);
+}
+qdf_export_symbol(__qdf_bh_func);
+

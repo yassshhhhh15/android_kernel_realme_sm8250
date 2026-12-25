@@ -64,35 +64,35 @@ static ssize_t rmidev_sysfs_data_store(struct file *data_file,
 		struct kobject *kobj, struct bin_attribute *attributes,
 		char *buf, loff_t pos, size_t count);
 
-static ssize_t rmidev_sysfs_open_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_open_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_release_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_release_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_attn_state_show(struct device *dev,
-		struct device_attribute *attr, char *buf);
+static ssize_t rmidev_sysfs_attn_state_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf);
 
-static ssize_t rmidev_sysfs_pid_show(struct device *dev,
-		struct device_attribute *attr, char *buf);
+static ssize_t rmidev_sysfs_pid_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf);
 
-static ssize_t rmidev_sysfs_pid_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_pid_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_term_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_term_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_intr_mask_show(struct device *dev,
-		struct device_attribute *attr, char *buf);
+static ssize_t rmidev_sysfs_intr_mask_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf);
 
-static ssize_t rmidev_sysfs_intr_mask_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_intr_mask_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_concurrent_show(struct device *dev,
-		struct device_attribute *attr, char *buf);
+static ssize_t rmidev_sysfs_concurrent_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf);
 
-static ssize_t rmidev_sysfs_concurrent_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_concurrent_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count);
 
 struct rmidev_handle {
 	dev_t dev_no;
@@ -128,21 +128,21 @@ static struct bin_attribute attr_data = {
 	.write = rmidev_sysfs_data_store,
 };
 
-static struct device_attribute attrs[] = {
+static struct kobj_attribute attrs[] = {
 	__ATTR(open, 0220,
-			synaptics_rmi4_show_error,
+			NULL,
 			rmidev_sysfs_open_store),
 	__ATTR(release, 0220,
-			synaptics_rmi4_show_error,
+			NULL,
 			rmidev_sysfs_release_store),
 	__ATTR(attn_state, 0444,
 			rmidev_sysfs_attn_state_show,
-			synaptics_rmi4_store_error),
+			NULL),
 	__ATTR(pid, 0664,
 			rmidev_sysfs_pid_show,
 			rmidev_sysfs_pid_store),
 	__ATTR(term, 0220,
-			synaptics_rmi4_show_error,
+			NULL,
 			rmidev_sysfs_term_store),
 	__ATTR(intr_mask, 0664,
 			rmidev_sysfs_intr_mask_show,
@@ -317,8 +317,8 @@ static ssize_t rmidev_sysfs_data_store(struct file *data_file,
 	return length;
 }
 
-static ssize_t rmidev_sysfs_open_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_open_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = rmidev->rmi4_data;
@@ -348,8 +348,8 @@ static ssize_t rmidev_sysfs_open_store(struct device *dev,
 	return count;
 }
 
-static ssize_t rmidev_sysfs_release_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_release_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = rmidev->rmi4_data;
@@ -369,8 +369,8 @@ static ssize_t rmidev_sysfs_release_store(struct device *dev,
 	return count;
 }
 
-static ssize_t rmidev_sysfs_attn_state_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t rmidev_sysfs_attn_state_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	int attn_state;
 	struct synaptics_rmi4_data *rmi4_data = rmidev->rmi4_data;
@@ -382,14 +382,14 @@ static ssize_t rmidev_sysfs_attn_state_show(struct device *dev,
 	return snprintf(buf, PAGE_SIZE, "%u\n", attn_state);
 }
 
-static ssize_t rmidev_sysfs_pid_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t rmidev_sysfs_pid_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%u\n", rmidev->pid);
 }
 
-static ssize_t rmidev_sysfs_pid_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_pid_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = rmidev->rmi4_data;
@@ -412,8 +412,8 @@ static ssize_t rmidev_sysfs_pid_store(struct device *dev,
 	return count;
 }
 
-static ssize_t rmidev_sysfs_term_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_term_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 
@@ -429,14 +429,14 @@ static ssize_t rmidev_sysfs_term_store(struct device *dev,
 	return count;
 }
 
-static ssize_t rmidev_sysfs_intr_mask_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t rmidev_sysfs_intr_mask_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "0x%02x\n", rmidev->intr_mask);
 }
 
-static ssize_t rmidev_sysfs_intr_mask_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_intr_mask_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 
@@ -448,14 +448,14 @@ static ssize_t rmidev_sysfs_intr_mask_store(struct device *dev,
 	return count;
 }
 
-static ssize_t rmidev_sysfs_concurrent_show(struct device *dev,
-		struct device_attribute *attr, char *buf)
+static ssize_t rmidev_sysfs_concurrent_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%d\n", rmidev->concurrent);
 }
 
-static ssize_t rmidev_sysfs_concurrent_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_concurrent_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
 

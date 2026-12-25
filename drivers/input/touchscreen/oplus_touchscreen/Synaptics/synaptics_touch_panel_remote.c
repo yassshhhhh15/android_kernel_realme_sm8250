@@ -28,20 +28,20 @@ static ssize_t rmidev_sysfs_data_store(struct file *data_file,
         struct kobject *kobj, struct bin_attribute *attributes,
         char *buf, loff_t pos, size_t count);
 
-static ssize_t rmidev_sysfs_open_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_open_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_release_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_release_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_address_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_address_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_length_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t rmidev_sysfs_length_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count);
 
-static ssize_t rmidev_sysfs_attn_state_show(struct device *dev,
-        struct device_attribute *attr, char *buf);
+static ssize_t rmidev_sysfs_attn_state_show(struct kobject *kobj,
+        struct kobj_attribute *attr, char *buf);
 
 static int remote_rmi4_i2c_read(unsigned short addr, unsigned char *data, unsigned short length);
 static int remote_rmi4_i2c_write(unsigned short addr, unsigned char *data, unsigned short length);
@@ -86,7 +86,7 @@ static struct bin_attribute attr_data = {
     .write = rmidev_sysfs_data_store,
 };
 
-static struct device_attribute attrs[] = {
+static struct kobj_attribute attrs[] = {
     __ATTR(open, S_IRUSR | S_IWUSR,
             NULL,
             rmidev_sysfs_open_store),
@@ -177,8 +177,8 @@ static ssize_t rmidev_sysfs_data_store(struct file *data_file,
     return count;
 }
 
-static ssize_t rmidev_sysfs_open_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_open_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
 {
     unsigned int input;
 
@@ -196,8 +196,8 @@ static ssize_t rmidev_sysfs_open_store(struct device *dev,
     return count;
 }
 
-static ssize_t rmidev_sysfs_release_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_release_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
 {
     unsigned int input;
 
@@ -215,8 +215,8 @@ static ssize_t rmidev_sysfs_release_store(struct device *dev,
     return count;
 }
 
-static ssize_t rmidev_sysfs_address_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_address_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
 {
     unsigned int input;
 
@@ -231,8 +231,8 @@ static ssize_t rmidev_sysfs_address_store(struct device *dev,
     return count;
 }
 
-static ssize_t rmidev_sysfs_length_store(struct device *dev,
-        struct device_attribute *attr, const char *buf, size_t count)
+static ssize_t rmidev_sysfs_length_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
 {
     unsigned int input;
 
@@ -247,8 +247,8 @@ static ssize_t rmidev_sysfs_length_store(struct device *dev,
     return count;
 }
 
-static ssize_t rmidev_sysfs_attn_state_show(struct device *dev,
-        struct device_attribute *attr, char *buf)
+static ssize_t rmidev_sysfs_attn_state_show(struct kobject *kobj,
+        struct kobj_attribute *attr, char *buf)
 {
     int attn_state;
 

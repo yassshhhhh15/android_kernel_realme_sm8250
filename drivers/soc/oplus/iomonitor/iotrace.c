@@ -214,15 +214,15 @@ static DEFINE_MUTEX(output_mutex);
 static int trace_mm_init(struct io_trace_ctrl *trace_ctrl);
 static void io_trace_setup(struct io_trace_ctrl *trace_ctrl);
 
-static ssize_t sysfs_io_trace_attr_show(struct device *dev,
-					struct device_attribute *attr,
+static ssize_t sysfs_io_trace_attr_show(struct kobject *kobj,
+					struct kobj_attribute *attr,
 					char *buf);
-static ssize_t sysfs_io_trace_attr_store(struct device *dev,
-					 struct device_attribute *attr,
+static ssize_t sysfs_io_trace_attr_store(struct kobject *kobj,
+					 struct kobj_attribute *attr,
 					 const char *buf, size_t count);
 
 #define IO_TRACE_DEVICE_ATTR(_name) \
-	DEVICE_ATTR(_name, S_IRUGO | S_IWUSR, \
+	struct kobj_attribute dev_attr_##_name = __ATTR(_name, S_IRUGO | S_IWUSR, \
 	sysfs_io_trace_attr_show, \
 	sysfs_io_trace_attr_store)
 
@@ -240,8 +240,8 @@ struct attribute_group io_trace_attr_group = {
 	.attrs = io_trace_attrs,
 };
 
-static ssize_t sysfs_io_trace_attr_show(struct device *dev,
-					struct device_attribute *attr,
+static ssize_t sysfs_io_trace_attr_show(struct kobject *kobj,
+					struct kobj_attribute *attr,
 					char *buf)
 {
 	ssize_t ret = 0;
@@ -252,8 +252,8 @@ static ssize_t sysfs_io_trace_attr_show(struct device *dev,
 	return ret;
 }
 
-static ssize_t sysfs_io_trace_attr_store(struct device *dev,
-					 struct device_attribute *attr,
+static ssize_t sysfs_io_trace_attr_store(struct kobject *kobj,
+					 struct kobj_attribute *attr,
 					 const char *buf, size_t count)
 {
 	unsigned int value;
