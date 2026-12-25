@@ -315,7 +315,8 @@
 
 	touchscreen@4b {
 		compatible = "synaptics,s3908";
-		oplus,fod-area = <500 940 2320 2760>;
+		oplus,display-coords = <1440 3216>;
+		oplus,fod-area = <520 920 2744 3144>;
 		reg = <0x4b>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <39 IRQ_TYPE_LEVEL_LOW>;

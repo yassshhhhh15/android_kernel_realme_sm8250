@@ -67,7 +67,8 @@ struct s3908 {
 	bool identified;
 	bool stopping;
 	bool irq_stopped;
-	u32 fod_area[4]; /* x_min, x_max, y_min, y_max */
+	u32 fod_area[4]; /* x_min, x_max, y_min, y_max in display coordinates */
+	u32 display_coords[2]; /* optional [width, height] for FOD coordinate scaling */
 };
 
 
@@ -447,6 +448,17 @@ static int s3908_start_application(struct s3908 *ts)
 
 static void s3908_release_contacts(struct s3908 *ts)
 {
+	if (g_tp_fod_down) {
+		struct fp_underscreen_info fp_info = {
+			.touch_state = 0,
+			.area_rate = 0,
+			.x = g_tp_last_x,
+			.y = g_tp_last_y,
+		};
+
+		g_tp_fod_down = false;
+		opticalfp_irq_handler(&fp_info);
+	}
 	if (!ts->input)
 		return;
 	input_mt_sync_frame(ts->input);
@@ -618,15 +630,24 @@ static irqreturn_t s3908_irq(int irq, void *data)
 			input_mt_slot(ts->input, c->slot);
 			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, active);
 			if (active) {
+				u16 fx = c->x;
+				u16 fy = c->y;
+
 				touchscreen_report_pos(ts->input, &ts->prop, c->x, c->y, true);
-				g_tp_last_x = c->x;
-				g_tp_last_y = c->y;
+				if (ts->display_coords[0] && ts->max_x)
+					fx = ((u32)c->x * ts->display_coords[0]) /
+					     ((u32)ts->max_x + 1);
+				if (ts->display_coords[1] && ts->max_y)
+					fy = ((u32)c->y * ts->display_coords[1]) /
+					     ((u32)ts->max_y + 1);
+				g_tp_last_x = fx;
+				g_tp_last_y = fy;
 				if (READ_ONCE(g_tp_fp_enable) &&
-				    c->x >= ts->fod_area[0] && c->x <= ts->fod_area[1] &&
-				    c->y >= ts->fod_area[2] && c->y <= ts->fod_area[3]) {
+				    fx >= ts->fod_area[0] && fx <= ts->fod_area[1] &&
+				    fy >= ts->fod_area[2] && fy <= ts->fod_area[3]) {
 					fod_now = true;
-					fod_x = c->x;
-					fod_y = c->y;
+					fod_x = fx;
+					fod_y = fy;
 				}
 			}
 		}
@@ -692,6 +713,8 @@ static int s3908_probe(struct i2c_client *client)
 	ts->fod_area[2] = 1740;
 	ts->fod_area[3] = 2060;
 	of_property_read_u32_array(dev->of_node, "oplus,fod-area", ts->fod_area, 4);
+	of_property_read_u32_array(dev->of_node, "oplus,display-coords",
+				   ts->display_coords, 2);
 	mutex_init(&ts->lock);
 	INIT_WORK(&ts->recovery, s3908_recover);
 	i2c_set_clientdata(client, ts);
