@@ -45,12 +45,3 @@ if [ -d /sys/kernel/oplus_display ]; then
   chmod 0664 /sys/kernel/oplus_display/* 2>/dev/null || true
   restorecon -R /sys/kernel/oplus_display 2>/dev/null || true
 fi
-
-RP=""
-for p in /system/bin/resetprop /data/adb/ksu/bin/resetprop; do
-  [ -x "$p" ] && RP="$p" && break
-done
-if [ -n "$RP" ] && grep -q "androidboot.verifiedbootstate=orange" /proc/cmdline 2>/dev/null; then
-  "$RP" ro.boot.vbmeta.device_state unlocked 2>/dev/null || true
-  log -t "$LOGTAG" "set ro.boot.vbmeta.device_state=unlocked for Goodix cali init"
-fi
