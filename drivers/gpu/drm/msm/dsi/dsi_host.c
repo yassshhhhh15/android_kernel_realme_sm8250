@@ -17,6 +17,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spinlock.h>
+#include <linux/sm8250_oplus_ofp.h>
 
 #include <video/mipi_display.h>
 
@@ -672,8 +673,29 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 			panel_np = of_get_child_by_name(msm_host->pdev->dev.of_node, "panel");
 			if (panel_np) {
-				of_property_read_u64(panel_np, "oplus,sdm-bit-clk-rate",
-						     &bit_clk_rate);
+				u32 sdm_modes[40];
+				int nvals, j;
+				bool matched = false;
+
+				nvals = of_property_read_variable_u32_array(
+					panel_np, "oplus,sdm-modes",
+					sdm_modes, 5, ARRAY_SIZE(sdm_modes));
+				if (mode && nvals >= 5 && (nvals % 5) == 0) {
+					int fps = drm_mode_vrefresh(mode);
+
+					for (j = 0; j < nvals; j += 5) {
+						if (sdm_modes[j] == mode->hdisplay &&
+						    sdm_modes[j + 1] == mode->vdisplay) {
+							bit_clk_rate = (u64)sdm_modes[j + 3] * 1000ULL;
+							matched = true;
+							if ((int)sdm_modes[j + 2] == fps)
+								break;
+						}
+					}
+				}
+				if (!matched)
+					of_property_read_u64(panel_np, "oplus,sdm-bit-clk-rate",
+							     &bit_clk_rate);
 				of_node_put(panel_np);
 			}
 		}
@@ -1112,6 +1134,15 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 			return;
 		}
 
+		{
+			u16 sw, sh;
+
+			if (!oplus_display_get_dsc_slice(mode, &sw, &sh) && sw && sh) {
+				dsc->slice_width = sw;
+				dsc->slice_height = sh;
+				dsc->slice_count = mode->hdisplay / sw;
+			}
+		}
 		dsc->pic_width = mode->hdisplay;
 		dsc->pic_height = mode->vdisplay;
 		DBG("Mode %dx%d\n", dsc->pic_width, dsc->pic_height);
@@ -2656,6 +2687,19 @@ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 		return -ENOMEM;
 	}
 
+	if (msm_host->dsc && mode->hdisplay && mode->vdisplay) {
+		u16 sw, sh;
+
+		if (!oplus_display_get_dsc_slice(mode, &sw, &sh) && sw && sh) {
+			msm_host->dsc->slice_width = sw;
+			msm_host->dsc->slice_height = sh;
+			msm_host->dsc->slice_count = mode->hdisplay / sw;
+		}
+		msm_host->dsc->pic_width = mode->hdisplay;
+		msm_host->dsc->pic_height = mode->vdisplay;
+		dsi_populate_dsc_params(msm_host, msm_host->dsc);
+	}
+
 	return 0;
 }
 
@@ -2666,19 +2710,26 @@ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
 	struct drm_dsc_config *dsc = msm_host->dsc;
 	int pic_width = mode->hdisplay;
 	int pic_height = mode->vdisplay;
+	u16 slice_w, slice_h;
 
 	if (!msm_host->dsc)
 		return MODE_OK;
 
-	if (pic_width % dsc->slice_width) {
+	if (oplus_display_get_dsc_slice(mode, &slice_w, &slice_h) ||
+	    !slice_w || !slice_h) {
+		slice_w = dsc->slice_width;
+		slice_h = dsc->slice_height;
+	}
+
+	if (pic_width % slice_w) {
 		pr_err("DSI: pic_width %d has to be multiple of slice %d\n",
-		       pic_width, dsc->slice_width);
+		       pic_width, slice_w);
 		return MODE_H_ILLEGAL;
 	}
 
-	if (pic_height % dsc->slice_height) {
+	if (pic_height % slice_h) {
 		pr_err("DSI: pic_height %d has to be multiple of slice %d\n",
-		       pic_height, dsc->slice_height);
+		       pic_height, slice_h);
 		return MODE_V_ILLEGAL;
 	}
 

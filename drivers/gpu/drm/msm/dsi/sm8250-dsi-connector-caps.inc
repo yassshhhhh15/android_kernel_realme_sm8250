@@ -45,8 +45,9 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 	u64 bit_clk_rate = 1100000000ULL;
 	u32 transfer_time_us = 12000;
 	u32 refresh_rates[4] = { };
-	int nr_rates = 0;
-	char caps[512];
+	u32 sdm_modes[40] = { };
+	int nr_rates = 0, nr_mode_vals = 0;
+	char caps[1024];
 	int i, len, ret;
 
 	if (!of_machine_is_compatible("qcom,sm8250") ||
@@ -64,6 +65,11 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 				refresh_rates, 1, ARRAY_SIZE(refresh_rates));
 			if (nr_rates < 0)
 				nr_rates = 0;
+			nr_mode_vals = of_property_read_variable_u32_array(
+				panel_np, "oplus,sdm-modes",
+				sdm_modes, 5, ARRAY_SIZE(sdm_modes));
+			if (nr_mode_vals < 5 || (nr_mode_vals % 5) != 0)
+				nr_mode_vals = 0;
 			of_node_put(panel_np);
 		}
 	}
@@ -83,7 +89,23 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 				   "sde_dualpipe_dscmerge" : "sde_singlepipe_dsc";
 
 		len = 0;
-		if (nr_rates > 0) {
+		if (nr_mode_vals >= 5) {
+			int nr_modes = nr_mode_vals / 5;
+			u32 switch_mask = (1U << nr_modes) - 1;
+
+			for (i = 0; i < nr_mode_vals; i += 5) {
+				len += scnprintf(caps + len, sizeof(caps) - len,
+						 "mode_name=%ux%ux%ucmd\n"
+						 "bit_clk_rate=%llu\n"
+						 "topology=%s\n"
+						 "mdp_transfer_time_us=%u\n"
+						 "allowed_mode_switch=%u\n",
+						 sdm_modes[i], sdm_modes[i + 1],
+						 sdm_modes[i + 2],
+						 (u64)sdm_modes[i + 3] * 1000ULL,
+						 topo, sdm_modes[i + 4], switch_mask);
+			}
+		} else if (nr_rates > 0) {
 			u32 switch_mask = (1U << nr_rates) - 1;
 
 			for (i = 0; i < nr_rates; i++) {

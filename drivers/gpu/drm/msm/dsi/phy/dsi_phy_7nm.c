@@ -1021,6 +1021,19 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 			timing->shared_timings.clk_pre = 0x24;
 			timing->shared_timings.clk_post = 0x11;
 			pr_info("dsi 7nm phy apply SM8250 1.372G timings\n");
+		} else if (clk_req->bitclk_rate == 825600000UL) {
+			/* SM8250 S6E3HC3 FHD 825.6M phy-timings: 00 1C 07 07 17 22 07 07 08 02 04 00 18 0C */
+			timing->clk_zero = 0x1c;
+			timing->clk_prepare = 0x07;
+			timing->clk_trail = 0x07;
+			timing->hs_exit = 0x17;
+			timing->hs_zero = 0x22;
+			timing->hs_prepare = 0x07;
+			timing->hs_trail = 0x07;
+			timing->hs_rqst = 0x08;
+			timing->shared_timings.clk_pre = 0x18;
+			timing->shared_timings.clk_post = 0x0c;
+			pr_info("dsi 7nm phy apply SM8250 825.6M timings\n");
 		}
 	}
 

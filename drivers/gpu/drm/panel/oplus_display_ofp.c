@@ -745,5 +745,20 @@ int oplus_display_set_refresh_rate(int vrefresh)
 }
 EXPORT_SYMBOL_GPL(oplus_display_set_refresh_rate);
 
+int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
+				u16 *slice_width, u16 *slice_height)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+
+	if (!mode || !slice_width || !slice_height)
+		return -EINVAL;
+	if (!desc || !desc->get_dsc_slice)
+		return -EOPNOTSUPP;
+
+	return desc->get_dsc_slice(priv, mode, slice_width, slice_height);
+}
+EXPORT_SYMBOL_GPL(oplus_display_get_dsc_slice);
+
 MODULE_DESCRIPTION("Shared OPLUS /dev/oplus_display and OFP HW dim-layer bridge");
 MODULE_LICENSE("GPL");
