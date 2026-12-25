@@ -286,6 +286,7 @@ struct qseecom_registered_listener_list {
 	struct sglist_info         *sglistinfo_ptr;
 	struct qtee_shm            sglistinfo_shm;
 	uint32_t                   sglist_cnt;
+	u64                        sc_shmbridge_handles[MAX_ION_FD];
 	int                        abort;
 	bool                       unregister_pending;
 };
@@ -422,6 +423,7 @@ struct qseecom_sec_buf_fd_info {
 	void *vbase;
 	phys_addr_t pbase;
 	struct qtee_shm shm;
+	u64 sc_shmbridge_handle;
 };
 
 struct qseecom_param_memref {
@@ -1348,7 +1350,7 @@ static int qseecom_dmabuf_map(int ion_fd, struct sg_table **sgt,
 		goto err;
 	}
 
-	if (!ion_qseecom_cma_buffer(new_dma_buf)) {
+	if (!ion_qseecom_cma_buffer(new_dma_buf) && !ion_qseecom_secure_buffer(new_dma_buf)) {
 		ret = -EACCES;
 		goto err_put;
 	}
@@ -2079,9 +2081,47 @@ static int __qseecom_reentrancy_listener_has_sent_rsp(
 	return ret || data->abort || ptr_svc->abort;
 }
 
+static int qseecom_register_secure_fd_bridge(struct dma_buf *dmabuf,
+					     struct scatterlist *sg,
+					     u64 *handle_out)
+{
+	u32 vmid = QCOM_SCM_VMID_CP_CDSP;
+	u32 perm = QCOM_SCM_PERM_RW;
+	u64 handle = SM8250_QTEE_INVALID_HANDLE;
+	phys_addr_t pa;
+	int ret;
+
+	if (!ion_qseecom_secure_buffer(dmabuf))
+		return 0;
+
+	pa = sg_phys(sg);
+	ret = qtee_shmbridge_register(pa, sg->length, &vmid, &perm, 1,
+				      QCOM_SCM_PERM_RW, &handle);
+	if (ret) {
+		pr_err("secure_cdsp shmbridge register failed pa=%pa len=%u ret=%d\n",
+		       &pa, sg->length, ret);
+		return ret;
+	}
+	*handle_out = handle;
+	return 0;
+}
+
+static void qseecom_deregister_secure_fd_bridge(u64 *handle)
+{
+	if (!*handle)
+		return;
+	qtee_shmbridge_deregister(*handle);
+	*handle = 0;
+}
+
 static void __qseecom_clean_listener_sglistinfo(
 			struct qseecom_registered_listener_list *ptr_svc)
 {
+	int i;
+
+	for (i = 0; i < MAX_ION_FD; i++)
+		qseecom_deregister_secure_fd_bridge(
+			&ptr_svc->sc_shmbridge_handles[i]);
 	if (ptr_svc->sglist_cnt) {
 		memset(ptr_svc->sglistinfo_ptr, 0,
 			SGLISTINFO_TABLE_SIZE);
@@ -4074,6 +4114,12 @@ static int __qseecom_update_cmd_buf(void *msg, bool cleanup,
 		}
 
 		if (cleanup) {
+			if (data->type == QSEECOM_CLIENT_APP)
+				qseecom_deregister_secure_fd_bridge(
+					&data->client.sec_buf_fd[i].sc_shmbridge_handle);
+			else
+				qseecom_deregister_secure_fd_bridge(
+					&this_lstnr->sc_shmbridge_handles[i]);
 			ret = qseecom_dmabuf_cache_operations(dmabuf,
 					QSEECOM_CACHE_INVALIDATE);
 			if (ret) {
@@ -4081,6 +4127,14 @@ static int __qseecom_update_cmd_buf(void *msg, bool cleanup,
 				goto err;
 			}
 		} else {
+			u64 *sc_handle = (data->type == QSEECOM_CLIENT_APP) ?
+				&data->client.sec_buf_fd[i].sc_shmbridge_handle :
+				&this_lstnr->sc_shmbridge_handles[i];
+
+			ret = qseecom_register_secure_fd_bridge(dmabuf, sg_ptr->sgl,
+								sc_handle);
+			if (ret)
+				goto err;
 			ret = qseecom_dmabuf_cache_operations(dmabuf,
 					QSEECOM_CACHE_CLEAN);
 			if (ret) {
@@ -4117,6 +4171,14 @@ static int __qseecom_update_cmd_buf(void *msg, bool cleanup,
 	}
 	return ret;
 err:
+	for (i = 0; i < MAX_ION_FD; i++) {
+		if (data->type == QSEECOM_CLIENT_APP)
+			qseecom_deregister_secure_fd_bridge(
+				&data->client.sec_buf_fd[i].sc_shmbridge_handle);
+		else
+			qseecom_deregister_secure_fd_bridge(
+				&this_lstnr->sc_shmbridge_handles[i]);
+	}
 	if (!IS_ERR_OR_NULL(sg_ptr)) {
 		qseecom_dmabuf_unmap(sg_ptr, attach, dmabuf);
 		MAKE_NULL(sg_ptr, attach, dmabuf);
@@ -4286,6 +4348,12 @@ static int __qseecom_update_cmd_buf_64(void *msg, bool cleanup,
 		}
 cleanup:
 		if (cleanup) {
+			if (data->type == QSEECOM_CLIENT_APP)
+				qseecom_deregister_secure_fd_bridge(
+					&data->client.sec_buf_fd[i].sc_shmbridge_handle);
+			else
+				qseecom_deregister_secure_fd_bridge(
+					&this_lstnr->sc_shmbridge_handles[i]);
 			ret = qseecom_dmabuf_cache_operations(dmabuf,
 					QSEECOM_CACHE_INVALIDATE);
 			if (ret) {
@@ -4293,6 +4361,14 @@ cleanup:
 				goto err;
 			}
 		} else {
+			u64 *sc_handle = (data->type == QSEECOM_CLIENT_APP) ?
+				&data->client.sec_buf_fd[i].sc_shmbridge_handle :
+				&this_lstnr->sc_shmbridge_handles[i];
+
+			ret = qseecom_register_secure_fd_bridge(dmabuf, sg_ptr->sgl,
+								sc_handle);
+			if (ret)
+				goto err;
 			ret = qseecom_dmabuf_cache_operations(dmabuf,
 					QSEECOM_CACHE_CLEAN);
 			if (ret) {
@@ -4329,13 +4405,20 @@ cleanup:
 	}
 	return ret;
 err:
-	for (i = 0; i < MAX_ION_FD; i++)
+	for (i = 0; i < MAX_ION_FD; i++) {
+		if (data->type == QSEECOM_CLIENT_APP)
+			qseecom_deregister_secure_fd_bridge(
+				&data->client.sec_buf_fd[i].sc_shmbridge_handle);
+		else
+			qseecom_deregister_secure_fd_bridge(
+				&this_lstnr->sc_shmbridge_handles[i]);
 		if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
 			data->client.sec_buf_fd[i].vbase)
 			dma_free_coherent(qseecom.dev,
 				data->client.sec_buf_fd[i].size,
 				data->client.sec_buf_fd[i].vbase,
 				data->client.sec_buf_fd[i].pbase);
+	}
 	if (!IS_ERR_OR_NULL(sg_ptr)) {
 		qseecom_dmabuf_unmap(sg_ptr, attach, dmabuf);
 		MAKE_NULL(sg_ptr, attach, dmabuf);
@@ -4378,60 +4461,79 @@ static int __qseecom_send_modfd_cmd(struct qseecom_dev_handle *data,
 		}
 	}
 
-	/*Back up original address */
+	/* Back up original address */
 	origin_req_buf_kvirt = (void *)__qseecom_uvirt_to_kvirt(data,
 				(uintptr_t)req.cmd_req_buf);
 	origin_rsp_buf_kvirt = (void *)__qseecom_uvirt_to_kvirt(data,
 				(uintptr_t)req.resp_buf);
 
-	/* Allocate kernel buffer for request and response*/
-	ret = __qseecom_alloc_coherent_buf(req.cmd_req_len + req.resp_len,
-					&va, &pa);
-	if (ret) {
-		pr_err("Failed to allocate coherent buf, ret %d\n", ret);
-		return ret;
-	}
+	{
+		bool aliased = req.resp_len && req.cmd_req_buf == req.resp_buf;
+		uint32_t alloc_len = aliased ?
+			max(req.cmd_req_len, req.resp_len) :
+			(req.cmd_req_len + req.resp_len);
 
-	req.cmd_req_buf = va;
-	send_cmd_req.cmd_req_buf = (void *)pa;
+		/* Allocate kernel buffer for request and response */
+		ret = __qseecom_alloc_coherent_buf(alloc_len, &va, &pa);
+		if (ret) {
+			pr_err("Failed to allocate coherent buf, ret %d\n", ret);
+			return ret;
+		}
 
-	req.resp_buf = va + req.cmd_req_len;
-	send_cmd_req.resp_buf = (void *)pa + req.cmd_req_len;
+		req.cmd_req_buf = va;
+		send_cmd_req.cmd_req_buf = (void *)pa;
 
-	/* Copy the data to kernel request and response buffers*/
-	memcpy(req.cmd_req_buf, origin_req_buf_kvirt, req.cmd_req_len);
-	memcpy(req.resp_buf, origin_rsp_buf_kvirt, req.resp_len);
+		if (aliased) {
+			req.resp_buf = va;
+			send_cmd_req.resp_buf = (void *)pa;
+			memcpy(req.cmd_req_buf, origin_req_buf_kvirt, alloc_len);
+		} else {
+			req.resp_buf = va + req.cmd_req_len;
+			send_cmd_req.resp_buf = (void *)pa + req.cmd_req_len;
+			memcpy(req.cmd_req_buf, origin_req_buf_kvirt, req.cmd_req_len);
+			if (req.resp_len)
+				memcpy(req.resp_buf, origin_rsp_buf_kvirt, req.resp_len);
+		}
 
-	if (!is_64bit_addr) {
-		ret = __qseecom_update_cmd_buf(&req, false, data);
-		if (ret)
-			goto out;
-		ret = __qseecom_send_cmd(data, &send_cmd_req, true);
-		if (ret)
-			goto out;
-		ret = __qseecom_update_cmd_buf(&req, true, data);
-		if (ret)
-			goto out;
-	} else {
-		ret = __qseecom_update_cmd_buf_64(&req, false, data);
-		if (ret)
-			goto out;
-		ret = __qseecom_send_cmd(data, &send_cmd_req, true);
-		if (ret)
-			goto out;
-		ret = __qseecom_update_cmd_buf_64(&req, true, data);
-		if (ret)
-			goto out;
-	}
+		if (!is_64bit_addr) {
+			ret = __qseecom_update_cmd_buf(&req, false, data);
+			if (ret)
+				goto out;
+			ret = __qseecom_send_cmd(data, &send_cmd_req, true);
+			if (ret)
+				goto out;
+			ret = __qseecom_update_cmd_buf(&req, true, data);
+			if (ret)
+				goto out;
+		} else {
+			ret = __qseecom_update_cmd_buf_64(&req, false, data);
+			if (ret)
+				goto out;
+			ret = __qseecom_send_cmd(data, &send_cmd_req, true);
+			if (ret)
+				goto out;
+			ret = __qseecom_update_cmd_buf_64(&req, true, data);
+			if (ret)
+				goto out;
+		}
 
-	/*Copy the response back to the userspace buffer*/
-	memcpy(origin_rsp_buf_kvirt, req.resp_buf, req.resp_len);
-	memcpy(origin_req_buf_kvirt, req.cmd_req_buf, req.cmd_req_len);
+		/* Copy the response back to the userspace buffer */
+		if (aliased) {
+			memcpy(origin_req_buf_kvirt, req.cmd_req_buf, alloc_len);
+		} else {
+			if (req.resp_len)
+				memcpy(origin_rsp_buf_kvirt, req.resp_buf, req.resp_len);
+			memcpy(origin_req_buf_kvirt, req.cmd_req_buf, req.cmd_req_len);
+		}
 
 out:
-	if (req.cmd_req_buf)
-		__qseecom_free_coherent_buf(req.cmd_req_len + req.resp_len,
-			req.cmd_req_buf, (phys_addr_t)send_cmd_req.cmd_req_buf);
+		for (i = 0; i < MAX_ION_FD; i++)
+			qseecom_deregister_secure_fd_bridge(
+				&data->client.sec_buf_fd[i].sc_shmbridge_handle);
+		if (req.cmd_req_buf)
+			__qseecom_free_coherent_buf(alloc_len,
+				req.cmd_req_buf, (phys_addr_t)send_cmd_req.cmd_req_buf);
+	}
 
 	return ret;
 }
