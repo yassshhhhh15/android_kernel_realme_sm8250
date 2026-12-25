@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dma-resv.h>
 #include <linux/idr.h>
+#include <linux/ion.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -822,6 +823,7 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 	struct fastrpc_map *map = NULL;
 	struct sg_table *table;
 	struct scatterlist *sgl = NULL;
+	bool pre_assigned_secure = false;
 	int err = 0, sgl_index = 0;
 
 	map = kzalloc(sizeof(*map), GFP_KERNEL);
@@ -839,6 +841,8 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		goto get_err;
 	}
 
+	pre_assigned_secure = ion_qseecom_secure_buffer(map->buf);
+
 	map->attach = dma_buf_attach(map->buf, sess->dev);
 	if (IS_ERR(map->attach)) {
 		dev_err(sess->dev, "Failed to attach dmabuf\n");
@@ -853,7 +857,7 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 	}
 	map->table = table;
 
-	if (attr & FASTRPC_ATTR_SECUREMAP) {
+	if ((attr & FASTRPC_ATTR_SECUREMAP) || pre_assigned_secure) {
 		map->dma_addr = sg_phys(map->table->sgl);
 	} else {
 		map->dma_addr = sg_dma_address(map->table->sgl);
@@ -868,13 +872,15 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		err = -EINVAL;
 		goto get_err;
 	}
-	map->va = sg_virt(map->table->sgl);
+	map->va = pre_assigned_secure ? NULL : sg_virt(map->table->sgl);
 	map->len = len;
 
-	if (attr & FASTRPC_ATTR_SECUREMAP) {
+	if ((attr & FASTRPC_ATTR_SECUREMAP) && !pre_assigned_secure) {
 		/*
 		 * If subsystem VMIDs are defined in DTSI, then do
-		 * hyp_assign from HLOS to those VM(s)
+		 * hyp_assign from HLOS to those VM(s). Record map->attr only
+		 * after hyp_assign succeeds so error teardown does not attempt
+		 * to reassign back to HLOS and leak the dma-buf.
 		 */
 		u64 src_perms = BIT(QCOM_SCM_VMID_HLOS);
 		struct qcom_scm_vmperm dst_perms[2] = {0};
@@ -883,7 +889,6 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		dst_perms[0].perm = QCOM_SCM_PERM_RW;
 		dst_perms[1].vmid = fl->cctx->vmperms[0].vmid;
 		dst_perms[1].perm = QCOM_SCM_PERM_RWX;
-		map->attr = attr;
 		err = qcom_scm_assign_mem(map->dma_addr, (u64)map->len, &src_perms, dst_perms, 2);
 		if (err) {
 			dev_err(sess->dev,
@@ -891,6 +896,9 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 				&map->dma_addr, map->len, err);
 			goto get_err;
 		}
+		map->attr = attr;
+	} else {
+		map->attr = attr & ~FASTRPC_ATTR_SECUREMAP;
 	}
 	spin_lock(&fl->lock);
 	list_add_tail(&map->node, &fl->maps);
