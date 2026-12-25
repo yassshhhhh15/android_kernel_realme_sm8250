@@ -343,6 +343,19 @@ bool ion_qseecom_cma_buffer(struct dma_buf *dmabuf)
 	       (buffer->heap->id == 19 || buffer->heap->id == 26 ||
 		buffer->heap->id == 27);
 }
+
+bool ion_qseecom_secure_buffer(struct dma_buf *dmabuf)
+{
+	const struct ion_buffer *buffer;
+
+	if (dmabuf->ops != &dma_buf_ops)
+		return false;
+
+	buffer = dmabuf->priv;
+	return buffer->heap->type == ION_HEAP_TYPE_CUSTOM &&
+	       buffer->heap->id == 14;
+}
+EXPORT_SYMBOL_GPL(ion_qseecom_secure_buffer);
 #endif
 
 struct dma_buf *ion_dmabuf_alloc(struct ion_device *dev, size_t len,

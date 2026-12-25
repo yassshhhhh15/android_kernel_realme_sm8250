@@ -416,7 +416,18 @@ static inline size_t ion_query_heaps_kernel(struct ion_heap_data *hdata,
 	return 0;
 }
 #endif /* CONFIG_ION */
-#ifdef CONFIG_QCOM_LEGACY_QSEECOM
+#if IS_ENABLED(CONFIG_ION) && IS_ENABLED(CONFIG_QCOM_LEGACY_QSEECOM)
 bool ion_qseecom_cma_buffer(struct dma_buf *dmabuf);
+bool ion_qseecom_secure_buffer(struct dma_buf *dmabuf);
+#else
+static inline bool ion_qseecom_cma_buffer(struct dma_buf *dmabuf)
+{
+	return false;
+}
+
+static inline bool ion_qseecom_secure_buffer(struct dma_buf *dmabuf)
+{
+	return false;
+}
 #endif
 #endif /* _ION_KERNEL_H */
