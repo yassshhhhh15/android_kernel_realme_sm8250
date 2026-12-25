@@ -4,12 +4,14 @@
  * Copyright (c) 2017-2019, Linaro Ltd.
  */
 
+#include <linux/cpumask.h>
 #include <linux/debugfs.h>
 #include <linux/err.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/random.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/socinfo.h>
@@ -21,6 +23,7 @@
 #include <linux/unaligned.h>
 
 #include <dt-bindings/arm/qcom,ids.h>
+#include <trace/hooks/cpuinfo.h>
 
 /* Helper macros to create soc_id table */
 #define qcom_board_id(id) QCOM_ID_ ## id, __stringify(id)
@@ -471,9 +474,57 @@ static const struct soc_id soc_id[] = {
 	{ qcom_board_id(QCS615) },
 };
 
+#define SMEM_OPLUS_PROJECT	135
+
+static u32 socinfo_oplus_project(void)
+{
+	const __le32 *ocdt;
+	size_t size;
+	u32 project;
+
+	if (!of_property_read_u32(of_root, "oplus,project-id", &project) &&
+	    project)
+		return project;
+
+	/* The second word of the Oplus OCDT record holds the project ID. */
+	ocdt = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_OPLUS_PROJECT, &size);
+	if (IS_ERR(ocdt) || size < 2 * sizeof(*ocdt))
+		return 0;
+
+	return le32_to_cpu(ocdt[1]);
+}
+
+/* Snapdragon 865 and 870 share the same SMEM SoC ID. */
+static bool socinfo_is_sm8250_ac(u32 project)
+{
+	switch (project) {
+	case 20061:
+	case 20161:
+	case 20163:
+	case 20351:
+	case 20828:
+	case 21027:
+	case 21615:
+	case 21619:
+	case 0x2161A:
+	case 0x2169A:
+	case 0x2169B:
+	case 21623:
+	case 21732:
+	case 21733:
+	case 22671:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static const char *socinfo_machine(struct device *dev, unsigned int id)
 {
 	int idx;
+
+	if (id == QCOM_ID_SM8250 && socinfo_is_sm8250_ac(socinfo_oplus_project()))
+		return "SM8250_AC";
 
 	for (idx = 0; idx < ARRAY_SIZE(soc_id); idx++) {
 		if (soc_id[idx].id == id)
@@ -863,6 +914,36 @@ static const struct attribute_group sm8250_socinfo_group = {
 	.attrs = sm8250_socinfo_attrs,
 };
 
+/* Only string literals from socinfo_machine() are published here. */
+static const char *sm8250_machine;
+
+#if IS_BUILTIN(CONFIG_QCOM_SOCINFO) && defined(CONFIG_ANDROID_VENDOR_HOOKS)
+static void sm8250_cpuinfo_show(void *unused, struct seq_file *m)
+{
+	const char *machine, *model;
+
+	/* arm64 invokes the hook once per online CPU. */
+	if (m->index != cpumask_last(cpu_online_mask))
+		return;
+
+	machine = READ_ONCE(sm8250_machine);
+	if (machine)
+		seq_printf(m, "Hardware\t: Qualcomm Technologies, Inc %s\n", machine);
+	else if (!of_property_read_string(of_root, "model", &model))
+		seq_printf(m, "Hardware\t: %s\n", model);
+}
+
+/* Restricted hooks cannot be unregistered, so install once outside probe. */
+static int __init sm8250_cpuinfo_init(void)
+{
+	if (!of_machine_is_compatible("qcom,sm8250"))
+		return 0;
+
+	return register_trace_android_rvh_cpuinfo_c_show(sm8250_cpuinfo_show, NULL);
+}
+arch_initcall(sm8250_cpuinfo_init);
+#endif
+
 static int qcom_socinfo_probe(struct platform_device *pdev)
 {
 	struct qcom_socinfo *qs;
@@ -906,6 +987,9 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
 	if (IS_ERR(qs->soc_dev))
 		return PTR_ERR(qs->soc_dev);
 
+	if (le32_to_cpu(info->id) == QCOM_ID_SM8250)
+		WRITE_ONCE(sm8250_machine, qs->attr.machine);
+
 	socinfo_debugfs_init(qs, info, item_size);
 
 	/* Feed the soc specific unique data into entropy pool */
@@ -920,6 +1004,7 @@ static void qcom_socinfo_remove(struct platform_device *pdev)
 {
 	struct qcom_socinfo *qs = platform_get_drvdata(pdev);
 
+	WRITE_ONCE(sm8250_machine, NULL);
 	soc_device_unregister(qs->soc_dev);
 
 	socinfo_debugfs_exit(qs);
