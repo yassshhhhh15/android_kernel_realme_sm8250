@@ -4,6 +4,12 @@
 CONFIG_LOCALVERSION="-android17-0-sm8250"
 # CONFIG_LOCALVERSION_AUTO is not set
 
+# Inject androidboot.vbmeta.device_state=unlocked by default (with CMDLINE_EXTEND=y,
+# bootloader bootargs follow and override if explicitly supplied) so Goodix optical
+# fingerprint calibration succeeds natively without ROM/KSU resetprop.
+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig androidboot.vbmeta.device_state=unlocked"
+CONFIG_CMDLINE_EXTEND=y
+
 
 
 CONFIG_RUST=y
