@@ -2810,7 +2810,7 @@ static void wma_update_phymode_on_roam(tp_wma_handle wma, uint8_t *bssid,
 				       wmi_channel *chan,
 				       struct wma_txrx_node *iface)
 {
-	enum wlan_phymode bss_phymode;
+	uint32_t bss_phymode;
 	struct wlan_channel *des_chan;
 	struct vdev_mlme_obj *vdev_mlme;
 	uint8_t channel;

@@ -581,6 +581,11 @@ static QDF_STATUS wlan_serialization_mc_flush_noop(struct scheduler_msg *msg)
 	return QDF_STATUS_SUCCESS;
 }
 
+static void wlan_serialization_timer_msg_cb(void *arg)
+{
+	wlan_serialization_generic_timer_cb(arg);
+}
+
 static void
 wlan_serialization_timer_cb_mc_ctx(void *arg)
 {
@@ -588,7 +593,7 @@ wlan_serialization_timer_cb_mc_ctx(void *arg)
 
 	msg.type = SYS_MSG_ID_MC_TIMER;
 	msg.reserved = SYS_MSG_COOKIE;
-	msg.callback = wlan_serialization_generic_timer_cb;
+	msg.callback = wlan_serialization_timer_msg_cb;
 	msg.bodyptr = arg;
 	msg.bodyval = 0;
 	msg.flush_callback = wlan_serialization_mc_flush_noop;

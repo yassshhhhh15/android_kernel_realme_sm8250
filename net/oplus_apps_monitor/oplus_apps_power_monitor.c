@@ -450,7 +450,7 @@ void oplus_app_monitor_send_app_info_report(void)
     return;
 }
 
-static void apps_monitor_report_timer_function(void){
+static void apps_monitor_report_timer_function(struct timer_list *t){
     oplus_app_monitor_send_app_info_report();
     mod_timer(&apps_monitor_report_timer, jiffies + REPORT_PERIOD * HZ);
 }
@@ -458,11 +458,11 @@ static void apps_monitor_report_timer_function(void){
 static void report_timer_init(void)
 {
     printk("[app_monitor]:report_timer_init\n");
-    timer_setup(&apps_monitor_report_timer, (void*)apps_monitor_report_timer_function, 0);
+    timer_setup(&apps_monitor_report_timer, apps_monitor_report_timer_function, 0);
 }
 static void report_timer_start(void){
     printk("[app_monitor]:report_timer_start\n");
-    apps_monitor_report_timer.function = (void*)apps_monitor_report_timer_function;
+    apps_monitor_report_timer.function = apps_monitor_report_timer_function;
     apps_monitor_report_timer.expires = jiffies + REPORT_PERIOD * HZ;
     //add_timer(&apps_monitor_report_timer);
     mod_timer(&apps_monitor_report_timer, apps_monitor_report_timer.expires);
@@ -470,7 +470,7 @@ static void report_timer_start(void){
 
 static void report_timer_restart(void)
 {
-    apps_monitor_report_timer.function = (void*)apps_monitor_report_timer_function;
+    apps_monitor_report_timer.function = apps_monitor_report_timer_function;
     mod_timer(&apps_monitor_report_timer, jiffies + REPORT_PERIOD * HZ);
 }
 

@@ -221,7 +221,7 @@ static void remove_he_ie_from_probe_request_stub(int remove) {
 	debug("remove_he_ie_from_probe_request_stub");
 }
 
-static int get_dbs_capacity_stub() {
+static int get_dbs_capacity_stub(void) {
 	debug("get_dbs_capacity_stub");
 	return 0;
 }
@@ -342,7 +342,7 @@ static int oplus_wcc_sample_async_get(struct nlmsghdr *nlh)
 	return 0;
 }
 
-static void oplus_wcc_timer_function(void)
+static void oplus_wcc_timer_function(struct timer_list *t)
 {
         if (async_msg_type == OPLUS_SAMPLE_ASYNC_GET) {
                 oplus_wcc_sample_resp(oplus_async_nl_sock, oplus_async_nl_pid, OPLUS_SAMPLE_ASYNC_GET);
@@ -356,7 +356,7 @@ static void oplus_wcc_timer_init(void)
 	init_timer(&oplus_timer);
 	oplus_timer.function = (void*)oplus_wcc_timer_function;
 #else
-	timer_setup(&oplus_timer, (void*)oplus_wcc_timer_function, 0);
+	timer_setup(&oplus_timer, oplus_wcc_timer_function, 0);
 #endif
 }
 

@@ -7080,7 +7080,7 @@ QDF_STATUS hdd_update_smps_antenna_mode(struct hdd_context *hdd_ctx, int mode)
  * Return: None
  */
 static void
-wlan_hdd_soc_set_antenna_mode_cb(enum set_antenna_mode_status status,
+wlan_hdd_soc_set_antenna_mode_cb(uint32_t status,
 				 void *context)
 {
 	struct osif_request *request = NULL;

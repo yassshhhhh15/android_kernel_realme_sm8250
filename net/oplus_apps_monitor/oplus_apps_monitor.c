@@ -630,7 +630,7 @@ static void apps_monitor_netlink_exit(void)
 	apps_monitor_netlink_sock = NULL;
 }
 
-static void apps_monitor_timer_function(void) {
+static void apps_monitor_timer_function(struct timer_list *t) {
 	if (rrt_period_report_enable && apps_monitor_netlink_pid != 0) {
 		apps_monitor_report_apps_rtt_to_user(ALL_IF_INDEX);
 		apps_monitor_report_dev_rtt_to_user();
@@ -645,7 +645,7 @@ static int is_need_period_timer(void) {
 
 static void apps_monitor_timer_init(void)
 {
-	timer_setup(&apps_monitor_timer, (void*)apps_monitor_timer_function, 0);
+	timer_setup(&apps_monitor_timer, apps_monitor_timer_function, 0);
 	apps_monitor_timer.expires = jiffies + rrt_period_report_timer * TIMER_EXPIRES;
 	add_timer(&apps_monitor_timer);
 }
