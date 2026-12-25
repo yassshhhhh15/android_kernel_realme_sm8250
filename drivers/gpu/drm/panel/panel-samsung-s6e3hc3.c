@@ -40,6 +40,8 @@ struct samsung_s6e3hc3 {
 	u16 last_bl;
 };
 
+#define S6E3HC3_DEFAULT_BRIGHTNESS	400	/* Stock 20061 dtbo 0x190 */
+
 /* Stock 20061 S6E3HC3 HBM DCS post-wait timings (us), live-tunable via sysfs */
 static unsigned int hbm_on_delay_us = 9000;
 module_param(hbm_on_delay_us, uint, 0644);
@@ -54,22 +56,6 @@ static const struct oplus_display_bl_alpha s6e3hc3_fod_ba_lut[] = {
 	{  300, 0xa4 }, {  450, 0x93 }, {  600, 0x81 }, {  750, 0x77 },
 	{  900, 0x69 }, { 1050, 0x60 }, { 1200, 0x54 }, { 1400, 0x49 },
 	{ 1600, 0x3c }, { 1800, 0x32 }, { 2047, 0x24 },
-};
-
-/* Stock 20061 dvt_id07 WQHD (1440x3216, 10bpc, 8bpp, 720x24) 0x9E + 89B PPS */
-static const u8 s6e3hc3_wqhd_pps_cmd[90] = {
-	0x9e, 0x11, 0x00, 0x00, 0xab, 0x30, 0x80, 0x0c,
-	0x90, 0x05, 0xa0, 0x00, 0x18, 0x02, 0xd0, 0x02,
-	0xd0, 0x02, 0x00, 0x02, 0x86, 0x00, 0x20, 0x02,
-	0x83, 0x00, 0x0a, 0x00, 0x0d, 0x04, 0x86, 0x03,
-	0x2e, 0x18, 0x00, 0x10, 0xf0, 0x07, 0x10, 0x20,
-	0x00, 0x06, 0x0f, 0x0f, 0x33, 0x0e, 0x1c, 0x2a,
-	0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79,
-	0x7b, 0x7d, 0x7e, 0x02, 0x02, 0x22, 0x00, 0x2a,
-	0x40, 0x2a, 0xbe, 0x3a, 0xfc, 0x3a, 0xfa, 0x3a,
-	0xf8, 0x3b, 0x38, 0x3b, 0x78, 0x3b, 0xb6, 0x4b,
-	0xb6, 0x4b, 0xf4, 0x4b, 0xf4, 0x6c, 0x34, 0x84,
-	0x74, 0x00,
 };
 
 static int samsung_s6e3hc3_set_hbm_locked(struct samsung_s6e3hc3 *ctx, bool enable)
@@ -193,6 +179,101 @@ static int s6e3hc3_ofp_set_brightness(void *priv, u32 val)
 	return ret < 0 ? ret : 0;
 }
 
+static void samsung_s6e3hc3_write_te_b9(struct mipi_dsi_multi_context *ctx,
+					int vrefresh)
+{
+	/* TE / B9 frequency-dependent framing (120 Hz: 0x02, 60 Hz: 0x05) */
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x22, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0xa1, 0xb1);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x3a, 0xb9);
+	if (vrefresh <= 60)
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x05);
+	else
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x02);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x26, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0xa5, 0xa5);
+
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x24, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x21);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x38, 0xb9);
+	if (vrefresh <= 60)
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x05);
+	else
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x02);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x2a, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static void samsung_s6e3hc3_write_fps_reg(struct mipi_dsi_multi_context *ctx,
+					  int vrefresh)
+{
+	/* Refresh rate transition (120 Hz: 0x60=0x00/0xbd=0x10; 60 Hz: 0x60=0x01/0xbd=0x00) */
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x16, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf2, 0x1b, 0x50);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xbd, 0x21, 0x02);
+	if (vrefresh <= 60) {
+		mipi_dsi_dcs_write_seq_multi(ctx, 0x60, 0x01);
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x10, 0xbd);
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xbd, 0x00);
+	} else {
+		mipi_dsi_dcs_write_seq_multi(ctx, 0x60, 0x00);
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x10, 0xbd);
+		mipi_dsi_dcs_write_seq_multi(ctx, 0xbd, 0x10);
+	}
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static int s6e3hc3_ofp_set_refresh_rate(void *priv, int vrefresh)
+{
+	struct samsung_s6e3hc3 *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx;
+	int target_hz = (vrefresh <= 60) ? 60 : 120;
+
+	if (!ctx)
+		return -ENODEV;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared) {
+		mutex_unlock(&ctx->lock);
+		return -ENODEV;
+	}
+
+	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	dev_info(&ctx->dsi->dev, "S6E3HC3 seamless %d Hz\n", target_hz);
+	samsung_s6e3hc3_write_te_b9(&dsi_ctx, target_hz);
+	samsung_s6e3hc3_write_fps_reg(&dsi_ctx, target_hz);
+	mutex_unlock(&ctx->lock);
+	return dsi_ctx.accum_err;
+}
+
+static int s6e3hc3_ofp_get_dsc_slice(void *priv,
+				     const struct drm_display_mode *mode,
+				     u16 *slice_width, u16 *slice_height)
+{
+	if (!mode || !slice_width || !slice_height)
+		return -EINVAL;
+	if (mode->hdisplay == 1080 && mode->vdisplay == 2412) {
+		*slice_width = 540;
+		*slice_height = 36;
+		return 0;
+	}
+	if (mode->hdisplay == 1440 && mode->vdisplay == 3216) {
+		*slice_width = 720;
+		*slice_height = 24;
+		return 0;
+	}
+	return -EINVAL;
+}
+
 static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.version = "s6e3hc3",
 	.manufacture = "samsung",
@@ -209,6 +290,8 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.set_hbm = s6e3hc3_ofp_set_hbm,
 	.get_brightness = s6e3hc3_ofp_get_brightness,
 	.set_brightness = s6e3hc3_ofp_set_brightness,
+	.set_refresh_rate = s6e3hc3_ofp_set_refresh_rate,
+	.get_dsc_slice = s6e3hc3_ofp_get_dsc_slice,
 };
 
 static inline struct samsung_s6e3hc3 *to_samsung_s6e3hc3(struct drm_panel *panel)
@@ -227,12 +310,20 @@ static void samsung_s6e3hc3_reset(struct samsung_s6e3hc3 *ctx)
 	usleep_range(10000, 11000);
 }
 
-static int samsung_s6e3hc3_fill_dsc(struct drm_dsc_config *dsc)
+static int samsung_s6e3hc3_fill_dsc(struct drm_dsc_config *dsc, u16 width, u16 height)
 {
 	int ret;
 
-	dsc->pic_width = 1440;
-	dsc->pic_height = 3216;
+	dsc->pic_width = width;
+	dsc->pic_height = height;
+	if (width == 1080 && height == 2412) {
+		dsc->slice_width = 540;
+		dsc->slice_height = 36;
+	} else {
+		dsc->slice_width = 720;
+		dsc->slice_height = 24;
+	}
+	dsc->slice_count = width / dsc->slice_width;
 	dsc->simple_422 = 0;
 	dsc->convert_rgb = 1;
 	dsc->vbr_enable = 0;
@@ -252,80 +343,67 @@ static int samsung_s6e3hc3_fill_dsc(struct drm_dsc_config *dsc)
 
 static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 {
+	struct drm_dsc_picture_parameter_set pps;
+	u8 pps_cmd[90];
 	struct mipi_dsi_device *dsi = s6e3hc3->dsi;
 	struct mipi_dsi_multi_context ctx = { .dsi = dsi };
+	u16 width = 1080, height = 2412;
 	int vrefresh = 120;
 	int ret;
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	ret = samsung_s6e3hc3_fill_dsc(&s6e3hc3->dsc);
-	if (ret)
-		return ret;
-
 	if (s6e3hc3->connector && s6e3hc3->connector->state &&
 	    s6e3hc3->connector->state->crtc &&
 	    s6e3hc3->connector->state->crtc->state) {
-		int r = drm_mode_vrefresh(
-			&s6e3hc3->connector->state->crtc->state->adjusted_mode);
+		const struct drm_display_mode *m =
+			&s6e3hc3->connector->state->crtc->state->adjusted_mode;
+		int r = drm_mode_vrefresh(m);
+
+		if (m->hdisplay && m->vdisplay) {
+			width = m->hdisplay;
+			height = m->vdisplay;
+		}
 		if (r > 0)
 			vrefresh = r;
 	}
 
-	/* Stock 20061 dvt_id07 WQHD PPS (0x9E + 89B) and DSC enable (0x9D=1) */
-	mipi_dsi_dcs_write_buffer_multi(&ctx, s6e3hc3_wqhd_pps_cmd,
-					sizeof(s6e3hc3_wqhd_pps_cmd));
+	ret = samsung_s6e3hc3_fill_dsc(&s6e3hc3->dsc, width, height);
+	if (ret)
+		return ret;
+
+	/*
+	 * Dynamically pack 0x9E + 89B PPS from s6e3hc3->dsc so the panel
+	 * decoder matches DPU1's DRM_DSC_1_1_PRE_SCR hardware encoder
+	 * parameters byte-for-byte, then enable DSC (0x9D=1).
+	 */
+	drm_dsc_pps_payload_pack(&pps, &s6e3hc3->dsc);
+	pps_cmd[0] = 0x9e;
+	memcpy(&pps_cmd[1], &pps, sizeof(pps_cmd) - 1);
+	dev_info(&dsi->dev,
+		 "S6E3HC3 DSC chunk=%u slice=%ux%u bpc=%u bpp=%u first_bpg=%u dec=%u nfl=%u slice_bpg=%u scale_inc=%u\n",
+		 s6e3hc3->dsc.slice_chunk_size,
+		 s6e3hc3->dsc.slice_width,
+		 s6e3hc3->dsc.slice_height,
+		 s6e3hc3->dsc.bits_per_component,
+		 s6e3hc3->dsc.bits_per_pixel >> 4,
+		 s6e3hc3->dsc.first_line_bpg_offset,
+		 s6e3hc3->dsc.initial_dec_delay,
+		 s6e3hc3->dsc.nfl_bpg_offset,
+		 s6e3hc3->dsc.slice_bpg_offset,
+		 s6e3hc3->dsc.scale_increment_interval);
+
+	mipi_dsi_dcs_write_buffer_multi(&ctx, pps_cmd, sizeof(pps_cmd));
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x9d, 0x01);
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&ctx);
 	mipi_dsi_msleep(&ctx, 5);
 
-	/* TE / B9 frequency-dependent framing */
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x22, 0xb9);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0xa1, 0xb1);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x3a, 0xb9);
-	if (vrefresh <= 60)
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x05);
-	else
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x02);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x26, 0xb9);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf7, 0x0f);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
-
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x24, 0xb9);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x21);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x38, 0xb9);
-	if (vrefresh <= 60)
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x05);
-	else
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x02);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x2a, 0xb9);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf7, 0x0f);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
+	samsung_s6e3hc3_write_te_b9(&ctx, vrefresh);
 	mipi_dsi_msleep(&ctx, 120);
 
-	/* Refresh rate transition (120 Hz: 0x60=0x00/0xbd=0x10; 60 Hz: 0x60=0x01/0xbd=0x00) */
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x16, 0xf2);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf2, 0x1b, 0x50);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xbd, 0x21, 0x02);
-	if (vrefresh <= 60) {
-		dev_info(&dsi->dev, "S6E3HC3 60 Hz mode\n");
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0x60, 0x01);
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x10, 0xbd);
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xbd, 0x00);
-	} else {
-		dev_info(&dsi->dev, "S6E3HC3 120 Hz mode\n");
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0x60, 0x00);
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x10, 0xbd);
-		mipi_dsi_dcs_write_seq_multi(&ctx, 0xbd, 0x10);
-	}
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf7, 0x0f);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
+	dev_info(&dsi->dev, "S6E3HC3 %d Hz mode\n", vrefresh <= 60 ? 60 : 120);
+	samsung_s6e3hc3_write_fps_reg(&ctx, vrefresh);
 
 	/* Common display control, TE ON, CASET/PASET */
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
@@ -337,8 +415,8 @@ static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb9, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 
-	mipi_dsi_dcs_set_column_address_multi(&ctx, 0x0000, 1440 - 1);
-	mipi_dsi_dcs_set_page_address_multi(&ctx, 0x0000, 3216 - 1);
+	mipi_dsi_dcs_set_column_address_multi(&ctx, 0x0000, width - 1);
+	mipi_dsi_dcs_set_page_address_multi(&ctx, 0x0000, height - 1);
 
 	/* Loading effect & dimming control */
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
@@ -346,8 +424,30 @@ static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x1d, 0x05);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 
+	/* Panel HW scaler: 0xC3=0x89 + stock coefficients for FHD+, 0x00 for WQHD+ */
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3, 0x00);
+	if (width == 1080 && height == 2412) {
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3, 0x89);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x24, 0xc3);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3,
+			0xfd, 0x00, 0xfd, 0x00, 0xfd, 0x00, 0xfd, 0x00,
+			0xfd, 0x00, 0xfd, 0x00, 0xfd, 0x00, 0xfd, 0x00, 0xfd);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x3a, 0xc3);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3,
+			0xb0, 0x00, 0xb0, 0x00, 0xb0, 0x00, 0xb0, 0x00,
+			0xb0, 0x00, 0xb0, 0x00, 0xb0, 0x00, 0xb0, 0x00, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x50, 0xc3);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3,
+			0x43, 0x00, 0x43, 0x00, 0x43, 0x00, 0x43, 0x00,
+			0x43, 0x00, 0x43, 0x00, 0x43, 0x00, 0x43, 0x00, 0x43);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x61, 0xc3);
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3,
+			0xcc, 0xcc, 0xcc, 0xcc, 0xc0,
+			0xfe, 0x00, 0xfe, 0x00, 0xfe, 0x00, 0xfe, 0x00,
+			0xfe, 0x00, 0xfe, 0x00, 0xfe, 0x00, 0xfe, 0x00, 0xfe);
+	} else {
+		mipi_dsi_dcs_write_seq_multi(&ctx, 0xc3, 0x00);
+	}
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
@@ -387,6 +487,14 @@ static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0x00, 0x54, 0x1f);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x1f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
+
+	if (s6e3hc3->panel.backlight) {
+		u16 br = backlight_get_brightness(s6e3hc3->panel.backlight);
+		u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
+
+		WRITE_ONCE(s6e3hc3->last_bl, br);
+		mipi_dsi_dcs_write_buffer_multi(&ctx, bl_cmd, sizeof(bl_cmd));
+	}
 
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 
@@ -483,19 +591,36 @@ static int samsung_s6e3hc3_unprepare(struct drm_panel *panel)
 
 static const struct drm_display_mode samsung_s6e3hc3_modes[] = {
 	{
+		/* 120 Hz FHD+ (stock timing@sdc_fhd_120): 825.6 Mbps fixed DSI HS */
+		.clock = (1080 + 64 + 2 + 48) * (2412 + 2 + 2 + 8) * 120 / 1000,
+		.hdisplay = 1080, .hsync_start = 1080 + 64, .hsync_end = 1080 + 64 + 2, .htotal = 1080 + 64 + 2 + 48,
+		.vdisplay = 2412, .vsync_start = 2412 + 2, .vsync_end = 2412 + 2 + 2, .vtotal = 2412 + 2 + 2 + 8,
+		.width_mm = 70, .height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+	},
+	{
+		/* 60 Hz FHD+ (stock timing@sdc_fhd_60): 825.6 Mbps fixed DSI HS */
+		.clock = (1080 + 64 + 8 + 48) * (2412 + 8 + 4 + 12) * 60 / 1000,
+		.hdisplay = 1080, .hsync_start = 1080 + 64, .hsync_end = 1080 + 64 + 8, .htotal = 1080 + 64 + 8 + 48,
+		.vdisplay = 2412, .vsync_start = 2412 + 8, .vsync_end = 2412 + 8 + 4, .vtotal = 2412 + 8 + 4 + 12,
+		.width_mm = 70, .height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
+	{
 		/* 120 Hz WQHD+ (stock timing@sdc_wqhd_120): 1372 Mbps fixed DSI HS */
 		.clock = (1440 + 100 + 12 + 48) * (3216 + 8 + 8 + 8) * 120 / 1000,
-		.hdisplay = 1440,
-		.hsync_start = 1440 + 100,
-		.hsync_end = 1440 + 100 + 12,
-		.htotal = 1440 + 100 + 12 + 48,
-		.vdisplay = 3216,
-		.vsync_start = 3216 + 8,
-		.vsync_end = 3216 + 8 + 8,
-		.vtotal = 3216 + 8 + 8 + 8,
-		.width_mm = 70,
-		.height_mm = 156,
-		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+		.hdisplay = 1440, .hsync_start = 1440 + 100, .hsync_end = 1440 + 100 + 12, .htotal = 1440 + 100 + 12 + 48,
+		.vdisplay = 3216, .vsync_start = 3216 + 8, .vsync_end = 3216 + 8 + 8, .vtotal = 3216 + 8 + 8 + 8,
+		.width_mm = 70, .height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
+	{
+		/* 60 Hz WQHD+ (stock timing@sdc_wqhd_60): 1372 Mbps fixed DSI HS */
+		.clock = (1440 + 88 + 4 + 48) * (3216 + 8 + 8 + 8) * 60 / 1000,
+		.hdisplay = 1440, .hsync_start = 1440 + 88, .hsync_end = 1440 + 88 + 4, .htotal = 1440 + 88 + 4 + 48,
+		.vdisplay = 3216, .vsync_start = 3216 + 8, .vsync_end = 3216 + 8 + 8, .vtotal = 3216 + 8 + 8 + 8,
+		.width_mm = 70, .height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
 	},
 };
 
@@ -514,7 +639,8 @@ static int samsung_s6e3hc3_get_modes(struct drm_panel *panel,
 		if (!mode)
 			return -ENOMEM;
 
-		drm_mode_set_name(mode);
+		snprintf(mode->name, DRM_DISPLAY_MODE_LEN, "%dx%dx%dcmd",
+			 mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode));
 		mode->type = samsung_s6e3hc3_modes[i].type;
 		connector->display_info.width_mm = mode->width_mm;
 		connector->display_info.height_mm = mode->height_mm;
@@ -557,11 +683,17 @@ static struct backlight_device *
 samsung_s6e3hc3_create_backlight(struct samsung_s6e3hc3 *ctx)
 {
 	struct device *dev = &ctx->dsi->dev;
-	const struct backlight_properties props = {
+	u32 def_bl = S6E3HC3_DEFAULT_BRIGHTNESS;
+	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = 1024,
 		.max_brightness = 2047,
 	};
+
+	of_property_read_u32(dev->of_node, "oplus,default-brightness", &def_bl);
+	if (def_bl > props.max_brightness)
+		def_bl = props.max_brightness;
+	props.brightness = def_bl;
+	ctx->last_bl = def_bl;
 
 	return devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
 					      &samsung_s6e3hc3_bl_ops, &props);
@@ -601,7 +733,7 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get vout-gpios\n");
 
 	ctx->dsi = dsi;
-	ctx->last_bl = 1024;
+	ctx->last_bl = S6E3HC3_DEFAULT_BRIGHTNESS;
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&s6e3hc3_oplus_desc, ctx);
@@ -625,15 +757,15 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 	dsi->dsc = &ctx->dsc;
 	ctx->dsc.dsc_version_major = 1;
 	ctx->dsc.dsc_version_minor = 1;
-	ctx->dsc.slice_height = 24;
-	ctx->dsc.slice_width = 720;
-	WARN_ON(1440 % ctx->dsc.slice_width);
-	ctx->dsc.slice_count = 1440 / ctx->dsc.slice_width;
+	ctx->dsc.slice_height = 36;
+	ctx->dsc.slice_width = 540;
+	WARN_ON(1080 % ctx->dsc.slice_width);
+	ctx->dsc.slice_count = 1080 / ctx->dsc.slice_width;
 	ctx->dsc.bits_per_component = 10;
 	ctx->dsc.bits_per_pixel = 8 << 4;
 	ctx->dsc.block_pred_enable = true;
 
-	ret = samsung_s6e3hc3_fill_dsc(&ctx->dsc);
+	ret = samsung_s6e3hc3_fill_dsc(&ctx->dsc, 1080, 2412);
 	if (ret) {
 		oplus_display_unregister_panel(ctx);
 		drm_panel_remove(&ctx->panel);

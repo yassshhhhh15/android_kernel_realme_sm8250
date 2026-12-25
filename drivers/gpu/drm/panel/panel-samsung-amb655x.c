@@ -39,6 +39,8 @@ struct samsung_amb655x {
 	u16 last_bl;
 };
 
+#define AMB655X_DEFAULT_BRIGHTNESS	360	/* Stock 19805 dtbo 0x168 */
+
 static unsigned int hbm_on_delay_us = 18000;
 module_param(hbm_on_delay_us, uint, 0644);
 static unsigned int hbm_off_delay_us;
@@ -390,6 +392,13 @@ skip_dsc:
 	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+	if (amb655x->panel.backlight) {
+		u16 br = backlight_get_brightness(amb655x->panel.backlight);
+		u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
+
+		WRITE_ONCE(amb655x->last_bl, br);
+		mipi_dsi_dcs_write_buffer_multi(&ctx, bl_cmd, sizeof(bl_cmd));
+	}
 	mipi_dsi_msleep(&ctx, 110);
 
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x9F, 0x5A, 0x5A);
@@ -593,11 +602,17 @@ static struct backlight_device *
 samsung_amb655x_create_backlight(struct samsung_amb655x *ctx)
 {
 	struct device *dev = &ctx->dsi->dev;
-	const struct backlight_properties props = {
+	u32 def_bl = AMB655X_DEFAULT_BRIGHTNESS;
+	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = 2047,
 		.max_brightness = 2047,
 	};
+
+	of_property_read_u32(dev->of_node, "oplus,default-brightness", &def_bl);
+	if (def_bl > props.max_brightness)
+		def_bl = props.max_brightness;
+	props.brightness = def_bl;
+	ctx->last_bl = def_bl;
 
 	return devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
 					      &samsung_amb655x_bl_ops, &props);
@@ -633,7 +648,7 @@ static int samsung_amb655x_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
-	ctx->last_bl = 2047;
+	ctx->last_bl = AMB655X_DEFAULT_BRIGHTNESS;
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&amb655x_oplus_desc, ctx);
