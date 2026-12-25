@@ -3345,9 +3345,16 @@ void oplus_set_ux_state_lock(struct task_struct *t, int ux_state, bool need_lock
 	else
 		rq = task_rq(t);
 
-	if ((t->sched_class != &fair_sched_class) || (ux_state == t->ux_state)) {
+	if (ux_state == t->ux_state)
 		goto out;
-	}
+
+	/*
+	 * A task can become RT while it has UX, like the binder threads of
+	 * SurfaceFlinger. Let it drop UX types, but do not add any.
+	 */
+	if (t->sched_class != &fair_sched_class &&
+	    (ux_state & ~t->ux_state & POSSIBLE_UX_MASK))
+		goto out;
 
 	raw_spin_lock_irqsave(&rq->ux_list_lock, irqflag);
 
@@ -3357,7 +3364,7 @@ void oplus_set_ux_state_lock(struct task_struct *t, int ux_state, bool need_lock
 			list_del_init(&t->ux_entry);
 			put_task_struct(t);
 		}
-	} else if (task_on_rq_queued(t)) {
+	} else if (t->sched_class == &fair_sched_class && task_on_rq_queued(t)) {
 		bool unlinked = list_empty(&t->ux_entry);
 		lockdep_assert_held(&rq->lock);
 		if (unlinked) {
