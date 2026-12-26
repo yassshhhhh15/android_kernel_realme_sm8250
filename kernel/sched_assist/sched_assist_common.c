@@ -1794,6 +1794,22 @@ static void requeue_runnable_task(struct task_struct *p)
 }
 #endif
 
+/*
+ * The state of a task after its inheritance ends. An RT task can only drop UX
+ * types, see oplus_set_ux_state_lock(). Called with the rq lock.
+ */
+static int end_inherit_ux_state(struct task_struct *task)
+{
+	int state = task->static_ux;
+
+	if (task->sched_class != &fair_sched_class)
+		state &= task->ux_state | ~POSSIBLE_UX_MASK;
+	task->static_ux = 0;
+
+	return state | (task->ux_state & (SA_TYPE_ID_ALLOCATOR_SER |
+					  SA_TYPE_ID_CAMERA_PROVIDER));
+}
+
 void set_inherit_ux(struct task_struct *task, int type, int depth, int inherit_val)
 {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
@@ -1821,7 +1837,9 @@ void set_inherit_ux(struct task_struct *task, int type, int depth, int inherit_v
 	inherit_ux_inc(task, type);
 	task->ux_depth = depth + 1;
 	old_state = task->ux_state;
-	new_state = (inherit_val & SCHED_ASSIST_UX_MASK) | SA_TYPE_INHERIT;
+	if (!(old_state & SA_TYPE_INHERIT))
+		task->static_ux = old_state & STATIC_UX_MASK;
+	new_state = (inherit_val & SCHED_ASSIST_UX_MASK) | SA_TYPE_INHERIT | task->static_ux;
 	/* identify type like allocator ux, keep it, but can not inherit  */
 	if (old_state & SA_TYPE_ID_ALLOCATOR_SER)
 		new_state |= SA_TYPE_ID_ALLOCATOR_SER;
@@ -1878,7 +1896,8 @@ void reset_inherit_ux(struct task_struct *inherit_task, struct task_struct *ux_t
 		reset_inherit &= ~SA_TYPE_ID_ALLOCATOR_SER;
 	if (reset_inherit & SA_TYPE_ID_CAMERA_PROVIDER)
 		reset_inherit &= ~SA_TYPE_ID_CAMERA_PROVIDER;
-	ux_state = (inherit_task->ux_state & ~SCHED_ASSIST_UX_MASK) | reset_inherit;
+	ux_state = (inherit_task->ux_state & ~SCHED_ASSIST_UX_MASK) | reset_inherit |
+		   (inherit_task->static_ux & SCHED_ASSIST_UX_MASK);
 
 	oplus_set_ux_state_lock(inherit_task, ux_state, false);
 
@@ -1914,11 +1933,10 @@ void unset_inherit_ux_value(struct task_struct *task, int type, int value)
 		atomic64_set(&(task->inherit_ux), 0);
 	}
 	task->ux_depth = 0;
-	/* identify type like allocator ux, keep it, but can not inherit  */
-	ux_state = task->ux_state;
-	ux_state &= (SA_TYPE_ID_ALLOCATOR_SER | SA_TYPE_ID_CAMERA_PROVIDER);
-
-	oplus_set_ux_state_lock(task, ux_state, false);
+	if (task->ux_state & SA_TYPE_INHERIT) {
+		ux_state = end_inherit_ux_state(task);
+		oplus_set_ux_state_lock(task, ux_state, false);
+	}
 
 	sched_assist_systrace_pid(task->tgid, task->ux_state, "ux_state %d", task->pid);
 
@@ -3120,7 +3138,7 @@ void dequeue_ux_thread_from_list(struct rq *rq, struct task_struct *p)
 		if (get_ux_state_type(p) == UX_STATE_INHERIT && (now - p->inherit_ux_start > MAX_INHERIT_GRAN)) {
 			atomic64_set(&p->inherit_ux, 0);
 			p->ux_depth = 0;
-			p->ux_state &= (SA_TYPE_ID_ALLOCATOR_SER | SA_TYPE_ID_CAMERA_PROVIDER);
+			p->ux_state = end_inherit_ux_state(p);
 		}
 
 		if (p->ux_state & SA_TYPE_ONCE_UX) {

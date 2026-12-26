@@ -1622,6 +1622,8 @@ struct task_struct {
 #endif
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 	int ux_state;
+	/* types and priority that are not inherited, valid with SA_TYPE_INHERIT */
+	int static_ux;
 	atomic64_t inherit_ux;
 	struct list_head ux_entry;
 	int ux_depth;
