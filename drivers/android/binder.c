@@ -716,6 +716,13 @@ struct binder_transaction {
 	 * one that asked for it with /proc/oplus_binder/ux_flag.
 	 */
 	bool    async_ux;
+	/*
+	 * For binder_enqueue_ux_work_ilocked(). ux_skipped is protected by
+	 * the inner lock of the target process.
+	 */
+	bool    queue_ux;
+	u8      ux_skipped;
+	pid_t   sender_tgid;
 	kuid_t	sender_euid;
 	binder_uintptr_t security_ctx;
 	/**
@@ -993,6 +1000,80 @@ binder_enqueue_work_ilocked(struct binder_work *work,
 	BUG_ON(work->entry.next && !list_empty(&work->entry));
 	list_add_tail(&work->entry, target_list);
 }
+
+#ifdef OPLUS_FEATURE_SCHED_ASSIST
+static bool binder_ux_queue_enable = true;
+module_param_named(ux_queue, binder_ux_queue_enable, bool, 0644);
+
+/* How many entries to look at, and how often one can be overtaken */
+#define BINDER_UX_QUEUE_SCAN	20
+#define BINDER_UX_QUEUE_SKIP	2
+
+/**
+ * binder_enqueue_ux_work_ilocked() - Add a transaction to a work list
+ * @proc:         process that owns the list
+ * @work:         struct binder_work of the transaction
+ * @target_list:  proc->todo or the async_todo of a node of @proc
+ *
+ * Transactions of UX tasks overtake others at the end of the list. Oneway
+ * ones only overtake oneway ones of other processes, because those of one
+ * process to a node have to stay in order. Synchronous ones only overtake
+ * others in system_server.
+ *
+ * Requires the proc->inner_lock to be held.
+ */
+static void binder_enqueue_ux_work_ilocked(struct binder_proc *proc,
+					   struct binder_work *work,
+					   struct list_head *target_list)
+{
+	struct list_head *pos = target_list;
+	struct binder_transaction *t;
+	struct binder_work *w;
+	bool oneway;
+	int n = 0;
+
+	if (work->type != BINDER_WORK_TRANSACTION ||
+	    !READ_ONCE(binder_ux_queue_enable) || !sysctl_sched_assist_enabled)
+		goto add;
+
+	t = container_of(work, struct binder_transaction, work);
+	oneway = t->flags & TF_ONE_WAY;
+	if (!t->queue_ux ||
+	    (!oneway && strncmp(proc->tsk->comm, "system_server", TASK_COMM_LEN)))
+		goto add;
+
+	list_for_each_entry_reverse(w, target_list, entry) {
+		struct binder_transaction *other;
+
+		if (n++ >= BINDER_UX_QUEUE_SCAN ||
+		    w->type != BINDER_WORK_TRANSACTION)
+			break;
+
+		other = container_of(w, struct binder_transaction, work);
+		if (other->queue_ux || other->ux_skipped >= BINDER_UX_QUEUE_SKIP)
+			break;
+
+		if (oneway && (!(other->flags & TF_ONE_WAY) ||
+			       other->sender_tgid == t->sender_tgid))
+			break;
+
+		other->ux_skipped++;
+		pos = &w->entry;
+	}
+
+add:
+	BUG_ON(work->entry.next && !list_empty(&work->entry));
+	/* before pos, which is the end of the list if nothing is overtaken */
+	list_add_tail(&work->entry, pos);
+}
+#else
+static void binder_enqueue_ux_work_ilocked(struct binder_proc *proc,
+					   struct binder_work *work,
+					   struct list_head *target_list)
+{
+	binder_enqueue_work_ilocked(work, target_list);
+}
+#endif /* OPLUS_FEATURE_SCHED_ASSIST */
 
 /**
  * binder_enqueue_deferred_thread_work_ilocked() - Add deferred thread work
@@ -3606,7 +3687,7 @@ static int binder_proc_transaction(struct binder_transaction *t,
 #ifdef CONFIG_OPLUS_BINDER_STRATEGY
 		obwork_restrict(proc, t);
 #else
-		binder_enqueue_work_ilocked(&t->work, &proc->todo);
+		binder_enqueue_ux_work_ilocked(proc, &t->work, &proc->todo);
 #endif
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 		if (sysctl_sched_assist_enabled && !oneway &&
@@ -3622,7 +3703,7 @@ static int binder_proc_transaction(struct binder_transaction *t,
 			call_binderevent_notifiers(0, (void *)&binder_notify_obj);
 		}
 #endif
-		binder_enqueue_work_ilocked(&t->work, &node->async_todo);
+		binder_enqueue_ux_work_ilocked(proc, &t->work, &node->async_todo);
 	}
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
 	fbg_binder_wakeup_hook(NULL, current, proc->tsk, thread ? thread->task :NULL, t->code,
@@ -3985,6 +4066,9 @@ static void binder_transaction(struct binder_proc *proc,
 	    (test_set_inherit_ux(current) ||
 	     READ_ONCE(current->binder_async_ux_enable)))
 		t->async_ux = true;
+	t->sender_tgid = current->tgid;
+	t->queue_ux = (t->flags & TF_ONE_WAY) ? t->async_ux :
+		      test_set_inherit_ux(current) || rt_task(current);
 #endif /* OPLUS_FEATURE_SCHED_ASSIST */
 	if (!(t->flags & TF_ONE_WAY) &&
 	    binder_supported_policy(current->policy)) {
@@ -4689,8 +4773,8 @@ static int binder_thread_write(struct binder_proc *proc,
 				if (!w) {
 					buf_node->has_async_transaction = false;
 				} else {
-					binder_enqueue_work_ilocked(
-							w, &proc->todo);
+					binder_enqueue_ux_work_ilocked(
+							proc, w, &proc->todo);
 					binder_wakeup_proc_ilocked(proc);
 				}
 				binder_node_inner_unlock(buf_node);
