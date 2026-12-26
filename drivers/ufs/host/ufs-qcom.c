@@ -355,6 +355,9 @@ static int ufs_qcom_enable_lane_clks(struct ufs_qcom_host *host)
 {
 	int err;
 
+	if (host->is_lane_clks_enabled)
+		return 0;
+
 	err = clk_bulk_prepare_enable(host->num_clks, host->clks);
 	if (err)
 		return err;
@@ -786,7 +789,24 @@ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		ufshcd_readl(hba, UFS_MEM_ICE_CFG);
 	}
 
-	return ufs_qcom_ice_resume(host);
+	err = ufs_qcom_ice_resume(host);
+	if (err)
+		return err;
+
+#ifdef CONFIG_SCSI_UFS_CRYPTO
+	/*
+	 * Under Hibern8 suspend (spm_lvl/rpm_lvl=3), UFS_PHY_GDSC collapse
+	 * drops ICE keyslots without running ufshcd_hba_start(). Re-enable
+	 * ICE and reprogram active keyslots before crypto I/O resumes.
+	 */
+	if ((hba->caps & UFSHCD_CAP_CRYPTO) && !ufs_qcom_is_link_off(hba)) {
+		ufs_qcom_ice_enable(host);
+		ufs_qcom_config_ice_allocator(host);
+		blk_crypto_reprogram_all_keys(&hba->crypto_profile);
+	}
+#endif
+
+	return 0;
 }
 
 static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_qcom_host *host, bool enable)
