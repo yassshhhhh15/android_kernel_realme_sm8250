@@ -10,6 +10,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -37,6 +38,11 @@ struct samsung_s6e3hc3 {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;
+	bool boot_splash_active;
+	bool need_display_on;
+	bool first_frame_done;
+	u16 boot_splash_w;
+	u16 boot_splash_h;
 	u16 last_bl;
 };
 
@@ -164,6 +170,41 @@ static u32 s6e3hc3_ofp_get_brightness(void *priv)
 	return ctx ? READ_ONCE(ctx->last_bl) : 0;
 }
 
+static int samsung_s6e3hc3_send_display_on_locked(struct samsung_s6e3hc3 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	u16 br = READ_ONCE(ctx->last_bl);
+	u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (br > 0)
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (!dsi_ctx.accum_err) {
+		WRITE_ONCE(ctx->need_display_on, false);
+		dev_info_once(&dsi->dev, "handoff: post_on display on, brightness=%u\n", br);
+	}
+	return dsi_ctx.accum_err;
+}
+
+static int s6e3hc3_ofp_post_first_frame(void *priv)
+{
+	struct samsung_s6e3hc3 *ctx = priv;
+	int ret = 0;
+
+	if (!ctx || !READ_ONCE(ctx->need_display_on))
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->prepared && ctx->need_display_on) {
+		ctx->first_frame_done = true;
+		ret = samsung_s6e3hc3_send_display_on_locked(ctx);
+	}
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
 static int s6e3hc3_ofp_set_brightness(void *priv, u32 val)
 {
 	struct samsung_s6e3hc3 *ctx = priv;
@@ -173,8 +214,14 @@ static int s6e3hc3_ofp_set_brightness(void *priv, u32 val)
 		return -ENODEV;
 	mutex_lock(&ctx->lock);
 	WRITE_ONCE(ctx->last_bl, (u16)val);
-	if (ctx->prepared && !ctx->hbm_active)
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, (u16)val);
+	if (ctx->prepared && !ctx->hbm_active) {
+		if (ctx->need_display_on) {
+			if (ctx->first_frame_done && val > 0)
+				ret = samsung_s6e3hc3_send_display_on_locked(ctx);
+		} else {
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, (u16)val);
+		}
+	}
 	mutex_unlock(&ctx->lock);
 	return ret < 0 ? ret : 0;
 }
@@ -292,6 +339,7 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.set_brightness = s6e3hc3_ofp_set_brightness,
 	.set_refresh_rate = s6e3hc3_ofp_set_refresh_rate,
 	.get_dsc_slice = s6e3hc3_ofp_get_dsc_slice,
+	.post_first_frame = s6e3hc3_ofp_post_first_frame,
 };
 
 static inline struct samsung_s6e3hc3 *to_samsung_s6e3hc3(struct drm_panel *panel)
@@ -488,19 +536,10 @@ static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x1f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 
-	if (s6e3hc3->panel.backlight) {
-		u16 br = backlight_get_brightness(s6e3hc3->panel.backlight);
-		u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
+	if (s6e3hc3->panel.backlight)
+		WRITE_ONCE(s6e3hc3->last_bl, backlight_get_brightness(s6e3hc3->panel.backlight));
 
-		WRITE_ONCE(s6e3hc3->last_bl, br);
-		mipi_dsi_dcs_write_buffer_multi(&ctx, bl_cmd, sizeof(bl_cmd));
-	}
-
-	mipi_dsi_dcs_set_display_on_multi(&ctx);
-	if (!ctx.accum_err)
-		dev_info_once(&dsi->dev, "handoff: display on, brightness=%u\n",
-			      READ_ONCE(s6e3hc3->last_bl));
-
+	/* Defer 0x29 (DISPLAY_ON) until first real frame flushes (OP16 post_on_backlight). */
 	return ctx.accum_err;
 }
 
@@ -522,6 +561,8 @@ static int samsung_s6e3hc3_prepare(struct drm_panel *panel)
 {
 	struct samsung_s6e3hc3 *ctx = to_samsung_s6e3hc3(panel);
 	struct device *dev = &ctx->dsi->dev;
+	u16 width = 1080, height = 2412;
+	int vrefresh = 120;
 	int ret;
 
 	mutex_lock(&ctx->lock);
@@ -534,6 +575,78 @@ static int samsung_s6e3hc3_prepare(struct drm_panel *panel)
 	}
 	if (ctx->vout_gpio)
 		gpiod_set_value_cansleep(ctx->vout_gpio, 1);
+
+	if (ctx->connector && ctx->connector->state &&
+	    ctx->connector->state->crtc &&
+	    ctx->connector->state->crtc->state) {
+		const struct drm_display_mode *m =
+			&ctx->connector->state->crtc->state->adjusted_mode;
+		int r = drm_mode_vrefresh(m);
+
+		if (m->hdisplay && m->vdisplay) {
+			width = m->hdisplay;
+			height = m->vdisplay;
+		}
+		if (r > 0)
+			vrefresh = r;
+	}
+
+	if (ctx->boot_splash_active) {
+		u16 hw_h = oplus_display_get_boot_splash_height();
+
+		ctx->boot_splash_active = false;
+		if (hw_h == 2412) {
+			ctx->boot_splash_w = 1080;
+			ctx->boot_splash_h = 2412;
+		} else if (hw_h == 3216) {
+			ctx->boot_splash_w = 1440;
+			ctx->boot_splash_h = 3216;
+		}
+		if (ctx->boot_splash_w == width && ctx->boot_splash_h == height) {
+			struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+			struct drm_dsc_picture_parameter_set pps;
+			u8 pps_cmd[90];
+
+			if (!samsung_s6e3hc3_fill_dsc(&ctx->dsc, width, height)) {
+				drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+				pps_cmd[0] = 0x9e;
+				memcpy(&pps_cmd[1], &pps, sizeof(pps_cmd) - 1);
+				ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+				mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, pps_cmd, sizeof(pps_cmd));
+				mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9d, 0x01);
+				mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+				mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_TEAR_ON,
+							     MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+				mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+				mipi_dsi_dcs_set_column_address_multi(&dsi_ctx, 0x0000, width - 1);
+				mipi_dsi_dcs_set_page_address_multi(&dsi_ctx, 0x0000, height - 1);
+				samsung_s6e3hc3_write_te_b9(&dsi_ctx, vrefresh);
+				samsung_s6e3hc3_write_fps_reg(&dsi_ctx, vrefresh);
+				if (!dsi_ctx.accum_err) {
+					ctx->prepared = true;
+					ctx->hbm_active = false;
+					WRITE_ONCE(ctx->need_display_on, false);
+					ctx->first_frame_done = true;
+					dev_info(dev, "handoff: seamless cont_splash adopted (%ux%u@%d, hw_h=%u)\n",
+						 width, height, vrefresh, hw_h);
+					mutex_unlock(&ctx->lock);
+					oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
+					return 0;
+				}
+			}
+		} else {
+			struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+			dev_info(dev, "handoff: splash mode switch %ux%u -> %ux%u (deferring 0x29)\n",
+				 ctx->boot_splash_w, ctx->boot_splash_h, width, height);
+			ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+						     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+						     0x00, 0x00);
+			mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 22);
+		}
+	}
 
 	dev_info_once(dev, "handoff: starting panel reset\n");
 	samsung_s6e3hc3_reset(ctx);
@@ -549,14 +662,11 @@ static int samsung_s6e3hc3_prepare(struct drm_panel *panel)
 
 	ctx->prepared = true;
 	ctx->hbm_active = false;
+	ctx->first_frame_done = false;
+	WRITE_ONCE(ctx->need_display_on, true);
 
-	if (panel->backlight) {
-		u16 br = backlight_get_brightness(panel->backlight);
-
-		ctx->last_bl = br;
-		if (br > 0)
-			mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, br);
-	}
+	if (panel->backlight)
+		WRITE_ONCE(ctx->last_bl, backlight_get_brightness(panel->backlight));
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
@@ -574,6 +684,8 @@ static int samsung_s6e3hc3_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->hbm_active = false;
+	WRITE_ONCE(ctx->need_display_on, false);
+	ctx->first_frame_done = false;
 
 	ret = samsung_s6e3hc3_off(ctx);
 	if (ret < 0)
@@ -670,12 +782,17 @@ static int samsung_s6e3hc3_bl_update_status(struct backlight_device *bl)
 	mutex_lock(&ctx->lock);
 	WRITE_ONCE(ctx->last_bl, brightness);
 	if (ctx->prepared && !ctx->hbm_active) {
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
-		if (ret >= 0 && brightness)
-			dev_info_once(&ctx->dsi->dev, "handoff: backlight update=%u\n",
-				      brightness);
-		if (ret > 0)
-			ret = 0;
+		if (ctx->need_display_on) {
+			if (ctx->first_frame_done && brightness > 0)
+				ret = samsung_s6e3hc3_send_display_on_locked(ctx);
+		} else {
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+			if (ret >= 0 && brightness)
+				dev_info_once(&ctx->dsi->dev, "handoff: backlight update=%u\n",
+					      brightness);
+			if (ret > 0)
+				ret = 0;
+		}
 	}
 	mutex_unlock(&ctx->lock);
 
@@ -729,13 +846,32 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		dev_err(dev, "Failed to enable panel regulators: %d\n", ret);
 
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
 
+	{
+		const char *splash = saved_command_line ?
+			strstr(saved_command_line, "msm_drm.dsi_display0=") : NULL;
+
+		if (splash && splash[21] && splash[21] != ' ' &&
+		    strncmp(splash + 21, "none", 4) != 0) {
+			ctx->boot_splash_active = true;
+			if (strstr(splash, "1440_3216")) {
+				ctx->boot_splash_w = 1440;
+				ctx->boot_splash_h = 3216;
+			} else if (strstr(splash, "1080_2412")) {
+				ctx->boot_splash_w = 1080;
+				ctx->boot_splash_h = 2412;
+			}
+		}
+	}
+
 	if (ctx->reset_gpio)
-		dev_info_once(dev, "handoff: probe asserted reset\n");
+		dev_info_once(dev, "handoff: probe kept reset deasserted (splash=%d %ux%u)\n",
+			      ctx->boot_splash_active,
+			      ctx->boot_splash_w, ctx->boot_splash_h);
 
 	ctx->vout_gpio = devm_gpiod_get_optional(dev, "vout", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->vout_gpio))

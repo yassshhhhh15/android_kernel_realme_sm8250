@@ -5,6 +5,7 @@
  */
 
 #include <linux/of.h>
+#include <linux/sm8250_oplus_ofp.h>
 
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_framebuffer.h>
@@ -353,6 +354,20 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
 	return drm_atomic_helper_commit(dev, state, nonblock);
 }
 
+static bool msm_state_has_active_fb(struct drm_atomic_state *state)
+{
+	struct drm_plane_state *ps;
+	struct drm_plane *plane;
+	int i;
+
+	for_each_new_plane_in_state(state, plane, ps, i) {
+		if (ps->fb && ps->crtc)
+			return true;
+	}
+
+	return false;
+}
+
 /* An imported buffer is a handoff marker, not proof of visible content. */
 static u32 msm_handoff_fb(struct drm_atomic_state *state, bool async)
 {
@@ -369,15 +384,15 @@ static u32 msm_handoff_fb(struct drm_atomic_state *state, bool async)
 		struct drm_gem_object *bo;
 		bool imported;
 
-		if (!fb || !ps->crtc || plane->type != DRM_PLANE_TYPE_PRIMARY)
+		if (!fb || !ps->crtc)
 			continue;
 		bo = msm_framebuffer_bo(fb, 0);
 		imported = bo && drm_gem_is_imported(bo);
 		if (test_and_set_bit(imported, &seen))
 			continue;
 		dev_info(state->dev->dev,
-			 "handoff: primary fb=%u creator=%s imported=%d async=%d\n",
-			 fb->base.id, fb->comm, imported, async);
+			 "handoff: first fb=%u plane=%s type=%d creator=%s imported=%d async=%d\n",
+			 fb->base.id, plane->name, plane->type, fb->comm, imported, async);
 		return fb->base.id;
 	}
 
@@ -393,6 +408,7 @@ void msm_atomic_commit_tail(struct drm_atomic_state *state)
 	unsigned crtc_mask = get_crtc_mask(state);
 	bool async = can_do_async(state, &async_crtc);
 	u32 handoff_fb = msm_handoff_fb(state, async);
+	bool has_active_fb = msm_state_has_active_fb(state);
 
 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
 
@@ -486,6 +502,9 @@ fallback:
 		if (handoff_fb)
 			dev_info(dev->dev, "handoff: wait_flush returned fb=%u mask=%#x\n",
 				 handoff_fb, vbl_mask);
+		if (has_active_fb && vbl_mask &&
+		    of_machine_is_compatible("qcom,sm8250"))
+			oplus_display_post_first_frame();
 
 		vblank_put(kms, vbl_mask);
 

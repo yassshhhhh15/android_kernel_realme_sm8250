@@ -113,6 +113,7 @@ struct oplus_display_panel_desc {
 	int (*set_refresh_rate)(void *priv, int vrefresh);
 	int (*get_dsc_slice)(void *priv, const struct drm_display_mode *mode,
 			     u16 *slice_width, u16 *slice_height);
+	int (*post_first_frame)(void *priv);
 };
 
 typedef int (*opticalfp_handler)(struct fp_underscreen_info *tp_info);
@@ -153,6 +154,9 @@ bool oplus_display_supports_seamless_fps(void);
 int oplus_display_set_refresh_rate(int vrefresh);
 int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
 				u16 *slice_width, u16 *slice_height);
+int oplus_display_post_first_frame(void);
+void oplus_display_set_boot_splash_height(u16 height);
+u16 oplus_display_get_boot_splash_height(void);
 #else
 static inline int oplus_display_register_panel(const struct oplus_display_panel_desc *desc,
 					       void *priv) { return 0; }
@@ -173,6 +177,9 @@ static inline int oplus_display_set_refresh_rate(int vrefresh) { return -EOPNOTS
 static inline int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
 					      u16 *slice_width, u16 *slice_height)
 { return -EOPNOTSUPP; }
+static inline int oplus_display_post_first_frame(void) { return 0; }
+static inline void oplus_display_set_boot_splash_height(u16 height) {}
+static inline u16 oplus_display_get_boot_splash_height(void) { return 0; }
 #endif
 
 #endif /* _LINUX_SM8250_OPLUS_OFP_H */

@@ -8,6 +8,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -36,6 +37,9 @@ struct samsung_amb655x {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;
+	bool boot_splash_active;
+	bool need_display_on;
+	bool first_frame_done;
 	u16 last_bl;
 };
 
@@ -139,16 +143,61 @@ static u32 amb655x_ofp_get_brightness(void *priv)
 	return ctx ? READ_ONCE(ctx->last_bl) : 0;
 }
 
+static int samsung_amb655x_send_display_on_locked(struct samsung_amb655x *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	u16 br = READ_ONCE(ctx->last_bl);
+	u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (br > 0)
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9F, 0x5A, 0x5A);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_ENTER_NORMAL_MODE);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9F, 0xA5, 0xA5);
+	if (!dsi_ctx.accum_err) {
+		WRITE_ONCE(ctx->need_display_on, false);
+		dev_info_once(&dsi->dev, "handoff: post_on display on, brightness=%u\n", br);
+	}
+	return dsi_ctx.accum_err;
+}
+
+static int amb655x_ofp_post_first_frame(void *priv)
+{
+	struct samsung_amb655x *ctx = priv;
+	int ret = 0;
+
+	if (!ctx || !READ_ONCE(ctx->need_display_on))
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->prepared && ctx->need_display_on) {
+		ctx->first_frame_done = true;
+		ret = samsung_amb655x_send_display_on_locked(ctx);
+	}
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
 static int amb655x_ofp_set_brightness(void *priv, u32 val)
 {
 	struct samsung_amb655x *ctx = priv;
 	int ret = 0;
+
 	if (!ctx)
 		return -ENODEV;
 	mutex_lock(&ctx->lock);
 	WRITE_ONCE(ctx->last_bl, (u16)val);
-	if (ctx->prepared && !ctx->hbm_active)
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, (u16)val);
+	if (ctx->prepared && !ctx->hbm_active) {
+		if (ctx->need_display_on) {
+			if (ctx->first_frame_done && val > 0)
+				ret = samsung_amb655x_send_display_on_locked(ctx);
+		} else {
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, (u16)val);
+		}
+	}
 	mutex_unlock(&ctx->lock);
 	return ret < 0 ? ret : 0;
 }
@@ -196,6 +245,7 @@ static const struct oplus_display_panel_desc amb655x_oplus_desc = {
 	.get_brightness = amb655x_ofp_get_brightness,
 	.set_brightness = amb655x_ofp_set_brightness,
 	.set_refresh_rate = amb655x_ofp_set_refresh_rate,
+	.post_first_frame = amb655x_ofp_post_first_frame,
 };
 
 static inline
@@ -392,20 +442,11 @@ skip_dsc:
 	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
-	if (amb655x->panel.backlight) {
-		u16 br = backlight_get_brightness(amb655x->panel.backlight);
-		u8 bl_cmd[3] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, br >> 8, br & 0xff };
-
-		WRITE_ONCE(amb655x->last_bl, br);
-		mipi_dsi_dcs_write_buffer_multi(&ctx, bl_cmd, sizeof(bl_cmd));
-	}
+	if (amb655x->panel.backlight)
+		WRITE_ONCE(amb655x->last_bl, backlight_get_brightness(amb655x->panel.backlight));
 	mipi_dsi_msleep(&ctx, 110);
 
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0x9F, 0x5A, 0x5A);
-	mipi_dsi_dcs_set_display_on_multi(&ctx);
-	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_ENTER_NORMAL_MODE);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0x9F, 0xA5, 0xA5);
-
+	/* Defer 0x29 (DISPLAY_ON) until first real frame flushes (OP16 post_on_backlight). */
 	return ctx.accum_err;
 }
 
@@ -452,6 +493,41 @@ static int samsung_amb655x_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	if (ctx->boot_splash_active) {
+		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+		int vrefresh = 120;
+
+		ctx->boot_splash_active = false;
+		if (ctx->connector && ctx->connector->state &&
+		    ctx->connector->state->crtc &&
+		    ctx->connector->state->crtc->state) {
+			int r = drm_mode_vrefresh(
+				&ctx->connector->state->crtc->state->adjusted_mode);
+			if (r > 0)
+				vrefresh = r;
+		}
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_TEAR_ON,
+					     MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+		if (vrefresh <= 60)
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+		else
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x10);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		if (!dsi_ctx.accum_err) {
+			ctx->prepared = true;
+			ctx->hbm_active = false;
+			WRITE_ONCE(ctx->need_display_on, false);
+			ctx->first_frame_done = true;
+			dev_info(dev, "handoff: seamless cont_splash adopted (1080x2400@%d)\n",
+				 vrefresh);
+			mutex_unlock(&ctx->lock);
+			oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
+			return 0;
+		}
+	}
+
 	samsung_amb655x_reset(ctx);
 
 	ret = samsung_amb655x_on(ctx);
@@ -466,13 +542,11 @@ static int samsung_amb655x_prepare(struct drm_panel *panel)
 	msleep(28);
 	ctx->prepared = true;
 	ctx->hbm_active = false;
+	ctx->first_frame_done = false;
+	WRITE_ONCE(ctx->need_display_on, true);
 
-	if (panel->backlight) {
-		u16 br = backlight_get_brightness(panel->backlight);
-		ctx->last_bl = br;
-		if (br > 0)
-			mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, br);
-	}
+	if (panel->backlight)
+		WRITE_ONCE(ctx->last_bl, backlight_get_brightness(panel->backlight));
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
@@ -490,6 +564,8 @@ static int samsung_amb655x_unprepare(struct drm_panel *panel)
 	mutex_lock(&amb655x->lock);
 	amb655x->prepared = false;
 	amb655x->hbm_active = false;
+	WRITE_ONCE(amb655x->need_display_on, false);
+	amb655x->first_frame_done = false;
 
 	ret = samsung_amb655x_off(amb655x);
 	if (ret < 0)
@@ -584,10 +660,15 @@ static int samsung_amb655x_bl_update_status(struct backlight_device *bl)
 	mutex_lock(&ctx->lock);
 	WRITE_ONCE(ctx->last_bl, brightness);
 	if (ctx->prepared && !ctx->hbm_active) {
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi,
-								brightness);
-		if (ret > 0)
-			ret = 0;
+		if (ctx->need_display_on) {
+			if (ctx->first_frame_done && brightness > 0)
+				ret = samsung_amb655x_send_display_on_locked(ctx);
+		} else {
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi,
+									brightness);
+			if (ret > 0)
+				ret = 0;
+		}
 	}
 	mutex_unlock(&ctx->lock);
 
@@ -642,10 +723,23 @@ static int samsung_amb655x_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
 
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
+
+	{
+		const char *splash = saved_command_line ?
+			strstr(saved_command_line, "msm_drm.dsi_display0=") : NULL;
+
+		if (splash && splash[21] && splash[21] != ' ' &&
+		    strncmp(splash + 21, "none", 4) != 0)
+			ctx->boot_splash_active = true;
+	}
+
+	if (ctx->reset_gpio)
+		dev_info_once(dev, "handoff: probe kept reset deasserted (splash=%d)\n",
+			      ctx->boot_splash_active);
 
 	ctx->dsi = dsi;
 	ctx->last_bl = AMB655X_DEFAULT_BRIGHTNESS;

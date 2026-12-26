@@ -12,7 +12,10 @@
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
 #include <linux/of_irq.h>
+#include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/pm_opp.h>
+#include <linux/sm8250_oplus_ofp.h>
 
 #include <drm/drm_crtc.h>
 #include <drm/drm_file.h>
@@ -1136,6 +1139,104 @@ unsigned long dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
 
 #define	DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE	412500000
 
+static void dpu_kms_quiesce_boot_splash(struct dpu_kms *dpu_kms)
+{
+	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+	bool quiesced = false;
+	int i, t;
+
+	if (!cat || !dpu_kms->mmio || !of_machine_is_compatible("qcom,sm8250"))
+		return;
+
+	/*
+	 * Follow dpu_hw_intf_disable_autorefresh() ordering so an in-flight
+	 * bootloader DSC CMD frame completes cleanly into panel GRAM:
+	 *   1. Disconnect external TE (INTF_TEAR_SYNC_CONFIG_VSYNC BIT(20))
+	 *   2. Clear autorefresh enable (INTF_TEAR_AUTOREFRESH_CONFIG BIT(31))
+	 *   3. Poll INTF_TEAR_LINE_COUNT (wr_ptr_line_count) until idle
+	 *   4. Only then disable INTF_TEAR_TEAR_CHECK_EN (0x284)
+	 */
+	for (i = 0; i < cat->intf_count; i++) {
+		const struct dpu_intf_cfg *intf = &cat->intf[i];
+		u32 ar, te, sync_cfg, wr_before, wr, prev_wr;
+		int stable = 0;
+
+		if (intf->type != INTF_DSI || intf->len < 0x2c0)
+			continue;
+		ar = readl_relaxed(dpu_kms->mmio + intf->base + 0x2b4);
+		te = readl_relaxed(dpu_kms->mmio + intf->base + 0x284);
+		if (!((ar & BIT(31)) || te))
+			continue;
+
+		wr_before = readl_relaxed(dpu_kms->mmio + intf->base + 0x2b0) & 0xffff;
+		sync_cfg = readl_relaxed(dpu_kms->mmio + intf->base + 0x288);
+		writel_relaxed(sync_cfg & ~BIT(20),
+			       dpu_kms->mmio + intf->base + 0x288);
+		writel_relaxed(ar & ~BIT(31),
+			       dpu_kms->mmio + intf->base + 0x2b4);
+		wmb();
+
+		wr = wr_before;
+		prev_wr = wr_before;
+		for (t = 0; t < 120; t++) {
+			usleep_range(250, 350);
+			wr = readl_relaxed(dpu_kms->mmio + intf->base + 0x2b0) & 0xffff;
+			if (wr == 0 || wr == prev_wr) {
+				if (++stable >= 2)
+					break;
+			} else {
+				stable = 0;
+				prev_wr = wr;
+			}
+		}
+
+		writel_relaxed(0, dpu_kms->mmio + intf->base + 0x284);
+		wmb();
+		if (wr >= 1000 && wr <= 4096)
+			oplus_display_set_boot_splash_height((u16)wr);
+		pr_info("handoff: quiesced boot %s autorefresh (ar=%#x te=%#x wr=%u->%u polls=%d)\n",
+			intf->name, ar, te, wr_before, wr, t);
+		quiesced = true;
+	}
+
+	for (i = 0; i < cat->pingpong_count; i++) {
+		const struct dpu_pingpong_cfg *pp = &cat->pingpong[i];
+		u32 ar;
+
+		if (pp->len < 0x34)
+			continue;
+		ar = readl_relaxed(dpu_kms->mmio + pp->base + 0x30);
+		if (ar & BIT(31)) {
+			writel_relaxed(0, dpu_kms->mmio + pp->base + 0x30);
+			wmb();
+			msleep(18);
+			writel_relaxed(0, dpu_kms->mmio + pp->base + 0x00);
+			wmb();
+			pr_info("handoff: quiesced boot %s autorefresh (ar=%#x)\n",
+				pp->name, ar);
+			quiesced = true;
+		}
+	}
+
+	if (!quiesced)
+		return;
+
+	for (t = 0; t < 20; t++) {
+		bool busy = false;
+
+		for (i = 0; i < cat->ctl_count; i++) {
+			if (readl_relaxed(dpu_kms->mmio + cat->ctl[i].base + 0x1c) & BIT(0)) {
+				busy = true;
+				break;
+			}
+		}
+		if (!busy)
+			break;
+		usleep_range(1000, 1500);
+	}
+	pr_info("handoff: boot splash DMA quiesce complete (ctl_polls=%d)\n", t);
+}
+
 static int dpu_kms_hw_init(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
@@ -1175,6 +1276,8 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		rc = -EINVAL;
 		goto err_pm_put;
 	}
+
+	dpu_kms_quiesce_boot_splash(dpu_kms);
 
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as

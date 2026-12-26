@@ -760,5 +760,31 @@ int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
 }
 EXPORT_SYMBOL_GPL(oplus_display_get_dsc_slice);
 
+int oplus_display_post_first_frame(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+
+	if (!desc || !desc->post_first_frame)
+		return 0;
+
+	return desc->post_first_frame(priv);
+}
+EXPORT_SYMBOL_GPL(oplus_display_post_first_frame);
+
+static u16 g_boot_splash_height;
+
+void oplus_display_set_boot_splash_height(u16 height)
+{
+	WRITE_ONCE(g_boot_splash_height, height);
+}
+EXPORT_SYMBOL_GPL(oplus_display_set_boot_splash_height);
+
+u16 oplus_display_get_boot_splash_height(void)
+{
+	return READ_ONCE(g_boot_splash_height);
+}
+EXPORT_SYMBOL_GPL(oplus_display_get_boot_splash_height);
+
 MODULE_DESCRIPTION("Shared OPLUS /dev/oplus_display and OFP HW dim-layer bridge");
 MODULE_LICENSE("GPL");

@@ -4,6 +4,8 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/init.h>
+#include <linux/of.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interconnect.h>
@@ -340,6 +342,16 @@ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
 static int msm_mdss_reset(struct device *dev)
 {
 	struct reset_control *reset;
+
+	if (of_machine_is_compatible("qcom,sm8250") && saved_command_line) {
+		const char *splash = strstr(saved_command_line, "msm_drm.dsi_display0=");
+
+		if (splash && splash[21] && splash[21] != ' ' &&
+		    strncmp(splash + 21, "none", 4) != 0) {
+			dev_info(dev, "handoff: skipping MDSS_CORE_BCR reset to preserve bootloader splash\n");
+			return 0;
+		}
+	}
 
 	reset = reset_control_get_optional_exclusive(dev, NULL);
 	if (!reset) {
