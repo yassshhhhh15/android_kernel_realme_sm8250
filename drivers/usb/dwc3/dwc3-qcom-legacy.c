@@ -829,6 +829,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
 	pm_runtime_forbid(dev);
+	device_enable_async_suspend(dev);
 
 	return 0;
 

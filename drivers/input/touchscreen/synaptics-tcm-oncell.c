@@ -687,6 +687,12 @@ static void s3908_power_off(void *data)
 	regulator_bulk_disable(ARRAY_SIZE(ts->supplies), ts->supplies);
 }
 
+static int s3908_enable_child_async(struct device *dev, void *data)
+{
+	device_enable_async_suspend(dev);
+	return 0;
+}
+
 static int s3908_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -773,6 +779,9 @@ static int s3908_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 	ts->input = input;
+	device_enable_async_suspend(dev);
+	device_enable_async_suspend(&input->dev);
+	device_for_each_child(&input->dev, NULL, s3908_enable_child_async);
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, s3908_irq,
 					IRQF_ONESHOT, dev_name(dev), ts);
 	trace_s3908_probe_stage("request-irq", ret, client->irq, 0, 0, 0, 0);

@@ -102,6 +102,8 @@ static int pci_pwrctrl_pwrseq_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "Failed to register the pwrctrl wrapper\n");
 
+	device_enable_async_suspend(dev);
+
 	return 0;
 }
 

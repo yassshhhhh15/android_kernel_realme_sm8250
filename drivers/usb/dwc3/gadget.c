@@ -4869,6 +4869,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 		goto err5;
 	}
 
+	device_enable_async_suspend(&dwc->gadget->dev);
+
 	if (DWC3_IP_IS(DWC32) && dwc->maximum_speed == USB_SPEED_SUPER_PLUS)
 		dwc3_gadget_set_ssp_rate(dwc->gadget, dwc->max_ssp_rate);
 	else
@@ -4943,5 +4945,12 @@ int dwc3_gadget_resume(struct dwc3 *dwc)
 	if (!dwc->gadget_driver || !dwc->softconnect)
 		return 0;
 
-	return dwc3_gadget_soft_connect(dwc);
+	/*
+	 * Callers in dwc3_resume_common() just ran dwc3_core_init_for_resume(),
+	 * which already issued dwc3_core_soft_reset() and dwc3_event_buffers_setup().
+	 * Skip the redundant second soft reset (50 ms on DWC_usb31 <=1.80a).
+	 */
+	dwc3_event_buffers_setup(dwc);
+	__dwc3_gadget_start(dwc);
+	return dwc3_gadget_run_stop(dwc, true);
 }

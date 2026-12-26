@@ -2197,6 +2197,13 @@ static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)
 	return usb_psy;
 }
 
+static int dwc3_enable_child_async(struct device *dev, void *data)
+{
+	device_enable_async_suspend(dev);
+	device_for_each_child(dev, NULL, dwc3_enable_child_async);
+	return 0;
+}
+
 int dwc3_core_probe(const struct dwc3_probe_data *data)
 {
 	struct dwc3		*dwc = data->dwc;
@@ -2340,6 +2347,8 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 	pm_runtime_put(dev);
 
 	dma_set_max_seg_size(dev, UINT_MAX);
+	device_enable_async_suspend(dev);
+	device_for_each_child(dev, NULL, dwc3_enable_child_async);
 
 	return 0;
 
