@@ -488,6 +488,7 @@ static void mdm_ssr_fn(struct work_struct *work)
 		spin_unlock_irqrestore(&mdm_drv->ssr_lock, flags);
 		dev_err(&esoc_clink->dev,
 			"qcom_esoc: SSR in FAILED_LATCHED state; preserving AP/ADB evidence\n");
+		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_CRASH);
 		return;
 	}
 	if (max_retries == 0) {
@@ -496,6 +497,7 @@ static void mdm_ssr_fn(struct work_struct *work)
 			"qcom_esoc: modem %s (%s); Warm-SSR disabled (ssr_max_retries=0), preserving AP/ADB\n",
 			is_silent_hang ? "silent hang" : "crashed",
 			is_silent_hang ? reason : "hw_crash");
+		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_CRASH);
 		return;
 	}
 	if (mdm_drv->ssr_attempts >= max_retries) {
@@ -507,6 +509,7 @@ static void mdm_ssr_fn(struct work_struct *work)
 		dev_err(&esoc_clink->dev,
 			"qcom_esoc: SSR budget exhausted (%u/%u); latching FAILED_LATCHED\n",
 			mdm_drv->ssr_attempts, max_retries);
+		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_CRASH);
 		return;
 	}
 	if (mdm_drv->ssr_attempts > 0 && cooldown_sec > 0 &&
@@ -515,6 +518,7 @@ static void mdm_ssr_fn(struct work_struct *work)
 		dev_warn(&esoc_clink->dev,
 			 "qcom_esoc: SSR suppressed by %us cooldown; preserving AP/ADB\n",
 			 cooldown_sec);
+		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_CRASH);
 		return;
 	}
 
