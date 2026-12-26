@@ -670,6 +670,11 @@
 			opp-hz = /bits/ 64 <3091200000>;
 			opp-peak-kBps = <8368000 51609600>;
 		};
+
+		cpu7_opp22: opp-3187200000 {
+			opp-hz = /bits/ 64 <3187200000>;
+			opp-peak-kBps = <8368000 51609600>;
+		};
 	};
 
 	firmware {
