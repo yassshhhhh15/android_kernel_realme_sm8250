@@ -82,10 +82,16 @@ static int samsung_amb655x_set_hbm_locked(struct samsung_amb655x *ctx, bool enab
 		delay_us = clamp(READ_ONCE(hbm_on_delay_us), 0U, 50000U);
 		if (!dsi_ctx.accum_err && delay_us)
 			usleep_range(delay_us, delay_us + 50);
-		WRITE_ONCE(ctx->hbm_active, true);
+		if (!dsi_ctx.accum_err)
+			WRITE_ONCE(ctx->hbm_active, true);
 	} else {
+		u8 bl_cmd[3];
+
 		restore_bl = READ_ONCE(ctx->last_bl);
-		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, restore_bl);
+		bl_cmd[0] = MIPI_DCS_SET_DISPLAY_BRIGHTNESS;
+		bl_cmd[1] = restore_bl >> 8;
+		bl_cmd[2] = restore_bl & 0xff;
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x4c);
@@ -94,8 +100,9 @@ static int samsung_amb655x_set_hbm_locked(struct samsung_amb655x *ctx, bool enab
 		delay_us = clamp(READ_ONCE(hbm_off_delay_us), 0U, 50000U);
 		if (!dsi_ctx.accum_err && delay_us)
 			usleep_range(delay_us, delay_us + 50);
-		WRITE_ONCE(ctx->hbm_active, false);
-		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, restore_bl);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+		if (!dsi_ctx.accum_err)
+			WRITE_ONCE(ctx->hbm_active, false);
 	}
 	return dsi_ctx.accum_err;
 }

@@ -53,6 +53,8 @@ static bool oplus_ui_ready_sent;
 static bool oplus_fp_pressed;
 static bool oplus_fod_dim_active;
 static bool oplus_fod_want_hbm;
+static bool oplus_fod_dim_applied;
+static int oplus_last_hbm_err;
 
 static int oplus_interpolate(int x, int xa, int xb, int ya, int yb)
 {
@@ -219,52 +221,80 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
+	bool dim_missing = want_dim && !dim_applied;
 	bool prepared, cur_hbm;
 	ktime_t t0;
 	int ret = 0;
 
-	if (!desc || !desc->sync_hbm_with_commit || !desc->set_hbm)
-		return 0;
+	WRITE_ONCE(oplus_fod_dim_applied, want_dim && dim_applied);
+	if (dim_missing) {
+		pr_warn_ratelimited("oplus_ofp: FOD dim layer unavailable, refusing FOD HBM\n");
+		want_hbm = READ_ONCE(oplus_hbm_mode) != 0;
+	}
 
-	if (want_hbm == oplus_is_hbm_active())
+	if (!desc || !desc->set_hbm) {
+		ret = dim_missing ? -ENOSPC : 0;
+		WRITE_ONCE(oplus_last_hbm_err, ret);
+		return ret;
+	}
+
+	if (!desc->sync_hbm_with_commit) {
+		if (!dim_missing)
+			return 0;
+		if (!want_hbm && oplus_is_hbm_active()) {
+			mutex_lock(&oplus_hbm_hw_lock);
+			prepared = desc->is_prepared ? desc->is_prepared(priv) : false;
+			if (prepared && oplus_is_hbm_active())
+				desc->set_hbm(priv, false);
+			mutex_unlock(&oplus_hbm_hw_lock);
+		}
+		WRITE_ONCE(oplus_last_hbm_err, -ENOSPC);
+		return -ENOSPC;
+	}
+
+	if (!dim_missing && want_hbm == oplus_is_hbm_active()) {
+		WRITE_ONCE(oplus_last_hbm_err, 0);
 		return 0;
+	}
 
 	mutex_lock(&oplus_hbm_hw_lock);
 	prepared = desc->is_prepared ? desc->is_prepared(priv) : false;
 	if (!prepared) {
+		ret = want_hbm ? -ENODEV : 0;
+		WRITE_ONCE(oplus_last_hbm_err, ret);
 		mutex_unlock(&oplus_hbm_hw_lock);
-		return 0;
+		return ret;
 	}
 
 	cur_hbm = oplus_is_hbm_active();
-	if (want_hbm == cur_hbm) {
-		mutex_unlock(&oplus_hbm_hw_lock);
-		return 0;
-	}
-
-	t0 = ktime_get();
-	if (want_hbm) {
-		oplus_wait_crtc_vblanks(crtc, 1);
-		ret = desc->set_hbm(priv, true);
-		pr_info("oplus_ofp: HBM_ENTER(sync) bl=%u alpha=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
-			oplus_get_brightness(), oplus_get_dim_alpha(),
-			want_dim, dim_applied, READ_ONCE(oplus_fp_pressed),
-			ret, ktime_us_delta(ktime_get(), t0));
-	} else {
-		if (desc->hbm_exit_wait_vblank)
+	if (want_hbm != cur_hbm) {
+		t0 = ktime_get();
+		if (want_hbm) {
 			oplus_wait_crtc_vblanks(crtc, 1);
-		ret = desc->set_hbm(priv, false);
-		pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d fp=%d rc=%d dt=%lldus\n",
-			oplus_get_brightness(), want_dim,
-			READ_ONCE(oplus_fp_pressed), ret,
-			ktime_us_delta(ktime_get(), t0));
+			ret = desc->set_hbm(priv, true);
+			pr_info("oplus_ofp: HBM_ENTER(sync) bl=%u alpha=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
+				oplus_get_brightness(), oplus_get_dim_alpha(),
+				want_dim, dim_applied, READ_ONCE(oplus_fp_pressed),
+				ret, ktime_us_delta(ktime_get(), t0));
+		} else {
+			if (desc->hbm_exit_wait_vblank)
+				oplus_wait_crtc_vblanks(crtc, 1);
+			ret = desc->set_hbm(priv, false);
+			pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
+				oplus_get_brightness(), want_dim, dim_applied,
+				READ_ONCE(oplus_fp_pressed), ret,
+				ktime_us_delta(ktime_get(), t0));
+		}
 	}
+	if (dim_missing && !ret)
+		ret = -ENOSPC;
+	WRITE_ONCE(oplus_last_hbm_err, ret);
 	mutex_unlock(&oplus_hbm_hw_lock);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(sm8250_ofp_pre_kickoff_hbm);
 
-static void oplus_commit_crtc(void)
+static int oplus_commit_crtc(void)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
@@ -274,10 +304,10 @@ static void oplus_commit_crtc(void)
 	struct drm_atomic_state *state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_crtc *crtc;
-	int ret;
+	int ret = -ENODEV;
 
 	if (!conn || !conn->dev)
-		return;
+		return -ENODEV;
 	dev = conn->dev;
 
 	drm_modeset_acquire_init(&acquire_ctx, 0);
@@ -291,12 +321,16 @@ retry:
 		goto out_fini;
 
 	crtc = conn->state ? conn->state->crtc : NULL;
-	if (!crtc)
+	if (!crtc) {
+		ret = -ENODEV;
 		goto out_drop;
+	}
 
 	state = drm_atomic_state_alloc(dev);
-	if (!state)
+	if (!state) {
+		ret = -ENOMEM;
 		goto out_drop;
+	}
 	state->acquire_ctx = &acquire_ctx;
 
 	crtc_state = drm_atomic_get_crtc_state(state, crtc);
@@ -311,6 +345,7 @@ retry:
 	}
 
 	if (!crtc_state->active || !crtc_state->enable) {
+		ret = -ENODEV;
 		drm_atomic_state_put(state);
 		goto out_drop;
 	}
@@ -326,6 +361,7 @@ out_drop:
 	drm_modeset_drop_locks(&acquire_ctx);
 out_fini:
 	drm_modeset_acquire_fini(&acquire_ctx);
+	return ret;
 }
 
 static void oplus_update_fod_state(bool dim_active, bool want_hbm)
@@ -338,7 +374,7 @@ static void oplus_update_fod_state(bool dim_active, bool want_hbm)
 	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 }
 
-static void oplus_apply_ofp_state_locked(bool commit_planes)
+static int oplus_apply_ofp_state_locked(bool commit_planes)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
@@ -348,31 +384,74 @@ static void oplus_apply_ofp_state_locked(bool commit_planes)
 	bool cur_hbm = oplus_is_hbm_active();
 	bool prepared = (desc && desc->is_prepared) ? desc->is_prepared(priv) : false;
 	ktime_t t0 = ktime_get();
+	int ret = 0;
 
 	if (!desc || !prepared) {
-		if (!want_dim && (cur_dim || READ_ONCE(oplus_fod_want_hbm)))
+		if (!want_dim && (cur_dim || READ_ONCE(oplus_fod_want_hbm))) {
 			oplus_update_fod_state(false, false);
-		return;
+			WRITE_ONCE(oplus_fod_dim_applied, false);
+		}
+		return (want_hbm || want_dim) ? -ENODEV : 0;
 	}
 
 	if (desc->sync_hbm_with_commit) {
 		oplus_update_fod_state(want_dim, want_hbm);
-		if (want_hbm != cur_hbm || want_dim != cur_dim || commit_planes)
-			oplus_commit_crtc();
-		return;
+		if (want_hbm != cur_hbm || want_dim != cur_dim || commit_planes) {
+			WRITE_ONCE(oplus_last_hbm_err, 0);
+			ret = oplus_commit_crtc();
+			if (ret) {
+				pr_warn("oplus_ofp: sync commit failed rc=%d want_hbm=%d want_dim=%d\n",
+					ret, want_hbm, want_dim);
+				oplus_update_fod_state(cur_dim, cur_hbm);
+				return ret;
+			}
+			ret = READ_ONCE(oplus_last_hbm_err);
+			if (ret) {
+				if (want_dim && !READ_ONCE(oplus_fod_dim_applied)) {
+					oplus_update_fod_state(false, oplus_is_hbm_active());
+				} else if (want_hbm && !oplus_is_hbm_active()) {
+					oplus_update_fod_state(false, false);
+					if (READ_ONCE(oplus_fod_dim_applied)) {
+						oplus_commit_crtc();
+						WRITE_ONCE(oplus_fod_dim_applied, false);
+					}
+				}
+				return ret;
+			}
+		}
+		return 0;
 	}
 
 	if (want_hbm && !cur_hbm) {
 		oplus_wait_vblanks(1);
 		if (desc->set_hbm) {
 			mutex_lock(&oplus_hbm_hw_lock);
-			desc->set_hbm(priv, true);
+			ret = desc->set_hbm(priv, true);
 			mutex_unlock(&oplus_hbm_hw_lock);
+		}
+		if (ret) {
+			pr_err("oplus_ofp: HBM_ENTER failed rc=%d bl=%u dim=%d fp=%d\n",
+			       ret, oplus_get_brightness(), want_dim,
+			       READ_ONCE(oplus_fp_pressed));
+			return ret;
 		}
 		if (want_dim && !cur_dim) {
 			oplus_update_fod_state(true, want_hbm);
-			oplus_commit_crtc();
+			ret = oplus_commit_crtc();
 			commit_planes = false;
+			if (ret || !READ_ONCE(oplus_fod_dim_applied)) {
+				bool keep_hbm = READ_ONCE(oplus_hbm_mode) != 0;
+
+				pr_warn("oplus_ofp: HBM_ENTER dim commit failed rc=%d applied=%d, rolling back\n",
+					ret, READ_ONCE(oplus_fod_dim_applied));
+				oplus_update_fod_state(false, keep_hbm);
+				if (!keep_hbm && desc->set_hbm && oplus_is_hbm_active()) {
+					mutex_lock(&oplus_hbm_hw_lock);
+					desc->set_hbm(priv, false);
+					mutex_unlock(&oplus_hbm_hw_lock);
+				}
+				return ret ? ret : -ENOSPC;
+			}
 		} else {
 			oplus_update_fod_state(cur_dim, want_hbm);
 		}
@@ -381,32 +460,43 @@ static void oplus_apply_ofp_state_locked(bool commit_planes)
 			want_dim, READ_ONCE(oplus_fp_pressed),
 			ktime_us_delta(ktime_get(), t0));
 	} else if (!want_hbm && cur_hbm) {
+		int hbm_ret = 0;
+
 		if (desc->hbm_exit_wait_vblank)
 			oplus_wait_vblanks(1);
 		if (desc->set_hbm) {
 			mutex_lock(&oplus_hbm_hw_lock);
-			desc->set_hbm(priv, false);
+			hbm_ret = desc->set_hbm(priv, false);
 			mutex_unlock(&oplus_hbm_hw_lock);
 		}
 		if (!want_dim && cur_dim) {
 			oplus_update_fod_state(false, false);
-			oplus_commit_crtc();
+			ret = oplus_commit_crtc();
 			commit_planes = false;
 		} else {
 			oplus_update_fod_state(cur_dim, false);
 		}
-		pr_info("oplus_ofp: HBM_EXIT bl=%u dim=%d fp=%d dt=%lldus\n",
+		pr_info("oplus_ofp: HBM_EXIT bl=%u dim=%d fp=%d rc=%d dt=%lldus\n",
 			oplus_get_brightness(), want_dim,
-			READ_ONCE(oplus_fp_pressed),
+			READ_ONCE(oplus_fp_pressed), hbm_ret ? hbm_ret : ret,
 			ktime_us_delta(ktime_get(), t0));
+		if (hbm_ret && !ret)
+			ret = hbm_ret;
 	} else if (want_dim != cur_dim) {
 		oplus_update_fod_state(want_dim, want_hbm);
-		oplus_commit_crtc();
+		ret = oplus_commit_crtc();
 		commit_planes = false;
+		if (ret)
+			oplus_update_fod_state(cur_dim, want_hbm);
 	}
 
-	if (commit_planes)
-		oplus_commit_crtc();
+	if (commit_planes) {
+		int c_ret = oplus_commit_crtc();
+
+		if (c_ret && !ret)
+			ret = c_ret;
+	}
+	return ret;
 }
 
 static void oplus_ofp_set_dimlayer_hbm(unsigned int val)
@@ -431,11 +521,21 @@ static void oplus_ofp_set_fp_press(bool pressed)
 	mutex_lock(&oplus_ofp_ctrl_lock);
 	if (pressed) {
 		unsigned long flags;
+		int ret;
+		bool hbm_ok, dim_ok;
 
 		spin_lock_irqsave(&oplus_fod_state_lock, flags);
 		WRITE_ONCE(oplus_fp_pressed, true);
 		spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
-		oplus_apply_ofp_state_locked(true);
+		ret = oplus_apply_ofp_state_locked(true);
+		hbm_ok = oplus_is_hbm_active();
+		dim_ok = READ_ONCE(oplus_fod_dim_applied);
+		if (ret || !hbm_ok || !dim_ok) {
+			pr_warn("oplus_ofp: withholding UI_READY (rc=%d hbm=%d dim_applied=%d)\n",
+				ret, hbm_ok, dim_ok);
+			mutex_unlock(&oplus_ofp_ctrl_lock);
+			return;
+		}
 		oplus_wait_vblanks(1);
 
 		mutex_lock(&oplus_disp_lock);
@@ -479,6 +579,8 @@ void oplus_display_set_power_status(int status)
 		WRITE_ONCE(oplus_fp_pressed, false);
 		WRITE_ONCE(oplus_fod_dim_active, false);
 		WRITE_ONCE(oplus_fod_want_hbm, false);
+		WRITE_ONCE(oplus_fod_dim_applied, false);
+		WRITE_ONCE(oplus_last_hbm_err, 0);
 		spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 		if (oplus_ui_ready_sent) {
 			oplus_ui_ready_sent = false;

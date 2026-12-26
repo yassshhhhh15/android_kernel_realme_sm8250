@@ -111,7 +111,8 @@ static int samsung_s6e3hc3_set_hbm_locked(struct samsung_s6e3hc3 *ctx, bool enab
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x00, 0xac, 0x00, 0xac, 0x00, 0xac);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-		WRITE_ONCE(ctx->hbm_active, true);
+		if (!dsi_ctx.accum_err)
+			WRITE_ONCE(ctx->hbm_active, true);
 	} else {
 		u8 bl_cmd[3];
 
@@ -136,7 +137,8 @@ static int samsung_s6e3hc3_set_hbm_locked(struct samsung_s6e3hc3 *ctx, bool enab
 		if (!dsi_ctx.accum_err && delay_us)
 			usleep_range(delay_us, delay_us + 50);
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
-		WRITE_ONCE(ctx->hbm_active, false);
+		if (!dsi_ctx.accum_err)
+			WRITE_ONCE(ctx->hbm_active, false);
 	}
 	return dsi_ctx.accum_err;
 }

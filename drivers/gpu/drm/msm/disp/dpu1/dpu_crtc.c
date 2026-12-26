@@ -492,8 +492,12 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 		if (dim_stage == DPU_STAGE_MAX)
 			dim_stage = max_stage + 1;
 		if (max_stage + 1 > mixer[0].hw_lm->cap->sblk->maxblendstages ||
-		    dim_stage > mixer[0].hw_lm->cap->sblk->maxblendstages)
+		    dim_stage > mixer[0].hw_lm->cap->sblk->maxblendstages) {
+			pr_warn_ratelimited("dpu_crtc%d: FOD dim layer dropped (max_stage=%d dim_stage=%d limit=%u)\n",
+					    crtc->base.id, max_stage, dim_stage,
+					    mixer[0].hw_lm->cap->sblk->maxblendstages);
 			fod_dim_active = false;
+		}
 	}
 
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
@@ -554,7 +558,7 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	}
 
 	if (fod_dim_active) {
-		bool dim_programmed = false;
+		u32 programmed = 0;
 
 		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
 			const struct drm_rect *lm_roi = &cstate->lm_bounds[lm_idx];
@@ -567,9 +571,12 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 						   drm_rect_height(lm_roi),
 						   fod_dim_alpha);
 			mixer[lm_idx].mixer_op_mode |= 1 << dim_stage;
-			dim_programmed = true;
+			programmed++;
 		}
-		cstate->fod_dim_applied = dim_programmed;
+		cstate->fod_dim_applied = (programmed == cstate->num_mixers);
+		if (!cstate->fod_dim_applied)
+			pr_warn_ratelimited("dpu_crtc%d: FOD dim layer incomplete (%u/%u mixers)\n",
+					    crtc->base.id, programmed, cstate->num_mixers);
 	}
 
 	if (ctl->ops.set_active_fetch_pipes)
@@ -1190,7 +1197,7 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 			cstate->seamless_fps_switch = false;
 		}
 
-		if (cstate->fod_sync_hbm) {
+		if (cstate->fod_sync_hbm || cstate->fod_want_dim) {
 			int ret = sm8250_ofp_pre_kickoff_hbm(crtc,
 							     cstate->fod_want_hbm,
 							     cstate->fod_want_dim,
