@@ -1455,9 +1455,10 @@ static ssize_t target_loads_show(struct gov_attr_set *attr_set, char *buf)
 
 	spin_lock_irqsave(&tunables->target_loads_lock, flags);
 	for (i = 0; i < tunables->ntarget_loads; i++)
-		ret += snprintf(buf + ret, sizeof(buf), "%u%s", tunables->target_loads[i],
-			i & 0x1 ? ":" : " ");
-	snprintf(buf + ret - 1, sizeof(buf), "\n");
+		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%u%s",
+				 tunables->target_loads[i], i & 0x1 ? ":" : " ");
+	/* replace the last separator */
+	buf[ret - 1] = '\n';
 	spin_unlock_irqrestore(&tunables->target_loads_lock, flags);
 	return ret;
 }
