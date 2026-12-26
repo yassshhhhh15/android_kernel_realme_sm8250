@@ -268,8 +268,8 @@ static int mapped_protect_show(struct seq_file *m, void *arg)
 		   "memavail_noprotected:     %lu\n",
 		   now_nr_mapped[0],
 		   now_nr_mapped[1],
-		   nr_mapped_multiple[0],
-		   nr_mapped_multiple[1],
+		   multi_mapped(0),
+		   multi_mapped(1),
 		   max_nr_mapped_multiple[0],
 		   max_nr_mapped_multiple[1],
 		   mapcount_protected_high[0],
@@ -289,7 +289,7 @@ static const struct file_operations mapped_protect_file_operations = {
 	.open		= mapped_protect_open,
 	.read		= seq_read,
 	.llseek		= seq_lseek,
-	.release	= seq_release,
+	.release	= single_release,
 };
 
 
