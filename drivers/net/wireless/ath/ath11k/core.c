@@ -1223,24 +1223,9 @@ static int ath11k_core_suspend_default(struct ath11k_base *ab)
 	 * no error happens thus suspend_late/resume_early get called,
 	 * because it will be reinitialized in ath11k_core_resume_early().
 	 */
-	ab->resume_power_up_err = 0;
 	complete(&ab->restart_completed);
 
 	return 0;
-}
-
-static void ath11k_core_resume_power_up_work(struct work_struct *work)
-{
-	struct ath11k_base *ab = container_of(work, struct ath11k_base,
-					      resume_power_up_work);
-	int ret;
-
-	ret = ath11k_hif_power_up(ab);
-	ab->resume_power_up_err = ret;
-	if (ret) {
-		ath11k_warn(ab, "failed to power up hif during resume: %d\n", ret);
-		complete(&ab->restart_completed);
-	}
 }
 
 int ath11k_core_suspend(struct ath11k_base *ab)
@@ -1269,8 +1254,6 @@ int ath11k_core_suspend_late(struct ath11k_base *ab)
 	if (ab->actual_pm_policy == ATH11K_PM_WOW)
 		return 0;
 
-	cancel_work_sync(&ab->resume_power_up_work);
-
 	ath11k_hif_irq_disable(ab);
 	ath11k_hif_ce_irq_disable(ab);
 
@@ -1292,12 +1275,6 @@ int ath11k_core_resume_early(struct ath11k_base *ab)
 		return 0;
 
 	reinit_completion(&ab->restart_completed);
-	ab->resume_power_up_err = 0;
-	if (of_machine_is_compatible("qcom,sm8250")) {
-		queue_work(system_unbound_wq, &ab->resume_power_up_work);
-		return 0;
-	}
-
 	ret = ath11k_hif_power_up(ab);
 	if (ret)
 		ath11k_warn(ab, "failed to power up hif during resume: %d\n", ret);
@@ -1311,10 +1288,6 @@ static int ath11k_core_resume_default(struct ath11k_base *ab)
 	struct ath11k *ar;
 	long time_left;
 	int ret;
-
-	flush_work(&ab->resume_power_up_work);
-	if (ab->resume_power_up_err)
-		return ab->resume_power_up_err;
 
 	time_left = wait_for_completion_timeout(&ab->restart_completed,
 						ATH11K_RESET_TIMEOUT_HZ);
@@ -2785,7 +2758,6 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
 	init_completion(&ab->htc_suspend);
 	init_completion(&ab->wow.wakeup_completed);
 	init_completion(&ab->restart_completed);
-	INIT_WORK(&ab->resume_power_up_work, ath11k_core_resume_power_up_work);
 
 	ab->dev = dev;
 	ab->hif.bus = bus;
