@@ -78,7 +78,47 @@ setup_toolchain() {
   fi
 }
 
+REQUIRED_CONFIGS=(
+  CONFIG_RUST
+  CONFIG_ASHMEM
+)
+
+verify_rust_toolchain() {
+  mkdir -p "$KERNEL_OUT"
+  if ! make "${MAKE_ARGS[@]}" rustavailable >/dev/null 2>&1; then
+    echo "error: Rust toolchain check failed ('make rustavailable'); CONFIG_RUST and CONFIG_ASHMEM would be silently dropped." >&2
+    echo "hint: set CLANG_PATH, LIBCLANG_PATH, RUST_BIN_DIR, and BINDGEN before running '$0 core'." >&2
+    make "${MAKE_ARGS[@]}" rustavailable >&2 || true
+    exit 2
+  fi
+}
+
+verify_required_configs() {
+  local cfg="${1:-$KERNEL_OUT/.config}"
+  if [[ ! -f "$cfg" ]]; then
+    echo "error: kernel config not found: $cfg" >&2
+    exit 2
+  fi
+  local missing=()
+  local sym
+  for sym in "${REQUIRED_CONFIGS[@]}"; do
+    if ! grep -qx "${sym}=y" "$cfg"; then
+      missing+=("$sym")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    echo "error: required kernel config(s) missing or disabled in $cfg: ${missing[*]}" >&2
+    echo "error: SM8250 6.18 requires CONFIG_RUST=y and CONFIG_ASHMEM=y (without /dev/ashmem Android userspace fails to boot)." >&2
+    echo "hint: verify CLANG_PATH, LIBCLANG_PATH, RUST_BIN_DIR, and BINDGEN, then re-run '$0 core'." >&2
+    exit 2
+  fi
+}
+
 configure_kernel() {
+  local skip_config_gate=0
+  if [[ "${1:-}" == "--skip-config-gate" ]]; then
+    skip_config_gate=1
+  fi
   mkdir -p "$KERNEL_OUT"
   make "${MAKE_ARGS[@]}" gki_defconfig
   local frags=("$ROOT_DIR/arch/arm64/configs/sm8250_618.fragment")
@@ -92,6 +132,9 @@ configure_kernel() {
     "$ROOT_DIR/scripts/kconfig/merge_config.sh" -m -O "$KERNEL_OUT" \
     "$KERNEL_OUT/.config" "${frags[@]}"
   make "${MAKE_ARGS[@]}" olddefconfig
+  if [[ "$skip_config_gate" -eq 0 ]]; then
+    verify_required_configs "$KERNEL_OUT/.config"
+  fi
 }
 
 cmd_info() {
@@ -113,7 +156,7 @@ cmd_dtb() {
       *) echo "error: unknown dtb option: $1" >&2; exit 2 ;;
     esac
   done
-  [[ -f "$KERNEL_OUT/.config" ]] || configure_kernel
+  [[ -f "$KERNEL_OUT/.config" ]] || configure_kernel --skip-config-gate
   local dtbs=()
   if [[ "$single" -eq 1 && -n "$REQUESTED_OPLUS_TARGET" ]]; then
     mapfile -t dtbs < <(python3 -B "$ROOT_DIR/tools/sm8250/target_identity.py" \
@@ -133,6 +176,7 @@ cmd_core() {
     esac
   done
   setup_toolchain
+  verify_rust_toolchain
   echo "=== [1/4] Configure SM8250 6.18 (BUILD_MODE=$BUILD_MODE) ==="
   configure_kernel
 
@@ -159,6 +203,7 @@ cmd_core() {
 
   echo "=== [4/4] Compile arm64 Image ==="
   make "${MAKE_ARGS[@]}" Image modules_prepare
+  verify_required_configs "$KERNEL_OUT/.config"
   if [[ -f "$KERNEL_OUT/vmlinux.symvers" ]] && [[ ! -f "$KERNEL_OUT/Module.symvers" || "$KERNEL_OUT/vmlinux.symvers" -nt "$KERNEL_OUT/Module.symvers" ]]; then
     cp -f "$KERNEL_OUT/vmlinux.symvers" "$KERNEL_OUT/Module.symvers"
   fi
@@ -172,6 +217,7 @@ cmd_modules() {
     echo "error: KDIR does not contain a built kernel (.config missing): $KDIR" >&2
     exit 2
   }
+  verify_required_configs "$KDIR/.config"
   if [[ ! -f "$KDIR/scripts/module.lds" ]]; then
     make "${MAKE_ARGS[@]}" O="$KDIR" modules_prepare
   fi
