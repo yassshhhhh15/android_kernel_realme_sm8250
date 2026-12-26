@@ -19,6 +19,8 @@
 #include <linux/irqdesc.h>
 #include <linux/wakeup_reason.h>
 #include <linux/string.h>
+#include <linux/time.h>
+#include <linux/timekeeping.h>
 #include <trace/events/power.h>
 
 #include "power.h"
@@ -36,6 +38,7 @@ bool events_check_enabled __read_mostly;
 static unsigned int wakeup_irq[2] __read_mostly;
 static DEFINE_RAW_SPINLOCK(wakeup_irq_lock);
 static unsigned int pm_wakeup_irq_number[2];
+static u64 pm_wakeup_irq_utc_ns[2];
 static char pm_wakeup_irq_name[2][MAX_WAKEUP_REASON_IRQ_NAME_LEN];
 
 /* If greater than 0 and the system is suspending, terminate the suspend. */
@@ -955,15 +958,18 @@ void pm_wakeup_clear(unsigned int irq_number)
 	if (irq_number && wakeup_irq[0] == irq_number) {
 		wakeup_irq[0] = wakeup_irq[1];
 		pm_wakeup_irq_number[0] = pm_wakeup_irq_number[1];
+		pm_wakeup_irq_utc_ns[0] = pm_wakeup_irq_utc_ns[1];
 		strscpy(pm_wakeup_irq_name[0], pm_wakeup_irq_name[1], sizeof(pm_wakeup_irq_name[0]));
 	} else {
 		wakeup_irq[0] = 0;
 		pm_wakeup_irq_number[0] = 0;
+		pm_wakeup_irq_utc_ns[0] = 0;
 		pm_wakeup_irq_name[0][0] = '\0';
 	}
 
 	wakeup_irq[1] = 0;
 	pm_wakeup_irq_number[1] = 0;
+	pm_wakeup_irq_utc_ns[1] = 0;
 	pm_wakeup_irq_name[1][0] = '\0';
 
 	raw_spin_unlock_irq(&wakeup_irq_lock);
@@ -976,6 +982,7 @@ void pm_print_wakeup_irq(void)
 {
 	unsigned long flags;
 	unsigned int irq[2];
+	u64 utc_ns[2];
 	char name[2][MAX_WAKEUP_REASON_IRQ_NAME_LEN];
 	int i;
 
@@ -985,9 +992,11 @@ void pm_print_wakeup_irq(void)
 	raw_spin_lock_irqsave(&wakeup_irq_lock, flags);
 	for (i = 0; i < 2; i++) {
 		irq[i] = pm_wakeup_irq_number[i];
+		utc_ns[i] = pm_wakeup_irq_utc_ns[i];
 		if (irq[i]) {
 			strscpy(name[i], pm_wakeup_irq_name[i], sizeof(name[i]));
 			pm_wakeup_irq_number[i] = 0;
+			pm_wakeup_irq_utc_ns[i] = 0;
 			pm_wakeup_irq_name[i][0] = '\0';
 		}
 	}
@@ -995,6 +1004,12 @@ void pm_print_wakeup_irq(void)
 
 	for (i = 0; i < 2; i++) {
 		if (irq[i]) {
+			if (utc_ns[i]) {
+				struct timespec64 ts = ns_to_timespec64(utc_ns[i]);
+
+				pr_info("wakeup IRQ %u UTC %ptT.%09ldZ\n",
+					irq[i], &ts.tv_sec, ts.tv_nsec);
+			}
 			pm_pr_dbg("Triggering wakeup from IRQ %u\n", irq[i]);
 			pr_warn("pm_system_irq_wakeup: %u triggered %s\n", irq[i], name[i]);
 		}
@@ -1028,6 +1043,9 @@ void pm_system_irq_wakeup(unsigned int irq_number)
 			name = desc->action->name;
 
 		pm_wakeup_irq_number[idx] = irq_number;
+		/* Defer formatting until resume. A stopped clock has no IRQ time. */
+		pm_wakeup_irq_utc_ns[idx] = pm_debug_messages_on &&
+			!READ_ONCE(timekeeping_suspended) ? ktime_get_real_fast_ns() : 0;
 		strscpy(pm_wakeup_irq_name[idx], name, sizeof(pm_wakeup_irq_name[idx]));
 	}
 

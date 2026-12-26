@@ -31,6 +31,8 @@
 #include <linux/compiler.h>
 #include <linux/moduleparam.h>
 #include <linux/fs.h>
+#include <linux/time.h>
+#include <linux/timekeeping.h>
 #include <linux/wakeup_reason.h>
 #include <trace/hooks/suspend.h>
 
@@ -643,6 +645,17 @@ static int enter_state(suspend_state_t state)
 	return error;
 }
 
+static void pm_suspend_log_utc(const char *phase)
+{
+	struct timespec64 ts;
+
+	if (!pm_debug_messages_on)
+		return;
+
+	ktime_get_real_ts64(&ts);
+	pr_info("suspend %s UTC %ptT.%09ldZ\n", phase, &ts.tv_sec, ts.tv_nsec);
+}
+
 /**
  * pm_suspend - Externally visible function for suspending the system.
  * @state: System sleep state to enter.
@@ -658,6 +671,7 @@ int pm_suspend(suspend_state_t state)
 		return -EINVAL;
 
 	pr_info("suspend entry (%s)\n", mem_sleep_labels[state]);
+	pm_suspend_log_utc("entry");
 	error = enter_state(state);
 	if (error) {
 		suspend_stats.fail++;
@@ -666,6 +680,7 @@ int pm_suspend(suspend_state_t state)
 		suspend_stats.success++;
 	}
 	pr_info("suspend exit\n");
+	pm_suspend_log_utc("exit");
 	return error;
 }
 EXPORT_SYMBOL(pm_suspend);
