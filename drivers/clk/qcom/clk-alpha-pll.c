@@ -1762,6 +1762,13 @@ static int __alpha_pll_trion_prepare(struct clk_hw *hw, u32 pcal_done)
 	if (val & pcal_done)
 		return 0;
 
+	/* Reconfigure PLL registers if cleared by parent rail (MMCX) 0V collapse. */
+	if (pll->config) {
+		regmap_read(pll->clkr.regmap, PLL_CAL_L_VAL(pll), &val);
+		if (!val)
+			clk_trion_pll_configure(pll, pll->clkr.regmap, pll->config);
+	}
+
 	/* On/off to calibrate */
 	ret = clk_trion_pll_enable(hw);
 	if (!ret)

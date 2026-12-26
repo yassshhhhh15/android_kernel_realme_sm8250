@@ -46,6 +46,7 @@ static struct clk_alpha_pll video_pll0 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &video_pll0_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "video_pll0",
@@ -74,6 +75,7 @@ static struct clk_alpha_pll video_pll1 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &video_pll1_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "video_pll1",
@@ -380,6 +382,21 @@ static const struct regmap_config video_cc_sm8250_regmap_config = {
 	.fast_io = true,
 };
 
+static void video_cc_sm8250_restore(struct regmap *regmap)
+{
+	u32 val = 0;
+
+	if (!regmap)
+		return;
+	regmap_read(regmap, 0xeec, &val);
+	if (val & BIT(0))
+		return;
+	qcom_branch_set_clk_en(regmap, 0xe58); /* VIDEO_CC_AHB_CLK */
+	qcom_branch_set_clk_en(regmap, 0xeec); /* VIDEO_CC_XO_CLK */
+	clk_lucid_pll_configure(&video_pll0, regmap, &video_pll0_config);
+	clk_lucid_pll_configure(&video_pll1, regmap, &video_pll1_config);
+}
+
 static const struct qcom_cc_desc video_cc_sm8250_desc = {
 	.config = &video_cc_sm8250_regmap_config,
 	.clks = video_cc_sm8250_clocks,
@@ -388,6 +405,7 @@ static const struct qcom_cc_desc video_cc_sm8250_desc = {
 	.num_resets = ARRAY_SIZE(video_cc_sm8250_resets),
 	.gdscs = video_cc_sm8250_gdscs,
 	.num_gdscs = ARRAY_SIZE(video_cc_sm8250_gdscs),
+	.cc_restore = video_cc_sm8250_restore,
 };
 
 static const struct of_device_id video_cc_sm8250_match_table[] = {
@@ -395,6 +413,16 @@ static const struct of_device_id video_cc_sm8250_match_table[] = {
 	{ }
 };
 MODULE_DEVICE_TABLE(of, video_cc_sm8250_match_table);
+
+static int __maybe_unused video_cc_sm8250_runtime_resume(struct device *dev)
+{
+	video_cc_sm8250_restore(dev_get_regmap(dev, NULL));
+	return 0;
+}
+
+static const struct dev_pm_ops video_cc_sm8250_pm_ops = {
+	SET_RUNTIME_PM_OPS(NULL, video_cc_sm8250_runtime_resume, NULL)
+};
 
 static int video_cc_sm8250_probe(struct platform_device *pdev)
 {
@@ -434,6 +462,7 @@ static struct platform_driver video_cc_sm8250_driver = {
 	.driver	= {
 		.name = "sm8250-videocc",
 		.of_match_table = video_cc_sm8250_match_table,
+		.pm = &video_cc_sm8250_pm_ops,
 	},
 };
 

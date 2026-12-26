@@ -72,6 +72,7 @@ static struct clk_alpha_pll disp_cc_pll0 = {
 	.vco_table = vco_table,
 	.num_vco = ARRAY_SIZE(vco_table),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &disp_cc_pll0_config,
 	.clkr.hw.init = &disp_cc_pll0_init
 };
 
@@ -100,6 +101,7 @@ static struct clk_alpha_pll disp_cc_pll1 = {
 	.vco_table = vco_table,
 	.num_vco = ARRAY_SIZE(vco_table),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &disp_cc_pll1_config,
 	.clkr.hw.init = &disp_cc_pll1_init
 };
 
@@ -1233,6 +1235,28 @@ static const struct regmap_config disp_cc_sm8250_regmap_config = {
 	.fast_io	= true,
 };
 
+static bool disp_cc_is_sm8350;
+
+static void disp_cc_sm8250_restore(struct regmap *regmap)
+{
+	u32 val = 0;
+
+	if (!regmap)
+		return;
+	regmap_read(regmap, 0x605c, &val);
+	if (val & BIT(0))
+		return;
+	regmap_update_bits(regmap, 0x8000, 0x10, 0x10);
+	qcom_branch_set_clk_en(regmap, 0x605c); /* DISP_CC_XO_CLK */
+	if (disp_cc_is_sm8350) {
+		clk_lucid_5lpe_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
+		clk_lucid_5lpe_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
+	} else {
+		clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
+		clk_lucid_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
+	}
+}
+
 static const struct qcom_cc_desc disp_cc_sm8250_desc = {
 	.config = &disp_cc_sm8250_regmap_config,
 	.clks = disp_cc_sm8250_clocks,
@@ -1241,6 +1265,7 @@ static const struct qcom_cc_desc disp_cc_sm8250_desc = {
 	.num_resets = ARRAY_SIZE(disp_cc_sm8250_resets),
 	.gdscs = disp_cc_sm8250_gdscs,
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm8250_gdscs),
+	.cc_restore = disp_cc_sm8250_restore,
 };
 
 static const struct of_device_id disp_cc_sm8250_match_table[] = {
@@ -1251,6 +1276,16 @@ static const struct of_device_id disp_cc_sm8250_match_table[] = {
 	{ }
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm8250_match_table);
+
+static int __maybe_unused disp_cc_sm8250_runtime_resume(struct device *dev)
+{
+	disp_cc_sm8250_restore(dev_get_regmap(dev, NULL));
+	return 0;
+}
+
+static const struct dev_pm_ops disp_cc_sm8250_pm_ops = {
+	SET_RUNTIME_PM_OPS(NULL, disp_cc_sm8250_runtime_resume, NULL)
+};
 
 static int disp_cc_sm8250_probe(struct platform_device *pdev)
 {
@@ -1360,7 +1395,8 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 		disp_cc_sm8250_clocks[DISP_CC_MDSS_EDP_GTC_CLK_SRC] = NULL;
 	}
 
-	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8350-dispcc")) {
+	disp_cc_is_sm8350 = of_device_is_compatible(pdev->dev.of_node, "qcom,sm8350-dispcc");
+	if (disp_cc_is_sm8350) {
 		clk_lucid_5lpe_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
 		clk_lucid_5lpe_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
 	} else {
@@ -1386,6 +1422,7 @@ static struct platform_driver disp_cc_sm8250_driver = {
 	.driver = {
 		.name = "disp_cc-sm8250",
 		.of_match_table = disp_cc_sm8250_match_table,
+		.pm = &disp_cc_sm8250_pm_ops,
 	},
 };
 

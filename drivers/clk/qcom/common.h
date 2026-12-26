@@ -50,6 +50,7 @@ struct qcom_cc_desc {
 	unsigned int icc_first_node_id;
 	bool use_rpm;
 	struct qcom_cc_driver_data *driver_data;
+	void (*cc_restore)(struct regmap *regmap);
 };
 
 /**

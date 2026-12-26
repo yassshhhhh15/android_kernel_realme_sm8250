@@ -389,6 +389,7 @@ int qcom_cc_really_probe(struct device *dev,
 		scd->scs = desc->gdscs;
 		scd->num = desc->num_gdscs;
 		scd->pd_list = cc->pd_list;
+		scd->cc_restore = desc->cc_restore;
 		ret = gdsc_register(scd, &reset->rcdev, regmap);
 		if (ret)
 			goto put_rpm;

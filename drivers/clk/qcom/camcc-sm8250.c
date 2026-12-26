@@ -57,6 +57,7 @@ static struct clk_alpha_pll cam_cc_pll0 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &cam_cc_pll0_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "cam_cc_pll0",
@@ -131,6 +132,7 @@ static struct clk_alpha_pll cam_cc_pll1 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &cam_cc_pll1_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "cam_cc_pll1",
@@ -182,6 +184,7 @@ static struct clk_alpha_pll cam_cc_pll2 = {
 	.vco_table = zonda_vco,
 	.num_vco = ARRAY_SIZE(zonda_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_ZONDA],
+	.config = &cam_cc_pll2_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "cam_cc_pll2",
@@ -233,6 +236,7 @@ static struct clk_alpha_pll cam_cc_pll3 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &cam_cc_pll3_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "cam_cc_pll3",
@@ -284,6 +288,7 @@ static struct clk_alpha_pll cam_cc_pll4 = {
 	.vco_table = lucid_vco,
 	.num_vco = ARRAY_SIZE(lucid_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID],
+	.config = &cam_cc_pll4_config,
 	.clkr = {
 		.hw.init = &(struct clk_init_data){
 			.name = "cam_cc_pll4",
@@ -2407,6 +2412,24 @@ static const struct regmap_config cam_cc_sm8250_regmap_config = {
 	.fast_io = true,
 };
 
+static void cam_cc_sm8250_restore(struct regmap *regmap)
+{
+	u32 val = 0;
+
+	if (!regmap)
+		return;
+	regmap_read(regmap, 0xc16c, &val);
+	if (val & BIT(0))
+		return;
+	qcom_branch_set_clk_en(regmap, 0xc16c); /* CAM_CC_GDSC_CLK */
+	qcom_branch_set_clk_en(regmap, 0xc188); /* CAM_CC_SLEEP_CLK */
+	clk_lucid_pll_configure(&cam_cc_pll0, regmap, &cam_cc_pll0_config);
+	clk_lucid_pll_configure(&cam_cc_pll1, regmap, &cam_cc_pll1_config);
+	clk_zonda_pll_configure(&cam_cc_pll2, regmap, &cam_cc_pll2_config);
+	clk_lucid_pll_configure(&cam_cc_pll3, regmap, &cam_cc_pll3_config);
+	clk_lucid_pll_configure(&cam_cc_pll4, regmap, &cam_cc_pll4_config);
+}
+
 static const struct qcom_cc_desc cam_cc_sm8250_desc = {
 	.config = &cam_cc_sm8250_regmap_config,
 	.clks = cam_cc_sm8250_clocks,
@@ -2415,6 +2438,7 @@ static const struct qcom_cc_desc cam_cc_sm8250_desc = {
 	.num_resets = ARRAY_SIZE(cam_cc_sm8250_resets),
 	.gdscs = cam_cc_sm8250_gdscs,
 	.num_gdscs = ARRAY_SIZE(cam_cc_sm8250_gdscs),
+	.cc_restore = cam_cc_sm8250_restore,
 };
 
 static const struct of_device_id cam_cc_sm8250_match_table[] = {
@@ -2422,6 +2446,16 @@ static const struct of_device_id cam_cc_sm8250_match_table[] = {
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cam_cc_sm8250_match_table);
+
+static int __maybe_unused cam_cc_sm8250_runtime_resume(struct device *dev)
+{
+	cam_cc_sm8250_restore(dev_get_regmap(dev, NULL));
+	return 0;
+}
+
+static const struct dev_pm_ops cam_cc_sm8250_pm_ops = {
+	SET_RUNTIME_PM_OPS(NULL, cam_cc_sm8250_runtime_resume, NULL)
+};
 
 static int cam_cc_sm8250_probe(struct platform_device *pdev)
 {
@@ -2464,6 +2498,7 @@ static struct platform_driver cam_cc_sm8250_driver = {
 	.driver = {
 		.name = "cam_cc-sm8250",
 		.of_match_table = cam_cc_sm8250_match_table,
+		.pm = &cam_cc_sm8250_pm_ops,
 	},
 };
 

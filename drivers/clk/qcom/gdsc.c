@@ -268,6 +268,9 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
 
+	if (sc->cc_restore && sc->regmap)
+		sc->cc_restore(sc->regmap);
+
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_deassert_reset(sc);
 
@@ -401,6 +404,15 @@ static bool gdsc_get_hwmode(struct generic_pm_domain *domain, struct device *dev
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
 	u32 val;
+
+	/*
+	 * genpd_add_device() queries get_hwmode_dev() with power_on=false when
+	 * attaching devices (e.g. msm_vidc attaching mvs0_gdsc). If the GDSC is
+	 * off, its parent rail (MMCX) may be at 0V; reading GDSCR unpowered
+	 * hangs the AHB/NOC bus and triggers PS_HOLD hard reset.
+	 */
+	if (READ_ONCE(domain->status) != GENPD_STATE_ON)
+		return false;
 
 	regmap_read(sc->regmap, sc->gdscr, &val);
 
@@ -613,6 +625,7 @@ int gdsc_register(struct gdsc_desc *desc,
 			continue;
 		scs[i]->regmap = regmap;
 		scs[i]->rcdev = rcdev;
+		scs[i]->cc_restore = desc->cc_restore;
 		ret = gdsc_init(scs[i]);
 		if (ret)
 			return ret;

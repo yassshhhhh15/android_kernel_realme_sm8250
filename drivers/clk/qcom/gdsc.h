@@ -74,6 +74,7 @@ struct gdsc {
 
 	const char 			*supply;
 	struct regulator		*rsupply;
+	void (*cc_restore)(struct regmap *regmap);
 };
 
 struct gdsc_desc {
@@ -81,6 +82,7 @@ struct gdsc_desc {
 	struct gdsc **scs;
 	size_t num;
 	struct dev_pm_domain_list *pd_list;
+	void (*cc_restore)(struct regmap *regmap);
 };
 
 #ifdef CONFIG_QCOM_GDSC
