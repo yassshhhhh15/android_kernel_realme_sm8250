@@ -11,6 +11,13 @@
 
 #include "sm8250-camera.dtsi"
 
+/* Inter-frame collapse stalls the first BPS request on CICP.FW.1.0-09-OPPOSHDR. */
+&soc {
+	qcom,cam-icp {
+		/delete-property/ ipe_bps_pc_en;
+	};
+};
+
 / {
 	camera_dvig0_ldo: regulator-camera-dvig0 {
 		compatible = "regulator-fixed";
