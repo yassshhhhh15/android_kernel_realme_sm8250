@@ -77,13 +77,12 @@ sysfs_show_entries(struct kobject *kobj,
 
 	pt = _get_pt_from_kobj(kobj);
 
-	if (pt) {
+	if (!IS_ERR_OR_NULL(pt)) {
 		unsigned int val = atomic_read(&pt->stats.entries);
 
 		ret += scnprintf(buf, PAGE_SIZE, "%d\n", val);
+		kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	}
-
-	kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	return ret;
 }
 
@@ -97,13 +96,12 @@ sysfs_show_mapped(struct kobject *kobj,
 
 	pt = _get_pt_from_kobj(kobj);
 
-	if (pt) {
+	if (!IS_ERR_OR_NULL(pt)) {
 		uint64_t val = atomic_long_read(&pt->stats.mapped);
 
 		ret += scnprintf(buf, PAGE_SIZE, "%llu\n", val);
+		kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	}
-
-	kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	return ret;
 }
 
@@ -117,13 +115,12 @@ sysfs_show_max_mapped(struct kobject *kobj,
 
 	pt = _get_pt_from_kobj(kobj);
 
-	if (pt) {
+	if (!IS_ERR_OR_NULL(pt)) {
 		uint64_t val = atomic_long_read(&pt->stats.max_mapped);
 
 		ret += scnprintf(buf, PAGE_SIZE, "%llu\n", val);
+		kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	}
-
-	kref_put(&pt->refcount, kgsl_destroy_pagetable);
 	return ret;
 }
 
