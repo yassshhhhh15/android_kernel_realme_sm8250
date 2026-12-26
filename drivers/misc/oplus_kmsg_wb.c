@@ -78,7 +78,7 @@ struct kernel_log_thread_header {
 static struct task_struct *wb_tsk;
 static DECLARE_WAIT_QUEUE_HEAD(wb_wq);
 static DECLARE_WAIT_QUEUE_HEAD(flush_done_wq);
-static atomic_t force_flush_req = ATOMIC_INIT(0);
+static atomic_t force_flush_seq = ATOMIC_INIT(0);
 static atomic_t flush_done_seq = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(suspend_ack_wq);
 static atomic_t wb_ready = ATOMIC_INIT(0);
@@ -525,12 +525,15 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 		unsigned int drained = 0;
 		bool wrote_any = false;
 		bool forced;
+		int req_seq;
 
 		wb_wait_if_suspended();
 		if (kthread_should_stop())
 			break;
 
-		forced = atomic_xchg(&force_flush_req, 0) != 0;
+		req_seq = atomic_read(&force_flush_seq);
+
+		forced = (req_seq - atomic_read(&flush_done_seq)) > 0;
 		WRITE_ONCE(writer_tick, ktime_get_mono_fast_ns());
 
 		while (!atomic_read(&suspend_paused) &&
@@ -557,7 +560,7 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 				if (ret < 0) {
 					pr_err(OPRKL_TAG "write failed: %d\n", ret);
 					if (forced) {
-						atomic_inc(&flush_done_seq);
+						atomic_set(&flush_done_seq, req_seq);
 						wake_up_all(&flush_done_wq);
 					}
 					atomic_set(&wb_ready, 0);
@@ -590,7 +593,7 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 				if (ret < 0) {
 					pr_err(OPRKL_TAG "periodic flush failed: %d\n", ret);
 					if (forced) {
-						atomic_inc(&flush_done_seq);
+						atomic_set(&flush_done_seq, req_seq);
 						wake_up_all(&flush_done_wq);
 					}
 					atomic_set(&wb_ready, 0);
@@ -607,7 +610,7 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 		}
 
 		if (forced) {
-			atomic_inc(&flush_done_seq);
+			atomic_set(&flush_done_seq, req_seq);
 			wake_up_all(&flush_done_wq);
 		}
 
@@ -616,7 +619,8 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 			break;
 
 		wait_event_interruptible_timeout(wb_wq,
-			kthread_should_stop() || atomic_read(&force_flush_req) > 0 ||
+			kthread_should_stop() ||
+			(atomic_read(&force_flush_seq) - atomic_read(&flush_done_seq)) > 0 ||
 			atomic_read(&suspend_paused),
 			msecs_to_jiffies(ring && drained == FRAME_BATCH_LINES ?
 					 1 : PER_LOOP_MSEC));
@@ -649,14 +653,13 @@ static int oplus_reboot_notifier_cb(struct notifier_block *nb,
 	if (!atomic_read(&wb_ready))
 		return NOTIFY_DONE;
 
-	seq = atomic_read(&flush_done_seq);
 	atomic_set(&suspend_paused, 0);
 	smp_mb__after_atomic();
-	atomic_set(&force_flush_req, 1);
+	seq = atomic_inc_return(&force_flush_seq);
 	wake_up_interruptible(&wb_wq);
 
 	rem = wait_event_timeout(flush_done_wq,
-				 atomic_read(&flush_done_seq) != seq ||
+				 (atomic_read(&flush_done_seq) - seq) >= 0 ||
 				 !atomic_read(&wb_ready),
 				 msecs_to_jiffies(REBOOT_FLUSH_TIMEOUT_MS));
 	pr_info(OPRKL_TAG "reboot_flush done rem=%ums\n",
