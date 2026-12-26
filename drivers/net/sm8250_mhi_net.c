@@ -8,6 +8,7 @@
 
 #include <linux/atomic.h>
 #include <linux/debugfs.h>
+#include <linux/esoc_client.h>
 #include <linux/if_arp.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
@@ -730,6 +731,13 @@ static int mhi_net_pm_notifier(struct notifier_block *nb,
 	case PM_POST_HIBERNATION:
 		mutex_lock(&mhi_netdev->wake_lock);
 		if (mhi_netdev->suspend_released) {
+			if (IS_ENABLED(CONFIG_QCOM_ESOC) &&
+			    atomic_read(&esoc_mdm_crashed)) {
+				netdev_warn_once(mhi_netdev->ndev,
+						 "mhi_net: PM_POST_SUSPEND skipped (modem crashed)\n");
+				mutex_unlock(&mhi_netdev->wake_lock);
+				break;
+			}
 			mhi_netdev->suspend_released = false;
 			if (mhi_netdev->wake) {
 				int wret = mhi_device_get_sync(mhi_netdev->mdev);
