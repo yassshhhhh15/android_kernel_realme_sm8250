@@ -1199,6 +1199,7 @@ static void qcom_geni_serial_shutdown(struct uart_port *uport)
 		port->port_open = false;
 		port->hal_voted_on = false;
 		mutex_unlock(&port->pm_lock);
+		pm_relax(uport->dev);
 	}
 
 	disable_irq(uport->irq);
@@ -1813,6 +1814,12 @@ static int qcom_geni_serial_pm_sleep_locked(struct qcom_geni_serial_port *port)
 		return ret;
 	}
 
+	/*
+	 * Relax the ISR's 2000ms wakeup_source before re-arming wakeup_irq so
+	 * normal IBS sleep does not pin s2idle for 2s and cannot race with a
+	 * newly fired wakeup_irq.
+	 */
+	pm_relax(uport->dev);
 	atomic_set(&port->wakeup_irq_en, 1);
 	enable_irq(port->wakeup_irq);
 	irq_set_irq_wake(port->wakeup_irq, 1);
@@ -1884,6 +1891,8 @@ static void qcom_geni_serial_pm(struct uart_port *uport,
 		WRITE_ONCE(port->clk_off, false);
 		port->hal_voted_on = false;
 		mutex_unlock(&port->pm_lock);
+		if (!uart_console(uport))
+			pm_relax(uport->dev);
 	}
 }
 
