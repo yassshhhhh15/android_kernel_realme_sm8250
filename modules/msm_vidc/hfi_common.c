@@ -3871,12 +3871,22 @@ void __disable_unprepare_clks(struct venus_hfi_device *device)
 
 int __reset_ahb2axi_bridge_common(struct venus_hfi_device *device, u32 sid)
 {
-	int rc, i;
+	int rc = 0, i;
+	struct clock_info *cl;
+	struct clk *videocc_clk = NULL;
 
 	if (!device) {
 		s_vpr_e(sid, "NULL device\n");
 		rc = -EINVAL;
 		goto failed_to_reset;
+	}
+
+	venus_hfi_for_each_clock(device, cl) {
+		if (cl->clk && cl->name && !strcmp(cl->name, "core_clk")) {
+			if (!clk_prepare(cl->clk))
+				videocc_clk = cl->clk;
+			break;
+		}
 	}
 
 	for (i = 0; i < device->res->reset_set.count; i++) {
@@ -3910,9 +3920,9 @@ int __reset_ahb2axi_bridge_common(struct venus_hfi_device *device, u32 sid)
 			bcr_before, __read_register(device, 0x000F0D14, sid));
 	}
 
-	return 0;
-
 failed_to_reset:
+	if (videocc_clk)
+		clk_unprepare(videocc_clk);
 	return rc;
 }
 
@@ -4334,6 +4344,8 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
 {
 	int rc = 0, c = 0;
 	struct regulator_info *rinfo;
+	struct clock_info *cl;
+	struct clk *videocc_clk = NULL;
 
 	s_vpr_h(sid, "Enabling regulators\n");
 
@@ -4351,6 +4363,15 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
 				}
 				rinfo->pd_enabled = true;
 				rc = 0;
+				if (!videocc_clk && !strcmp(rinfo->name, "mmcx")) {
+					venus_hfi_for_each_clock(device, cl) {
+						if (cl->clk && cl->name && !strcmp(cl->name, "core_clk")) {
+							if (!clk_prepare(cl->clk))
+								videocc_clk = cl->clk;
+							break;
+						}
+					}
+				}
 			}
 			continue;
 		}
@@ -4379,9 +4400,13 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
 		c++;
 	}
 
+	if (videocc_clk)
+		clk_unprepare(videocc_clk);
 	return 0;
 
 err_reg_enable_failed:
+	if (videocc_clk)
+		clk_unprepare(videocc_clk);
 	venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c)
 		__disable_regulator(rinfo, device);
 
