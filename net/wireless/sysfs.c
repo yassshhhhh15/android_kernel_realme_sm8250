@@ -130,6 +130,42 @@ out_unlock_rtnl:
 	return ret;
 }
 
+static int __wiphy_resume_locked(struct cfg80211_registered_device *rdev)
+{
+	int ret = 0;
+
+	wiphy_lock(&rdev->wiphy);
+	if (!rdev->suspended) {
+		WRITE_ONCE(rdev->wiphy.defer_resume, false);
+		wiphy_unlock(&rdev->wiphy);
+		return 0;
+	}
+	if (rdev->wiphy.registered && rdev->ops->resume)
+		ret = rdev_resume(rdev);
+	rdev->suspended = false;
+	WRITE_ONCE(rdev->wiphy.defer_resume, false);
+	queue_work(system_unbound_wq, &rdev->wiphy_work);
+	wiphy_unlock(&rdev->wiphy);
+
+	if (ret)
+		cfg80211_shutdown_all_interfaces(&rdev->wiphy);
+
+	return ret;
+}
+
+int wiphy_resume_deferred(struct wiphy *wiphy)
+{
+	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
+	int ret;
+
+	rtnl_lock();
+	ret = __wiphy_resume_locked(rdev);
+	rtnl_unlock();
+
+	return ret;
+}
+EXPORT_SYMBOL(wiphy_resume_deferred);
+
 static int wiphy_resume(struct device *dev)
 {
 	struct cfg80211_registered_device *rdev = dev_to_rdev(dev);
@@ -138,17 +174,11 @@ static int wiphy_resume(struct device *dev)
 	/* Age scan results with time spent in suspend */
 	cfg80211_bss_age(rdev, ktime_get_boottime_seconds() - rdev->suspend_at);
 
+	if (READ_ONCE(rdev->wiphy.defer_resume))
+		return 0;
+
 	rtnl_lock();
-	wiphy_lock(&rdev->wiphy);
-	if (rdev->wiphy.registered && rdev->ops->resume)
-		ret = rdev_resume(rdev);
-	rdev->suspended = false;
-	queue_work(system_unbound_wq, &rdev->wiphy_work);
-	wiphy_unlock(&rdev->wiphy);
-
-	if (ret)
-		cfg80211_shutdown_all_interfaces(&rdev->wiphy);
-
+	ret = __wiphy_resume_locked(rdev);
 	rtnl_unlock();
 
 	return ret;

@@ -77,6 +77,13 @@ struct ath11k_pci {
 	struct delayed_work delayed_init_work;
 	unsigned long delayed_init_deadline;
 	bool core_inited;
+	struct pci_saved_state *sys_pci_state;
+	struct notifier_block pm_nb;
+	struct work_struct deferred_resume_work;
+	bool pm_nb_registered;
+	bool pm_domain_attached;
+	bool rc_suspended;
+	bool deferred_resume;
 };
 
 static inline struct ath11k_pci *ath11k_pci_priv(struct ath11k_base *ab)

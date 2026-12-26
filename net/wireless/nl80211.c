@@ -19202,6 +19202,12 @@ static int nl80211_pre_doit(const struct genl_split_ops *ops,
 		}
 	}
 
+	if (rdev && READ_ONCE(rdev->suspended) &&
+	    READ_ONCE(rdev->wiphy.defer_resume)) {
+		err = -EAGAIN;
+		goto out_unlock;
+	}
+
 	if (rdev && !(internal_flags & NL80211_FLAG_NO_WIPHY_MTX)) {
 		wiphy_lock(&rdev->wiphy);
 		/* we keep the mutex locked until post_doit */

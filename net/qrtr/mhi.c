@@ -344,6 +344,7 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 	if (rc)
 		goto err_unregister;
 
+	device_enable_async_suspend(&mhi_dev->dev);
 	dev_dbg(qdev->dev, "Qualcomm MHI QRTR driver probed\n");
 
 	return 0;
@@ -383,12 +384,12 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 {
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
+	enum mhi_ee_type ee;
 
-	/*
-	 * If the controller has already transitioned to M3 (and may have
-	 * gated PCIe RC clocks), avoid an unclocked BAR0 register read.
-	 */
-	if (READ_ONCE(mhi_dev->mhi_cntrl->dev_state) == MHI_STATE_M3)
+	state = READ_ONCE(mhi_dev->mhi_cntrl->dev_state);
+	ee = READ_ONCE(mhi_dev->mhi_cntrl->ee);
+	if (state == MHI_STATE_M3 || state == MHI_STATE_RESET ||
+	    ee == MHI_EE_NOT_SUPPORTED || ee == MHI_EE_DISABLE_TRANSITION)
 		return 0;
 
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
@@ -408,13 +409,13 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 {
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
+	enum mhi_ee_type ee;
 	int rc;
 
-	/*
-	 * resume_early runs before the PCIe RC/MHI controller resumes;
-	 * rely on cached M3 state to avoid an unclocked BAR0 read.
-	 */
-	if (READ_ONCE(mhi_dev->mhi_cntrl->dev_state) == MHI_STATE_M3)
+	state = READ_ONCE(mhi_dev->mhi_cntrl->dev_state);
+	ee = READ_ONCE(mhi_dev->mhi_cntrl->ee);
+	if (state == MHI_STATE_M3 || state == MHI_STATE_RESET ||
+	    ee == MHI_EE_NOT_SUPPORTED || ee == MHI_EE_DISABLE_TRANSITION)
 		return 0;
 
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);

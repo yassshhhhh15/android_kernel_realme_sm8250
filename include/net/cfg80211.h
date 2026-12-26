@@ -6593,6 +6593,7 @@ struct wiphy {
 	struct device dev;
 
 	bool registered;
+	bool defer_resume;
 
 	struct dentry *debugfsdir;
 
@@ -10932,5 +10933,14 @@ void cfg80211_incumbent_signal_notify(struct wiphy *wiphy,
 				      const struct cfg80211_chan_def *chandef,
 				      u32 signal_interference_bitmap,
 				      gfp_t gfp);
+
+#ifdef CONFIG_PM
+int wiphy_resume_deferred(struct wiphy *wiphy);
+#else
+static inline int wiphy_resume_deferred(struct wiphy *wiphy)
+{
+	return 0;
+}
+#endif
 
 #endif /* __NET_CFG80211_H */
