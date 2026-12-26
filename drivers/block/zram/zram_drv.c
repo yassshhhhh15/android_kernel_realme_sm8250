@@ -35,9 +35,21 @@
 #include <linux/part_stat.h>
 #include <linux/scatterlist.h>
 #include <linux/kernel_read_file.h>
+#if IS_ENABLED(CONFIG_KCOMPRESSD) || IS_ENABLED(CONFIG_OPLUS_ZRAM_OPT)
+#include <linux/proc_fs.h>
+#endif
 
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+#include "kcompressd/kcompressd.h"
+#endif
 #include "zram_drv.h"
 #include "zram_ioctl.h"
+#ifdef CONFIG_HYBRIDSWAP
+#include <linux/mm.h>
+#include "zram_drv_internal.h"
+#include "hybridswap/hybridswap.h"
+#include "hybridswap/internal.h"
+#endif
 
 static DEFINE_IDR(zram_index_idr);
 /* idr index must be protected */
@@ -50,6 +62,22 @@ static const char *default_compressor = CONFIG_ZRAM_DEF_COMP;
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
+#ifdef CONFIG_HYBRIDSWAP
+static bool disable_hotplug = true;
+#endif
+#if IS_ENABLED(CONFIG_KCOMPRESSD) || IS_ENABLED(CONFIG_OPLUS_ZRAM_OPT)
+static DEFINE_MUTEX(oplus_mem_proc_lock);
+static struct proc_dir_entry *oplus_mem_proc_dir;
+
+struct proc_dir_entry *zram_get_oplus_mem_proc_dir(void)
+{
+	mutex_lock(&oplus_mem_proc_lock);
+	if (!oplus_mem_proc_dir)
+		oplus_mem_proc_dir = proc_mkdir("oplus_mem", NULL);
+	mutex_unlock(&oplus_mem_proc_lock);
+	return oplus_mem_proc_dir;
+}
+#endif
 /*
  * Pages that compress to sizes equals or greater than this are stored
  * uncompressed in memory.
@@ -59,7 +87,9 @@ static size_t huge_class_size;
 static const struct block_device_operations zram_devops;
 
 static void slot_free(struct zram *zram, u32 index);
+#ifndef slot_dep_map
 #define slot_dep_map(zram, index) (&(zram)->table[(index)].dep_map)
+#endif
 
 static void slot_lock_init(struct zram *zram, u32 index)
 {
@@ -94,6 +124,7 @@ static __must_check bool slot_trylock(struct zram *zram, u32 index)
 	return false;
 }
 
+#ifndef CONFIG_HYBRIDSWAP_CORE
 static void slot_lock(struct zram *zram, u32 index)
 {
 	unsigned long *lock = &zram->table[index].__lock;
@@ -160,6 +191,7 @@ static void set_slot_size(struct zram *zram, u32 index, size_t size)
 
 	zram->table[index].attr.flags = (flags << ZRAM_FLAG_SHIFT) | size;
 }
+#endif /* CONFIG_HYBRIDSWAP_CORE */
 
 static inline bool slot_allocated(struct zram *zram, u32 index)
 {
@@ -2347,6 +2379,10 @@ static void slot_free(struct zram *zram, u32 index)
 	clear_slot_flag(zram, index, ZRAM_PP_SLOT);
 	set_slot_comp_priority(zram, index, 0);
 
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	hybridswap_untrack(zram, index);
+#endif
+
 	if (test_slot_flag(zram, index, ZRAM_HUGE)) {
 		/*
 		 * Writeback completion decrements ->huge_pages but keeps
@@ -2495,6 +2531,17 @@ static int zram_read_page(struct zram *zram, struct page *page, u32 index,
 	int ret;
 
 	slot_lock(zram, index);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	if (test_slot_flag(zram, index, ZRAM_IN_BD)) {
+		ret = hybridswap_fault_out(zram, index);
+		if (unlikely(ret)) {
+			pr_err("search in hybridswap failed! err=%d, page=%u\n",
+			       ret, index);
+			slot_unlock(zram, index);
+			return ret;
+		}
+	}
+#endif
 	if (!test_slot_flag(zram, index, ZRAM_WB)) {
 		/* Slot should be locked through out the function call */
 		ret = read_from_zspool(zram, page, index);
@@ -2590,6 +2637,9 @@ static int write_incompressible_page(struct zram *zram, struct page *page,
 	set_slot_flag(zram, index, ZRAM_HUGE);
 	set_slot_handle(zram, index, handle);
 	set_slot_size(zram, index, PAGE_SIZE);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	hybridswap_track(zram, index, folio_memcg(page_folio(page)));
+#endif
 	slot_unlock(zram, index);
 
 	atomic64_add(PAGE_SIZE, &zram->stats.compr_data_size);
@@ -2654,6 +2704,9 @@ static int zram_write_page(struct zram *zram, struct page *page, u32 index)
 	slot_free(zram, index);
 	set_slot_handle(zram, index, handle);
 	set_slot_size(zram, index, comp_len);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	hybridswap_track(zram, index, folio_memcg(page_folio(page)));
+#endif
 	slot_unlock(zram, index);
 
 	/* Update stats */
@@ -3152,6 +3205,15 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 	bio_endio(bio);
 }
 
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+static void zram_bio_write_callback(void *mem, struct bio *bio)
+{
+	struct zram *zram = (struct zram *)mem;
+
+	zram_bio_write(zram, bio);
+}
+#endif
+
 /*
  * Handler function for all zram I/O requests.
  */
@@ -3164,6 +3226,11 @@ static void zram_submit_bio(struct bio *bio)
 		zram_bio_read(zram, bio);
 		break;
 	case REQ_OP_WRITE:
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+		if (kcompressd_enabled() &&
+		    !schedule_bio_write(zram, bio, zram_bio_write_callback))
+			break;
+#endif
 		zram_bio_write(zram, bio);
 		break;
 	case REQ_OP_DISCARD:
@@ -3189,6 +3256,13 @@ static void zram_slot_free_notify(struct block_device *bdev,
 		return;
 	}
 
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	if (!hybridswap_delete(zram, index)) {
+		slot_unlock(zram, index);
+		atomic64_inc(&zram->stats.miss_free);
+		return;
+	}
+#endif
 	slot_free(zram, index);
 	zram_prefetch_cache_drop(zram, index);
 	slot_unlock(zram, index);
@@ -3244,6 +3318,9 @@ static void zram_reset_device(struct zram *zram)
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	atomic_set(&zram->pp_in_progress, 0);
 	reset_bdev(zram);
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	hybridswap_unbind(zram);
+#endif
 }
 
 static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
@@ -3384,6 +3461,24 @@ static DEVICE_ATTR_RW(recomp_algorithm);
 static DEVICE_ATTR_WO(recompress);
 #endif
 static DEVICE_ATTR_WO(algorithm_params);
+#ifdef CONFIG_HYBRIDSWAP
+static DEVICE_ATTR_RO(hybridswap_vmstat);
+static DEVICE_ATTR_RW(hybridswap_loglevel);
+static DEVICE_ATTR_RW(hybridswap_enable);
+#endif
+#ifdef CONFIG_HYBRIDSWAP_SWAPD
+static DEVICE_ATTR_RW(hybridswap_swapd_pause);
+#endif
+#ifdef CONFIG_HYBRIDSWAP_CORE
+static DEVICE_ATTR_RW(hybridswap_core_enable);
+static DEVICE_ATTR_RW(hybridswap_loop_device);
+static DEVICE_ATTR_RW(hybridswap_dev_life);
+static DEVICE_ATTR_RW(hybridswap_quota_day);
+static DEVICE_ATTR_RO(hybridswap_report);
+static DEVICE_ATTR_RO(hybridswap_stat_snap);
+static DEVICE_ATTR_RO(hybridswap_meminfo);
+static DEVICE_ATTR_RW(hybridswap_zram_increase);
+#endif
 
 static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_disksize.attr,
@@ -3411,6 +3506,24 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_recompress.attr,
 #endif
 	&dev_attr_algorithm_params.attr,
+#ifdef CONFIG_HYBRIDSWAP
+	&dev_attr_hybridswap_vmstat.attr,
+	&dev_attr_hybridswap_loglevel.attr,
+	&dev_attr_hybridswap_enable.attr,
+#endif
+#ifdef CONFIG_HYBRIDSWAP_SWAPD
+	&dev_attr_hybridswap_swapd_pause.attr,
+#endif
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	&dev_attr_hybridswap_core_enable.attr,
+	&dev_attr_hybridswap_report.attr,
+	&dev_attr_hybridswap_meminfo.attr,
+	&dev_attr_hybridswap_stat_snap.attr,
+	&dev_attr_hybridswap_loop_device.attr,
+	&dev_attr_hybridswap_dev_life.attr,
+	&dev_attr_hybridswap_quota_day.attr,
+	&dev_attr_hybridswap_zram_increase.attr,
+#endif
 	NULL,
 };
 
@@ -3565,6 +3678,12 @@ static ssize_t hot_add_show(const struct class *class,
 {
 	int ret;
 
+#ifdef CONFIG_HYBRIDSWAP
+	if (disable_hotplug) {
+		pr_info("not support hotplug\n");
+		return -EINVAL;
+	}
+#endif
 	mutex_lock(&zram_index_mutex);
 	ret = zram_add();
 	mutex_unlock(&zram_index_mutex);
@@ -3585,6 +3704,12 @@ static ssize_t hot_remove_store(const struct class *class,
 	struct zram *zram;
 	int ret, dev_id;
 
+#ifdef CONFIG_HYBRIDSWAP
+	if (disable_hotplug) {
+		pr_info("not support hotplug\n");
+		return -EINVAL;
+	}
+#endif
 	/* dev_id is gendisk->first_minor, which is `int' */
 	ret = kstrtoint(buf, 10, &dev_id);
 	if (ret)
@@ -3664,6 +3789,10 @@ static int __init zram_init(void)
 		return -EBUSY;
 	}
 
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+	kcompressd_init();
+#endif
+
 	while (num_devices != 0) {
 		mutex_lock(&zram_index_mutex);
 		ret = zram_add();
@@ -3673,15 +3802,27 @@ static int __init zram_init(void)
 		num_devices--;
 	}
 
+#ifdef CONFIG_HYBRIDSWAP
+	ret = hybridswap_pre_init();
+	if (ret)
+		goto out_error;
+#endif
+
 	return 0;
 
 out_error:
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+	kcompressd_exit();
+#endif
 	destroy_devices();
 	return ret;
 }
 
 static void __exit zram_exit(void)
 {
+#if IS_ENABLED(CONFIG_KCOMPRESSD)
+	kcompressd_exit();
+#endif
 	destroy_devices();
 }
 
@@ -3694,3 +3835,6 @@ MODULE_PARM_DESC(num_devices, "Number of pre-created zram devices");
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("Nitin Gupta <ngupta@vflare.org>");
 MODULE_DESCRIPTION("Compressed RAM Block Device");
+#ifdef CONFIG_HYBRIDSWAP
+MODULE_IMPORT_NS("MINIDUMP");
+#endif

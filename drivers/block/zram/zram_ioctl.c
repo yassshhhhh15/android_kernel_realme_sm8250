@@ -19,6 +19,9 @@
 #include <uapi/linux/zram_ioctl.h>
 
 #include "zram_drv.h"
+#ifdef CONFIG_HYBRIDSWAP_CORE
+#include "zram_drv_internal.h"
+#endif
 #include "zram_ioctl.h"
 
 #define NR_PAGES_UNLIMITED U64_MAX

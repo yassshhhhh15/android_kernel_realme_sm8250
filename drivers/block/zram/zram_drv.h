@@ -58,6 +58,12 @@ enum zram_pageflags {
 
 	ZRAM_COMP_PRIORITY_BIT1, /* First bit of comp priority index */
 	ZRAM_COMP_PRIORITY_BIT2, /* Second bit of comp priority index */
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	ZRAM_BATCHING_OUT,
+	ZRAM_FROM_HYBRIDSWAP,
+	ZRAM_MCGID_CLEAR,
+	ZRAM_IN_BD, /* zram stored in back device */
+#endif
 
 	__NR_ZRAM_PAGEFLAGS,
 };
@@ -148,7 +154,7 @@ struct zram {
 	 * zram is claimed so open request will be failed
 	 */
 	bool claim; /* Protected by disk->open_mutex */
-#ifdef CONFIG_ZRAM_WRITEBACK
+#if defined(CONFIG_ZRAM_WRITEBACK) || defined(CONFIG_HYBRIDSWAP_CORE)
 	struct file *backing_dev;
 	bool wb_limit_enable;
 	bool compressed_wb;
@@ -165,9 +171,18 @@ struct zram {
 	struct dentry *debugfs_dir;
 #endif
 	atomic_t pp_in_progress;
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	struct hybridswap *hs_swap;
+	unsigned long increase_nr_pages;
+#endif
 };
 
+#ifndef CONFIG_HYBRIDSWAP_CORE
 bool init_done(struct zram *zram);
+#endif
+#if IS_ENABLED(CONFIG_KCOMPRESSD) || IS_ENABLED(CONFIG_OPLUS_ZRAM_OPT)
+struct proc_dir_entry *zram_get_oplus_mem_proc_dir(void);
+#endif
 
 #if defined CONFIG_ZRAM_WRITEBACK || defined CONFIG_ZRAM_MULTI_COMP
 

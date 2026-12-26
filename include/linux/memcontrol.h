@@ -965,6 +965,10 @@ static inline void mod_memcg_page_state(struct page *page,
 }
 
 unsigned long memcg_page_state(struct mem_cgroup *memcg, int idx);
+#if IS_ENABLED(CONFIG_HYBRIDSWAP)
+unsigned long oplus_memcg_page_state_local(struct mem_cgroup *memcg, int idx);
+void oplus_memcg_id_erase(struct mem_cgroup *memcg);
+#endif
 unsigned long lruvec_page_state(struct lruvec *lruvec, enum node_stat_item idx);
 unsigned long lruvec_page_state_local(struct lruvec *lruvec,
 				      enum node_stat_item idx);

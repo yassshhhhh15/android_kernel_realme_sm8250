@@ -723,6 +723,27 @@ void mod_memcg_state(struct mem_cgroup *memcg, enum memcg_stat_item idx,
 	__mod_memcg_state(memcg, idx, val);
 }
 
+#if IS_ENABLED(CONFIG_HYBRIDSWAP)
+unsigned long oplus_memcg_page_state_local(struct mem_cgroup *memcg, int idx)
+{
+	long x = 0;
+	int i = memcg_stats_index(idx);
+	int cpu;
+
+	if (WARN_ONCE(BAD_STAT_IDX(i), "%s: missing stat item %d\n", __func__, idx))
+		return 0;
+
+	for_each_possible_cpu(cpu)
+		x += READ_ONCE(per_cpu(memcg->vmstats_percpu->state[i], cpu));
+#ifdef CONFIG_SMP
+	if (x < 0)
+		x = 0;
+#endif
+	return x;
+}
+EXPORT_SYMBOL_GPL(oplus_memcg_page_state_local);
+#endif
+
 #ifdef CONFIG_MEMCG_V1
 /* idx can be of type enum memcg_stat_item or node_stat_item. */
 unsigned long memcg_page_state_local(struct mem_cgroup *memcg, int idx)
@@ -3693,6 +3714,17 @@ static void mem_cgroup_id_remove(struct mem_cgroup *memcg)
 		memcg->id.id = 0;
 	}
 }
+
+#if IS_ENABLED(CONFIG_HYBRIDSWAP)
+void oplus_memcg_id_erase(struct mem_cgroup *memcg)
+{
+	if (memcg->id.id > 0) {
+		xa_erase(&mem_cgroup_ids, memcg->id.id);
+		memcg->id.id = 0;
+	}
+}
+EXPORT_SYMBOL_GPL(oplus_memcg_id_erase);
+#endif
 
 void __maybe_unused mem_cgroup_id_get_many(struct mem_cgroup *memcg,
 					   unsigned int n)

@@ -154,3 +154,34 @@ config ZRAM_ANDROID_IOCTL
 	 on a target process's virtual memory areas (VMAs) in zram. Then we can
 	 invoke the corresponding operations like writeback the compressed
 	 pages into the backing device.
+
+config HYBRIDSWAP
+	bool "OPlus HybridSwap ZRAM extension (RAM Expansion)"
+	depends on ZRAM && MEMCG
+	help
+	  Enables OPlus ColorOS HybridSwap ZRAM extension and memcg v2
+	  reclaim/swapd control attributes for RAM Expansion.
+
+config HYBRIDSWAP_SWAPD
+	bool "OPlus HybridSwap swapd daemon"
+	depends on HYBRIDSWAP
+	default y
+
+config HYBRIDSWAP_CORE
+	bool "OPlus HybridSwap backing-device extent writeback core"
+	depends on HYBRIDSWAP && BLK_DEV_LOOP
+	default y
+
+config KCOMPRESSD
+	bool "Asynchronous ZRAM kcompressd write worker"
+	depends on ZRAM
+	help
+	  Offloads synchronous kswapd ZRAM page compression to a dedicated
+	  asynchronous kernel thread.
+
+config OPLUS_ZRAM_OPT
+	bool "OPlus ZRAM swappiness and reclaim tuning (/proc/oplus_mem)"
+	depends on ZRAM && PROC_FS
+	help
+	  Exposes /proc/oplus_mem/swappiness_para and dynamic swappiness
+	  vendor hooks used by ColorOS init.oplus.nandswap.sh.
