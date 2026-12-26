@@ -21,6 +21,7 @@
 #include <linux/compat.h>
 #include <linux/mutex.h>
 
+#include "../sched/sched.h"
 #include "sched_assist_common.h"
 
 #define UX_MAGIC 0x27
@@ -108,9 +109,6 @@ static bool uxt_new_state(int orig, int v, int *state)
 			*state = orig & ~(UXT_TYPES & ~SA_TYPE_ANIMATOR);
 		else		/* clear the given types */
 			*state = orig & ~in;
-		/* an inherited ux stays until the inheritance ends */
-		if (!(*state & UXT_TYPES) && (orig & SA_TYPE_INHERIT))
-			return false;
 	}
 	return true;
 }
@@ -163,8 +161,11 @@ static long uxt_read(pid_t pid, pid_t tid, bool from_sys)
 static long uxt_write(pid_t pid, pid_t tid, int v, bool from_sys)
 {
 	long ret = 0;
-	int state;
+	int state, own;
+	struct rq_flags rf;
+	struct rq *rq;
 	struct task_struct *task;
+	bool changed;
 
 	/* set and reset are mutually exclusive */
 	if ((v & UXT_OPT_RESET) && (v & SA_OPT_SET))
@@ -175,11 +176,31 @@ static long uxt_write(pid_t pid, pid_t tid, int v, bool from_sys)
 		return ret;
 
 	mutex_lock(&uxt_mutex);
-	state = READ_ONCE(task->ux_state);
-	if (uxt_new_state(state, v, &state)) {
-		oplus_set_ux_state_lock(task, state, true);
-		sched_assist_systrace_pid(task->tgid, state, "ux_state %d", task->pid);
+	rq = task_rq_lock(task, &rf);
+	state = task->ux_state;
+	if (state & SA_TYPE_INHERIT) {
+		/*
+		 * Change the state the task gets back when the inheritance
+		 * ends. Types that are added are used now, too. The ones that
+		 * are cleared may be inherited, so they stay until then.
+		 */
+		own = task->static_ux;
+		changed = uxt_new_state(own, v, &own);
+		if (changed) {
+			own &= STATIC_UX_MASK;
+			task->static_ux = own;
+			state = (state & ~UXT_PRIO) | (own & ~UXT_PRIO) |
+				max_t(unsigned int, state & UXT_PRIO, own & UXT_PRIO);
+		}
+	} else {
+		changed = uxt_new_state(state, v, &state);
 	}
+	if (changed)
+		oplus_set_ux_state_lock(task, state, false);
+	task_rq_unlock(rq, task, &rf);
+
+	if (changed)
+		sched_assist_systrace_pid(task->tgid, state, "ux_state %d", task->pid);
 	mutex_unlock(&uxt_mutex);
 
 	ret = uxt_state_to_510(state);

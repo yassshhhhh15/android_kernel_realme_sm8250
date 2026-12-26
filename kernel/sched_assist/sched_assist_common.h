@@ -368,6 +368,8 @@ static inline bool is_small_task(struct task_struct *task)
 
 #define UX_EXEC_SLICE (4000000U)
 #define POSSIBLE_UX_MASK (SA_TYPE_LIGHT|SA_TYPE_HEAVY|SA_TYPE_ANIMATOR|SA_TYPE_LISTPICK|SA_TYPE_ONCE_UX)
+/* the part of ux_state that is kept in static_ux during an inheritance */
+#define STATIC_UX_MASK ((POSSIBLE_UX_MASK & ~SA_TYPE_ONCE_UX) | SCHED_ASSIST_UX_PRIORITY_MASK)
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_SCHED_UX_PRIORITY)
 
