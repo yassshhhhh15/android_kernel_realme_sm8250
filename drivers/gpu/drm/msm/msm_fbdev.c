@@ -115,6 +115,7 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 		return PTR_ERR(fb);
 	}
 
+	dev_info_once(dev->dev, "handoff: fbdev fb=%u\n", fb->base.id);
 	bo = msm_framebuffer_bo(fb, 0);
 
 	/*

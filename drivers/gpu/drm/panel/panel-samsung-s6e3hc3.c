@@ -497,6 +497,9 @@ static int samsung_s6e3hc3_on(struct samsung_s6e3hc3 *s6e3hc3)
 	}
 
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
+	if (!ctx.accum_err)
+		dev_info_once(&dsi->dev, "handoff: display on, brightness=%u\n",
+			      READ_ONCE(s6e3hc3->last_bl));
 
 	return ctx.accum_err;
 }
@@ -532,6 +535,7 @@ static int samsung_s6e3hc3_prepare(struct drm_panel *panel)
 	if (ctx->vout_gpio)
 		gpiod_set_value_cansleep(ctx->vout_gpio, 1);
 
+	dev_info_once(dev, "handoff: starting panel reset\n");
 	samsung_s6e3hc3_reset(ctx);
 
 	ret = samsung_s6e3hc3_on(ctx);
@@ -667,6 +671,9 @@ static int samsung_s6e3hc3_bl_update_status(struct backlight_device *bl)
 	WRITE_ONCE(ctx->last_bl, brightness);
 	if (ctx->prepared && !ctx->hbm_active) {
 		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+		if (ret >= 0 && brightness)
+			dev_info_once(&ctx->dsi->dev, "handoff: backlight update=%u\n",
+				      brightness);
 		if (ret > 0)
 			ret = 0;
 	}
@@ -726,6 +733,9 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
+
+	if (ctx->reset_gpio)
+		dev_info_once(dev, "handoff: probe asserted reset\n");
 
 	ctx->vout_gpio = devm_gpiod_get_optional(dev, "vout", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->vout_gpio))

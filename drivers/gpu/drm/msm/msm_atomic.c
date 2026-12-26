@@ -7,6 +7,7 @@
 #include <linux/of.h>
 
 #include <drm/drm_atomic_uapi.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_vblank.h>
 
 #include "msm_atomic_trace.h"
@@ -352,6 +353,37 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state,
 	return drm_atomic_helper_commit(dev, state, nonblock);
 }
 
+/* An imported buffer is a handoff marker, not proof of visible content. */
+static u32 msm_handoff_fb(struct drm_atomic_state *state, bool async)
+{
+	static unsigned long seen;
+	struct drm_plane_state *ps;
+	struct drm_plane *plane;
+	int i;
+
+	if (READ_ONCE(seen) == (BIT(0) | BIT(1)))
+		return 0;
+
+	for_each_new_plane_in_state(state, plane, ps, i) {
+		struct drm_framebuffer *fb = ps->fb;
+		struct drm_gem_object *bo;
+		bool imported;
+
+		if (!fb || !ps->crtc || plane->type != DRM_PLANE_TYPE_PRIMARY)
+			continue;
+		bo = msm_framebuffer_bo(fb, 0);
+		imported = bo && drm_gem_is_imported(bo);
+		if (test_and_set_bit(imported, &seen))
+			continue;
+		dev_info(state->dev->dev,
+			 "handoff: primary fb=%u creator=%s imported=%d async=%d\n",
+			 fb->base.id, fb->comm, imported, async);
+		return fb->base.id;
+	}
+
+	return 0;
+}
+
 void msm_atomic_commit_tail(struct drm_atomic_state *state)
 {
 	struct drm_device *dev = state->dev;
@@ -360,6 +392,7 @@ void msm_atomic_commit_tail(struct drm_atomic_state *state)
 	struct drm_crtc *async_crtc = NULL;
 	unsigned crtc_mask = get_crtc_mask(state);
 	bool async = can_do_async(state, &async_crtc);
+	u32 handoff_fb = msm_handoff_fb(state, async);
 
 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
 
@@ -450,6 +483,9 @@ fallback:
 		trace_msm_atomic_wait_flush_start(crtc_mask);
 		kms->funcs->wait_flush(kms, vbl_mask);
 		trace_msm_atomic_wait_flush_finish(crtc_mask);
+		if (handoff_fb)
+			dev_info(dev->dev, "handoff: wait_flush returned fb=%u mask=%#x\n",
+				 handoff_fb, vbl_mask);
 
 		vblank_put(kms, vbl_mask);
 
