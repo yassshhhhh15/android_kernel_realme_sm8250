@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/seq_file.h>
 
 #include <linux/pinctrl/pinconf-generic.h>
@@ -37,6 +38,23 @@ struct lpi_pinctrl {
 	DECLARE_BITMAP(ever_gpio, MAX_NR_GPIO);
 	const struct lpi_pinctrl_variant_data *data;
 };
+
+static int lpi_pinctrl_rpm_get(struct lpi_pinctrl *pctrl)
+{
+	if (!pm_runtime_enabled(pctrl->dev))
+		return 0;
+
+	return pm_runtime_resume_and_get(pctrl->dev);
+}
+
+static void lpi_pinctrl_rpm_put(struct lpi_pinctrl *pctrl)
+{
+	if (!pm_runtime_enabled(pctrl->dev))
+		return;
+
+	pm_runtime_mark_last_busy(pctrl->dev);
+	pm_runtime_put_autosuspend(pctrl->dev);
+}
 
 static int lpi_gpio_read(struct lpi_pinctrl *state, unsigned int pin,
 			 unsigned int addr)
@@ -108,7 +126,7 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 	struct lpi_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
 	const struct lpi_pingroup *g = &pctrl->data->groups[group];
 	u32 val;
-	int i, pin = g->pin;
+	int i, ret, pin = g->pin;
 
 	for (i = 0; i < g->nfuncs; i++) {
 		if (g->funcs[i] == function)
@@ -117,6 +135,10 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 
 	if (WARN_ON(i == g->nfuncs))
 		return -EINVAL;
+
+	ret = lpi_pinctrl_rpm_get(pctrl);
+	if (ret < 0)
+		return ret;
 
 	mutex_lock(&pctrl->lock);
 	val = lpi_gpio_read(pctrl, pin, LPI_GPIO_CFG_REG);
@@ -145,6 +167,7 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 	u32p_replace_bits(&val, i, LPI_GPIO_FUNCTION_MASK);
 	lpi_gpio_write(pctrl, pin, LPI_GPIO_CFG_REG, val);
 	mutex_unlock(&pctrl->lock);
+	lpi_pinctrl_rpm_put(pctrl);
 
 	return 0;
 }
@@ -165,8 +188,13 @@ static int lpi_config_get(struct pinctrl_dev *pctldev,
 	int is_out;
 	int pull;
 	u32 ctl_reg;
+	int ret;
 
+	ret = lpi_pinctrl_rpm_get(state);
+	if (ret < 0)
+		return ret;
 	ctl_reg = lpi_gpio_read(state, pin, LPI_GPIO_CFG_REG);
+	lpi_pinctrl_rpm_put(state);
 	is_out = ctl_reg & LPI_GPIO_OE_MASK;
 	pull = FIELD_GET(LPI_GPIO_PULL_MASK, ctl_reg);
 
@@ -245,6 +273,10 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 	int i, ret;
 	u32 val;
 
+	ret = lpi_pinctrl_rpm_get(pctrl);
+	if (ret < 0)
+		return ret;
+
 	g = &pctrl->data->groups[group];
 	for (i = 0; i < nconfs; i++) {
 		param = pinconf_to_config_param(configs[i]);
@@ -276,10 +308,11 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 		case PIN_CONFIG_SLEW_RATE:
 			ret = lpi_config_set_slew_rate(pctrl, g, group, arg);
 			if (ret)
-				return ret;
+				goto out_put;
 			break;
 		default:
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_put;
 		}
 	}
 
@@ -303,7 +336,10 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 	lpi_gpio_write(pctrl, group, LPI_GPIO_CFG_REG, val);
 	mutex_unlock(&pctrl->lock);
 
-	return 0;
+	ret = 0;
+out_put:
+	lpi_pinctrl_rpm_put(pctrl);
+	return ret;
 }
 
 static const struct pinconf_ops lpi_gpio_pinconf_ops = {
@@ -352,9 +388,16 @@ static int lpi_gpio_direction_output(struct gpio_chip *chip,
 static int lpi_gpio_get(struct gpio_chip *chip, unsigned int pin)
 {
 	struct lpi_pinctrl *state = gpiochip_get_data(chip);
+	int ret;
 
-	return lpi_gpio_read(state, pin, LPI_GPIO_VALUE_REG) &
+	ret = lpi_pinctrl_rpm_get(state);
+	if (ret < 0)
+		return ret;
+	ret = lpi_gpio_read(state, pin, LPI_GPIO_VALUE_REG) &
 		LPI_GPIO_VALUE_IN_MASK;
+	lpi_pinctrl_rpm_put(state);
+
+	return ret;
 }
 
 static int lpi_gpio_set(struct gpio_chip *chip, unsigned int pin, int value)
@@ -411,13 +454,19 @@ static void lpi_gpio_dbg_show_one(struct seq_file *s,
 
 static void lpi_gpio_dbg_show(struct seq_file *s, struct gpio_chip *chip)
 {
+	struct lpi_pinctrl *state = gpiochip_get_data(chip);
 	unsigned int gpio = chip->base;
 	unsigned int i;
+
+	if (lpi_pinctrl_rpm_get(state) < 0)
+		return;
 
 	for (i = 0; i < chip->ngpio; i++, gpio++) {
 		lpi_gpio_dbg_show_one(s, NULL, chip, i, gpio);
 		seq_puts(s, "\n");
 	}
+
+	lpi_pinctrl_rpm_put(state);
 }
 
 #else
@@ -536,6 +585,16 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
 		goto err_pinctrl;
 	}
 
+	if (dev->driver && dev->driver->pm) {
+		pm_runtime_get_noresume(dev);
+		pm_runtime_set_active(dev);
+		pm_runtime_set_autosuspend_delay(dev, 1000);
+		pm_runtime_use_autosuspend(dev);
+		pm_runtime_enable(dev);
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+
 	return 0;
 
 err_pinctrl:
@@ -546,10 +605,40 @@ err_pinctrl:
 }
 EXPORT_SYMBOL_GPL(lpi_pinctrl_probe);
 
+static int lpi_pinctrl_runtime_suspend(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
+	return 0;
+}
+
+static int lpi_pinctrl_runtime_resume(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	return clk_bulk_prepare_enable(MAX_LPI_NUM_CLKS, pctrl->clks);
+}
+
+const struct dev_pm_ops lpi_pinctrl_pm_ops = {
+	RUNTIME_PM_OPS(lpi_pinctrl_runtime_suspend,
+		       lpi_pinctrl_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+			    pm_runtime_force_resume)
+};
+EXPORT_SYMBOL_GPL(lpi_pinctrl_pm_ops);
+
 void lpi_pinctrl_remove(struct platform_device *pdev)
 {
 	struct lpi_pinctrl *pctrl = platform_get_drvdata(pdev);
 	int i;
+
+	if (pm_runtime_enabled(pctrl->dev)) {
+		pm_runtime_get_sync(pctrl->dev);
+		pm_runtime_dont_use_autosuspend(pctrl->dev);
+		pm_runtime_disable(pctrl->dev);
+		pm_runtime_put_noidle(pctrl->dev);
+	}
 
 	mutex_destroy(&pctrl->lock);
 	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
