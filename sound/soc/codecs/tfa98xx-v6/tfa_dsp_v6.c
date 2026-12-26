@@ -1607,7 +1607,14 @@ enum Tfa98xx_Error dsp_msg(struct tfa_device *tfa, int length24, const char *buf
 			int len;
 
 			/* (a) send the existing (full) message */
-			blob = kmalloc(64*1024, GFP_KERNEL); // max length is 64k
+			blob = kzalloc(64 * 1024, GFP_KERNEL);
+			if (!blob) {
+				if (intbuf) {
+					kmem_cache_free(tfa->cachep, intbuf);
+					intbuf = NULL;
+				}
+				return Tfa98xx_Error_Fail;
+			}
 			len = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);
 			if (tfa->verbose) {
 				pr_debug("Multi-message buffer full. Sending multi-message, length=%d \n", len);
@@ -1637,7 +1644,14 @@ enum Tfa98xx_Error dsp_msg(struct tfa_device *tfa, int length24, const char *buf
 		if(lastmessage == 1) {
 
 			/* Get the full multi-msg data */
-			blob = kmalloc(64*1024, GFP_KERNEL); //max length is 64k
+			blob = kzalloc(64 * 1024, GFP_KERNEL);
+			if (!blob) {
+				if (intbuf) {
+					kmem_cache_free(tfa->cachep, intbuf);
+					intbuf = NULL;
+				}
+				return Tfa98xx_Error_Fail;
+			}
 			length = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);
 
 			if (tfa->verbose)
