@@ -1449,6 +1449,15 @@ config PTSHARE
 config FIND_NORMAL_PAGE
 	def_bool n
 
+config QCOM_VM_HONOUR_USER_WATERMARK
+	bool "Preserve user-set min_free_kbytes across memory hotplug events"
+	depends on MEMORY_HOTPLUG
+	help
+	  When enabled, a user-set min_free_kbytes sysctl value is preserved
+	  across memory hotplug events instead of being overridden by the
+	  sqrt-based floor recalculation in calculate_min_free_kbytes().
+	  If unsure, say N.
+
 source "mm/damon/Kconfig"
 
 endmenu
