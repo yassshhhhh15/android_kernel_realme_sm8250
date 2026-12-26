@@ -106,6 +106,7 @@ struct oplus_display_panel_desc {
 	const struct oplus_display_bl_alpha *fod_lut;
 	size_t fod_lut_len;
 	bool sync_hbm_with_commit;
+	bool hbm_exit_wait_vblank;
 	struct drm_connector *(*get_connector)(void *priv);
 	bool (*is_prepared)(void *priv);
 	bool (*is_hbm_active)(void *priv);

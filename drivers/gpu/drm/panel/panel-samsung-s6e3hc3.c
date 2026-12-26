@@ -77,47 +77,66 @@ static int samsung_s6e3hc3_set_hbm_locked(struct samsung_s6e3hc3 *ctx, bool enab
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	if (enable) {
-		/* Stock 20061 dvt_id07 120 Hz qcom,mdss-dsi-hbm-on-command */
+		/* Stock 20061 dvt-common07 (60/120 Hz overlay) qcom,mdss-dsi-hbm-on-command */
+		/* ELVSS dim off */
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x0c, 0x63);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+		/* HBM on (single 9 ms post-wait after 0x53 0xE0) */
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
+		delay_us = clamp(READ_ONCE(hbm_on_delay_us), 0U, 50000U);
+		if (!dsi_ctx.accum_err && delay_us)
+			usleep_range(delay_us, delay_us + 50);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x0f, 0x1f);
+
+		/* ELVSS dim off + dly on */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x0c, 0x63);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0x20);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-		delay_us = clamp(READ_ONCE(hbm_on_delay_us), 0U, 50000U);
-		if (!dsi_ctx.accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
 
+		/* Loading OFF */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb6, 0x1d);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d, 0x05);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
+		/* AOR 1.6% */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x00);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb9, 0x65);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x00, 0xac, 0x00, 0xac, 0x00, 0xac);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
-		if (!dsi_ctx.accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x0f, 0x1f);
 		WRITE_ONCE(ctx->hbm_active, true);
 	} else {
-		/* Stock 20061 dvt_id07 qcom,mdss-dsi-hbm-off-command */
+		u8 bl_cmd[3];
+
+		/* Stock 20061 dvt-common07 exit: AOR 16% restore -> HBM off -> backlight */
 		restore_bl = READ_ONCE(ctx->last_bl);
-		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, restore_bl);
+		bl_cmd[0] = MIPI_DCS_SET_DISPLAY_BRIGHTNESS;
+		bl_cmd[1] = restore_bl >> 8;
+		bl_cmd[2] = restore_bl & 0xff;
+
+		/* AOR 16% restore */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x0c, 0x63);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x63, 0x20);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb9, 0x65);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x01, 0x5e, 0x01, 0x5e, 0x01, 0x5e);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+		/* HBM off */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
 		delay_us = clamp(READ_ONCE(hbm_off_delay_us), 0U, 50000U);
 		if (!dsi_ctx.accum_err && delay_us)
 			usleep_range(delay_us, delay_us + 50);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 		WRITE_ONCE(ctx->hbm_active, false);
-		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, restore_bl);
 	}
 	return dsi_ctx.accum_err;
 }
@@ -332,6 +351,7 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.fod_lut = s6e3hc3_fod_ba_lut,
 	.fod_lut_len = ARRAY_SIZE(s6e3hc3_fod_ba_lut),
 	.sync_hbm_with_commit = true,
+	.hbm_exit_wait_vblank = true,
 	.get_connector = s6e3hc3_ofp_get_connector,
 	.is_prepared = s6e3hc3_ofp_is_prepared,
 	.is_hbm_active = s6e3hc3_ofp_is_hbm_active,

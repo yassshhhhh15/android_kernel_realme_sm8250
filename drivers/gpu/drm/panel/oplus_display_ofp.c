@@ -251,6 +251,8 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 			want_dim, dim_applied, READ_ONCE(oplus_fp_pressed),
 			ret, ktime_us_delta(ktime_get(), t0));
 	} else {
+		if (desc->hbm_exit_wait_vblank)
+			oplus_wait_crtc_vblanks(crtc, 1);
 		ret = desc->set_hbm(priv, false);
 		pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d fp=%d rc=%d dt=%lldus\n",
 			oplus_get_brightness(), want_dim,
@@ -379,6 +381,8 @@ static void oplus_apply_ofp_state_locked(bool commit_planes)
 			want_dim, READ_ONCE(oplus_fp_pressed),
 			ktime_us_delta(ktime_get(), t0));
 	} else if (!want_hbm && cur_hbm) {
+		if (desc->hbm_exit_wait_vblank)
+			oplus_wait_vblanks(1);
 		if (desc->set_hbm) {
 			mutex_lock(&oplus_hbm_hw_lock);
 			desc->set_hbm(priv, false);
