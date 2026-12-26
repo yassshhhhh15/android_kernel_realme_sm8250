@@ -457,6 +457,8 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	bool bg_alpha_enable = false;
 	bool fp_pressed = false;
 	bool fod_dim_active = false;
+	bool fod_want_hbm = false;
+	bool fod_sync_hbm = false;
 	u32 fod_dim_alpha = 0;
 	enum dpu_stage dim_stage = DPU_STAGE_MAX;
 	enum dpu_stage max_stage = DPU_STAGE_BASE;
@@ -466,7 +468,12 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	memset(active_fetch, 0, sizeof(active_fetch));
 	memset(active_pipes, 0, sizeof(active_pipes));
 
-	sm8250_ofp_get_fod_dim(&fp_pressed, &fod_dim_active, &fod_dim_alpha);
+	sm8250_ofp_get_fod_state(&fp_pressed, &fod_dim_active, &fod_dim_alpha,
+				 &fod_want_hbm, &fod_sync_hbm);
+	cstate->fod_sync_hbm = fod_sync_hbm;
+	cstate->fod_want_hbm = fod_want_hbm;
+	cstate->fod_want_dim = fod_dim_active;
+	cstate->fod_dim_applied = false;
 
 	if (fod_dim_active) {
 		drm_atomic_crtc_for_each_plane(plane, crtc) {
@@ -547,6 +554,8 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	}
 
 	if (fod_dim_active) {
+		bool dim_programmed = false;
+
 		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
 			const struct drm_rect *lm_roi = &cstate->lm_bounds[lm_idx];
 			struct dpu_hw_mixer *hw_lm = mixer[lm_idx].hw_lm;
@@ -558,7 +567,9 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 						   drm_rect_height(lm_roi),
 						   fod_dim_alpha);
 			mixer[lm_idx].mixer_op_mode |= 1 << dim_stage;
+			dim_programmed = true;
 		}
+		cstate->fod_dim_applied = dim_programmed;
 	}
 
 	if (ctl->ops.set_active_fetch_pipes)
@@ -1179,6 +1190,17 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 			cstate->seamless_fps_switch = false;
 		}
 
+		if (cstate->fod_sync_hbm) {
+			int ret = sm8250_ofp_pre_kickoff_hbm(crtc,
+							     cstate->fod_want_hbm,
+							     cstate->fod_want_dim,
+							     cstate->fod_dim_applied);
+
+			if (ret)
+				DPU_ERROR("crtc%d ofp pre-kickoff hbm(%d) failed: %d\n",
+					  crtc->base.id, cstate->fod_want_hbm, ret);
+		}
+
 		if (of_machine_is_compatible("qcom,sm8250")) {
 			struct dma_fence *stale_retire = NULL;
 			unsigned long rflags;
@@ -1252,6 +1274,10 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 	}
 
 	cstate->seamless_fps_switch = false;
+	cstate->fod_sync_hbm = false;
+	cstate->fod_want_hbm = false;
+	cstate->fod_want_dim = false;
+	cstate->fod_dim_applied = false;
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);

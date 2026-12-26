@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/sm8250_oplus_ofp.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/uaccess.h>
@@ -26,6 +27,8 @@
 
 static DEFINE_MUTEX(oplus_disp_lock);
 static DEFINE_MUTEX(oplus_ofp_ctrl_lock);
+static DEFINE_MUTEX(oplus_hbm_hw_lock);
+static DEFINE_SPINLOCK(oplus_fod_state_lock);
 
 static const struct oplus_display_panel_desc *g_panel_desc;
 static void *g_panel_priv;
@@ -49,6 +52,7 @@ static unsigned int oplus_longrui_aod;
 static bool oplus_ui_ready_sent;
 static bool oplus_fp_pressed;
 static bool oplus_fod_dim_active;
+static bool oplus_fod_want_hbm;
 
 static int oplus_interpolate(int x, int xa, int xb, int ya, int yb)
 {
@@ -122,11 +126,19 @@ static unsigned int oplus_get_dim_alpha(void)
 	return oplus_bl_to_alpha(oplus_get_brightness());
 }
 
-void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha)
+void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
+			      u32 *dim_alpha, bool *want_hbm, bool *sync_hbm)
 {
-	bool pressed = READ_ONCE(oplus_fp_pressed);
-	bool dim = READ_ONCE(oplus_fod_dim_active) &&
-		   READ_ONCE(oplus_kernel_power_status) == OPLUS_DISPLAY_POWER_ON;
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	unsigned long flags;
+	bool pressed, dim, hbm, power_on;
+
+	spin_lock_irqsave(&oplus_fod_state_lock, flags);
+	power_on = oplus_kernel_power_status == OPLUS_DISPLAY_POWER_ON;
+	pressed = oplus_fp_pressed;
+	dim = oplus_fod_dim_active && power_on;
+	hbm = oplus_fod_want_hbm && power_on;
+	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 
 	if (fp_pressed)
 		*fp_pressed = pressed;
@@ -134,6 +146,16 @@ void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha)
 		*dim_active = dim;
 	if (dim_alpha)
 		*dim_alpha = dim ? oplus_bl_to_alpha(oplus_get_brightness()) : 0;
+	if (want_hbm)
+		*want_hbm = hbm;
+	if (sync_hbm)
+		*sync_hbm = desc && desc->sync_hbm_with_commit;
+}
+EXPORT_SYMBOL_GPL(sm8250_ofp_get_fod_state);
+
+void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha)
+{
+	sm8250_ofp_get_fod_state(fp_pressed, dim_active, dim_alpha, NULL, NULL);
 }
 EXPORT_SYMBOL_GPL(sm8250_ofp_get_fod_dim);
 
@@ -145,6 +167,19 @@ static unsigned int oplus_get_dim_dc_alpha(void)
 	if (!READ_ONCE(oplus_dimlayer_bl_en))
 		return 0;
 	return oplus_bl_to_alpha(oplus_get_brightness());
+}
+
+static void oplus_wait_crtc_vblanks(struct drm_crtc *crtc, unsigned int count)
+{
+	if (!count)
+		return;
+	if (!crtc || drm_crtc_vblank_get(crtc)) {
+		msleep(count * 9);
+		return;
+	}
+	while (count--)
+		drm_crtc_wait_one_vblank(crtc);
+	drm_crtc_vblank_put(crtc);
 }
 
 static void oplus_wait_vblanks(unsigned int count)
@@ -176,14 +211,56 @@ retry:
 	drm_modeset_drop_locks(&acquire_ctx);
 	drm_modeset_acquire_fini(&acquire_ctx);
 
-	if (!crtc || drm_crtc_vblank_get(crtc)) {
-		msleep(count * 9);
-		return;
-	}
-	while (count--)
-		drm_crtc_wait_one_vblank(crtc);
-	drm_crtc_vblank_put(crtc);
+	oplus_wait_crtc_vblanks(crtc, count);
 }
+
+int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
+			       bool want_dim, bool dim_applied)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	bool prepared, cur_hbm;
+	ktime_t t0;
+	int ret = 0;
+
+	if (!desc || !desc->sync_hbm_with_commit || !desc->set_hbm)
+		return 0;
+
+	if (want_hbm == oplus_is_hbm_active())
+		return 0;
+
+	mutex_lock(&oplus_hbm_hw_lock);
+	prepared = desc->is_prepared ? desc->is_prepared(priv) : false;
+	if (!prepared) {
+		mutex_unlock(&oplus_hbm_hw_lock);
+		return 0;
+	}
+
+	cur_hbm = oplus_is_hbm_active();
+	if (want_hbm == cur_hbm) {
+		mutex_unlock(&oplus_hbm_hw_lock);
+		return 0;
+	}
+
+	t0 = ktime_get();
+	if (want_hbm) {
+		oplus_wait_crtc_vblanks(crtc, 1);
+		ret = desc->set_hbm(priv, true);
+		pr_info("oplus_ofp: HBM_ENTER(sync) bl=%u alpha=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
+			oplus_get_brightness(), oplus_get_dim_alpha(),
+			want_dim, dim_applied, READ_ONCE(oplus_fp_pressed),
+			ret, ktime_us_delta(ktime_get(), t0));
+	} else {
+		ret = desc->set_hbm(priv, false);
+		pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d fp=%d rc=%d dt=%lldus\n",
+			oplus_get_brightness(), want_dim,
+			READ_ONCE(oplus_fp_pressed), ret,
+			ktime_us_delta(ktime_get(), t0));
+	}
+	mutex_unlock(&oplus_hbm_hw_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sm8250_ofp_pre_kickoff_hbm);
 
 static void oplus_commit_crtc(void)
 {
@@ -249,6 +326,16 @@ out_fini:
 	drm_modeset_acquire_fini(&acquire_ctx);
 }
 
+static void oplus_update_fod_state(bool dim_active, bool want_hbm)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&oplus_fod_state_lock, flags);
+	WRITE_ONCE(oplus_fod_dim_active, dim_active);
+	WRITE_ONCE(oplus_fod_want_hbm, want_hbm);
+	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
+}
+
 static void oplus_apply_ofp_state_locked(bool commit_planes)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
@@ -261,38 +348,55 @@ static void oplus_apply_ofp_state_locked(bool commit_planes)
 	ktime_t t0 = ktime_get();
 
 	if (!desc || !prepared) {
-		if (!want_dim && cur_dim)
-			WRITE_ONCE(oplus_fod_dim_active, false);
+		if (!want_dim && (cur_dim || READ_ONCE(oplus_fod_want_hbm)))
+			oplus_update_fod_state(false, false);
+		return;
+	}
+
+	if (desc->sync_hbm_with_commit) {
+		oplus_update_fod_state(want_dim, want_hbm);
+		if (want_hbm != cur_hbm || want_dim != cur_dim || commit_planes)
+			oplus_commit_crtc();
 		return;
 	}
 
 	if (want_hbm && !cur_hbm) {
 		oplus_wait_vblanks(1);
-		if (desc->set_hbm)
+		if (desc->set_hbm) {
+			mutex_lock(&oplus_hbm_hw_lock);
 			desc->set_hbm(priv, true);
+			mutex_unlock(&oplus_hbm_hw_lock);
+		}
 		if (want_dim && !cur_dim) {
-			WRITE_ONCE(oplus_fod_dim_active, true);
+			oplus_update_fod_state(true, want_hbm);
 			oplus_commit_crtc();
 			commit_planes = false;
+		} else {
+			oplus_update_fod_state(cur_dim, want_hbm);
 		}
 		pr_info("oplus_ofp: HBM_ENTER bl=%u alpha=%u dim=%d fp=%d dt=%lldus\n",
 			oplus_get_brightness(), oplus_get_dim_alpha(),
 			want_dim, READ_ONCE(oplus_fp_pressed),
 			ktime_us_delta(ktime_get(), t0));
 	} else if (!want_hbm && cur_hbm) {
-		if (desc->set_hbm)
+		if (desc->set_hbm) {
+			mutex_lock(&oplus_hbm_hw_lock);
 			desc->set_hbm(priv, false);
+			mutex_unlock(&oplus_hbm_hw_lock);
+		}
 		if (!want_dim && cur_dim) {
-			WRITE_ONCE(oplus_fod_dim_active, false);
+			oplus_update_fod_state(false, false);
 			oplus_commit_crtc();
 			commit_planes = false;
+		} else {
+			oplus_update_fod_state(cur_dim, false);
 		}
 		pr_info("oplus_ofp: HBM_EXIT bl=%u dim=%d fp=%d dt=%lldus\n",
 			oplus_get_brightness(), want_dim,
 			READ_ONCE(oplus_fp_pressed),
 			ktime_us_delta(ktime_get(), t0));
 	} else if (want_dim != cur_dim) {
-		WRITE_ONCE(oplus_fod_dim_active, want_dim);
+		oplus_update_fod_state(want_dim, want_hbm);
 		oplus_commit_crtc();
 		commit_planes = false;
 	}
@@ -322,7 +426,11 @@ static void oplus_ofp_set_fp_press(bool pressed)
 {
 	mutex_lock(&oplus_ofp_ctrl_lock);
 	if (pressed) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&oplus_fod_state_lock, flags);
 		WRITE_ONCE(oplus_fp_pressed, true);
+		spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 		oplus_apply_ofp_state_locked(true);
 		oplus_wait_vblanks(1);
 
@@ -343,7 +451,13 @@ static void oplus_ofp_set_fp_press(bool pressed)
 		} else {
 			mutex_unlock(&oplus_disp_lock);
 		}
-		WRITE_ONCE(oplus_fp_pressed, false);
+		{
+			unsigned long flags;
+
+			spin_lock_irqsave(&oplus_fod_state_lock, flags);
+			WRITE_ONCE(oplus_fp_pressed, false);
+			spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
+		}
 		oplus_apply_ofp_state_locked(true);
 	}
 	mutex_unlock(&oplus_ofp_ctrl_lock);
@@ -351,12 +465,17 @@ static void oplus_ofp_set_fp_press(bool pressed)
 
 void oplus_display_set_power_status(int status)
 {
+	unsigned long flags;
+
 	mutex_lock(&oplus_disp_lock);
+	spin_lock_irqsave(&oplus_fod_state_lock, flags);
 	oplus_kernel_power_status = status;
 	if (status == OPLUS_DISPLAY_POWER_OFF) {
 		WRITE_ONCE(oplus_dimlayer_hbm, 0);
 		WRITE_ONCE(oplus_fp_pressed, false);
 		WRITE_ONCE(oplus_fod_dim_active, false);
+		WRITE_ONCE(oplus_fod_want_hbm, false);
+		spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 		if (oplus_ui_ready_sent) {
 			oplus_ui_ready_sent = false;
 			mutex_unlock(&oplus_disp_lock);
@@ -368,6 +487,7 @@ void oplus_display_set_power_status(int status)
 		sm8250_ofp_notify(SM8250_OFP_SCR_OFF);
 		return;
 	}
+	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 	mutex_unlock(&oplus_disp_lock);
 	if (status == OPLUS_DISPLAY_POWER_ON)
 		sm8250_ofp_notify(SM8250_OFP_SCR_ON);

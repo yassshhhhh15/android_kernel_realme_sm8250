@@ -6,6 +6,7 @@
 #include <linux/types.h>
 
 struct drm_connector;
+struct drm_crtc;
 struct drm_display_mode;
 
 #define FP_ID_MAX_LENGTH		60
@@ -104,6 +105,7 @@ struct oplus_display_panel_desc {
 	u32 fps;
 	const struct oplus_display_bl_alpha *fod_lut;
 	size_t fod_lut_len;
+	bool sync_hbm_with_commit;
 	struct drm_connector *(*get_connector)(void *priv);
 	bool (*is_prepared)(void *priv);
 	bool (*is_hbm_active)(void *priv);
@@ -150,6 +152,10 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 void oplus_display_unregister_panel(void *priv);
 void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
+void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
+			      u32 *dim_alpha, bool *want_hbm, bool *sync_hbm);
+int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
+			       bool want_dim, bool dim_applied);
 bool oplus_display_supports_seamless_fps(void);
 int oplus_display_set_refresh_rate(int vrefresh);
 int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
@@ -172,6 +178,19 @@ static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 	if (dim_alpha)
 		*dim_alpha = 0;
 }
+static inline void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
+					    u32 *dim_alpha, bool *want_hbm,
+					    bool *sync_hbm)
+{
+	sm8250_ofp_get_fod_dim(fp_pressed, dim_active, dim_alpha);
+	if (want_hbm)
+		*want_hbm = false;
+	if (sync_hbm)
+		*sync_hbm = false;
+}
+static inline int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
+					     bool want_dim, bool dim_applied)
+{ return 0; }
 static inline bool oplus_display_supports_seamless_fps(void) { return false; }
 static inline int oplus_display_set_refresh_rate(int vrefresh) { return -EOPNOTSUPP; }
 static inline int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,

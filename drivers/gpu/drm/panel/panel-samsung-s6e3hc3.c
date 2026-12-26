@@ -331,6 +331,7 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.fps = 120,
 	.fod_lut = s6e3hc3_fod_ba_lut,
 	.fod_lut_len = ARRAY_SIZE(s6e3hc3_fod_ba_lut),
+	.sync_hbm_with_commit = true,
 	.get_connector = s6e3hc3_ofp_get_connector,
 	.is_prepared = s6e3hc3_ofp_is_prepared,
 	.is_hbm_active = s6e3hc3_ofp_is_hbm_active,
