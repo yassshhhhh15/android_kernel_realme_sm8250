@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "../sched_assist/sched_assist_common.h"
 #include "../sched_assist/sa_ddl.h"
+#include "../sched_assist/sa_balance.h"
 
 #include <linux/nospec.h>
 
@@ -4218,6 +4219,7 @@ void scheduler_tick(void)
 #if defined(OPLUS_FEATURE_SCHED_ASSIST) && defined(CONFIG_OPLUS_FEATURE_SCHED_UX_PRIORITY)
 	android_vh_scheduler_tick_handler(rq);
 #endif
+	oplus_lb_tick(rq);
 #if defined(OPLUS_FEATURE_SCHED_ASSIST) && defined(CONFIG_OPLUS_FEATURE_SCHED_SPREAD)
 	update_rq_nr_imbalance(cpu);
 #endif
