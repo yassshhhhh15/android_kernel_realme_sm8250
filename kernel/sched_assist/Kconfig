@@ -23,6 +23,13 @@ config OPLUS_FEATURE_SCHED_UX_PRIORITY
 	depends on OPLUS_FEATURE_SCHED_ASSIST
 	help
 	  enable ux list and ux priority for cfs task, ported from kernel 5.10
+config OPLUS_FEATURE_SCHED_DDL
+	bool "sched_ddl"
+	default n
+	depends on OPLUS_FEATURE_SCHED_UX_PRIORITY && FAIR_GROUP_SCHED
+	help
+	  Limit how long a fair task waits for the CPU, by the cpu cgroup of
+	  the task. Has the ddl_task interface of ColorOS 17.
 config OPLUS_UX_IM_FLAG
 	bool "config ux im_flag"
 	default n

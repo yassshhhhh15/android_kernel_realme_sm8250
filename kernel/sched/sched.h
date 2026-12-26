@@ -484,6 +484,11 @@ struct task_group {
 	bool			conservative_boost;
 #endif
 #endif
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	/* how long tasks may wait for the CPU, and then run, in ms */
+	unsigned int		ddl;
+	unsigned int		ddl_rthres;
+#endif
 
 };
 
@@ -1141,6 +1146,11 @@ struct rq {
 	struct list_head ux_thread_list;
 	raw_spinlock_t ux_list_lock;
 #endif /* OPLUS_FEATURE_SCHED_ASSIST */
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	/* waiting fair tasks, by the end of their ddl */
+	struct rb_root_cached ddl_root;
+	unsigned long nr_ddl_picked;
+#endif
 #ifdef CONFIG_LOCKING_PROTECT
 	int rq_locking_task;
 	int rq_picked_locking_cont;

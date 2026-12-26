@@ -17,6 +17,7 @@
 
 #include "sched_assist_common.h"
 #include "sched_assist_slide.h"
+#include "sa_ddl.h"
 #ifdef CONFIG_MMAP_LOCK_OPT
 #include <linux/mm.h>
 #include <linux/rwsem.h>
@@ -1098,6 +1099,9 @@ void ux_init_rq_data(struct rq *rq)
 	INIT_LIST_HEAD(&rq->ux_thread_list);
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_SCHED_UX_PRIORITY)
 	raw_spin_lock_init(&rq->ux_list_lock);
+#endif
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	rq->ddl_root = RB_ROOT_CACHED;
 #endif
 #ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
 	cpumask_clear(&nr_mask);
@@ -2959,6 +2963,7 @@ static int __init oplus_sched_assist_init(void)
 
 	/* ColorOS 16+ interface (ux_task ioctls), sa_ux_task.c */
 	oplus_ux_task_proc_init();
+	oplus_ddl_proc_init(d_sched_assist);
 
 	return 0;
 
@@ -3203,6 +3208,8 @@ void oplus_check_preempt_wakeup_in_list(struct rq *rq, struct task_struct *wake_
 			return;
 		}
 #endif
+		if (oplus_ddl_protects(curr_task))
+			*nopreempt = true;
 		return;
 	}
 
@@ -3310,6 +3317,8 @@ void android_rvh_replace_next_task_fair_handler(struct rq *rq, struct task_struc
 		}
 	}
 #endif
+	if (*repick != true && sysctl_sched_assist_enabled)
+		*repick = oplus_ddl_pick(rq, p, se, simple);
 }
 
 /* UX synchronization rules

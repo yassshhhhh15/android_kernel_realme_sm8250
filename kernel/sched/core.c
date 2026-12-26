@@ -7,6 +7,7 @@
  */
 #include "sched.h"
 #include "../sched_assist/sched_assist_common.h"
+#include "../sched_assist/sa_ddl.h"
 
 #include <linux/nospec.h>
 
@@ -8093,6 +8094,9 @@ static void sched_change_group(struct task_struct *tsk, int type)
 	tg = autogroup_task_group(tsk, tg);
 	tsk->sched_task_group = tg;
 
+	if (type == TASK_MOVE_GROUP)
+		oplus_ddl_move_group(tsk);
+
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	if (tsk->sched_class->task_change_group)
 		tsk->sched_class->task_change_group(tsk, type);
@@ -8189,6 +8193,7 @@ static int cpu_cgroup_css_online(struct cgroup_subsys_state *css)
 		tg->conservative_boost = true;
 #endif
 #endif
+	oplus_ddl_init_group(css);
 
 	return 0;
 }
@@ -8826,6 +8831,18 @@ static int cpu_schedtune_boost_write_s64(struct cgroup_subsys_state *css, struct
 #endif
 
 static struct cftype cpu_legacy_files[] = {
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	{
+		.name = "sg.ddl",
+		.read_u64 = oplus_ddl_read_u64,
+		.write_u64 = oplus_ddl_write_u64,
+	},
+	{
+		.name = "sg.ddl_rthres",
+		.read_u64 = oplus_ddl_rthres_read_u64,
+		.write_u64 = oplus_ddl_rthres_write_u64,
+	},
+#endif
 #ifdef CONFIG_OPLUS_FEATURE_QOS_SCHED
 	{
 		.name = "schedtune.boost",

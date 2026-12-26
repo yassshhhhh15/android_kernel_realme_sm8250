@@ -25,6 +25,7 @@
 #include <trace/events/sched.h>
 
 #include "walt.h"
+#include "../sched_assist/sa_ddl.h"
 
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 #include <linux/sched_assist/sched_assist_common.h>
@@ -4688,6 +4689,9 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		update_load_avg(cfs_rq, se, UPDATE_TG);
 	}
 
+	if (entity_is_task(se))
+		oplus_ddl_set_next(rq_of(cfs_rq), task_of(se));
+
 	update_stats_curr_start(cfs_rq, se);
 	cfs_rq->curr = se;
 
@@ -4803,6 +4807,9 @@ static void put_prev_entity(struct cfs_rq *cfs_rq, struct sched_entity *prev)
 		__enqueue_entity(cfs_rq, prev);
 		/* in !on_rq case, update occurred at dequeue */
 		update_load_avg(cfs_rq, prev, 0);
+
+		if (entity_is_task(prev))
+			oplus_ddl_put_prev(rq_of(cfs_rq), task_of(prev));
 	}
 	cfs_rq->curr = NULL;
 }
@@ -5834,6 +5841,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 #else
 	enqueue_ux_thread(rq, p);
 #endif
+	oplus_ddl_enqueue(rq, p);
 #endif
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
@@ -5950,6 +5958,7 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 #else
 	dequeue_ux_thread(rq, p);
 #endif
+	oplus_ddl_dequeue(rq, p);
 #endif
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
@@ -12847,6 +12856,7 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
 		task_tick_numa(rq, curr);
 
 	update_misfit_status(curr, rq);
+	oplus_ddl_tick(rq, curr);
 
 #ifdef CONFIG_SCHED_WALT
 	misfit = rq->misfit_task_load;
@@ -13037,6 +13047,7 @@ static void attach_task_cfs_rq(struct task_struct *p)
 
 static void switched_from_fair(struct rq *rq, struct task_struct *p)
 {
+	oplus_ddl_leave_fair(p);
 	detach_task_cfs_rq(p);
 }
 

@@ -1638,6 +1638,16 @@ struct task_struct {
         int lb_state;
         int ld_flag;
 #endif
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	struct rb_node ddl_node;
+	u64 ddl_wait_start;
+	u64 ddl_expire;
+	u64 ddl_exec_start;
+	int ddl;	/* in ms, -1 to use the one of the group */
+	unsigned int ddl_rthres;
+	bool ddl_queued;
+	bool ddl_active;
+#endif
 #endif /* OPLUS_FEATURE_SCHED_ASSIST */
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 //#ifdef CONFIG_UXCHAIN_V2
