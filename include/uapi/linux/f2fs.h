@@ -112,6 +112,47 @@ struct f2fs_comp_option {
 };
 
 /*
+ * ColorOS query ABI. The 16-byte request distinguishes this command
+ * from GET_DEV_ALIAS_FILE (same number, 4-byte result). The caller
+ * supplies field and, for indirect results, a buffer address in attr.
+ * CRTIME takes an 8-byte time32 or 16-byte time64 buffer. COMPR_OPTION
+ * copies attr_size bytes of f2fs_comp_option_v2 (up to four). All other
+ * results are scalars in attr. COMPR_BLOCKS requires attr_size == 8.
+ */
+#define F2FS_IOC_GET_EXTRA_ATTR		_IOR(F2FS_IOCTL_MAGIC, 26,	\
+						struct f2fs_extra_attr)
+
+struct f2fs_comp_option_v2 {
+	__u8 algorithm;
+	__u8 log_cluster_size;
+	__u8 level;
+	__u8 flag;
+};
+
+enum {
+	F2FS_EXTRA_ATTR_TOTAL_SIZE,		/* ro, size of extra attr area */
+	F2FS_EXTRA_ATTR_ISIZE,			/* ro, i_extra_isize */
+	F2FS_EXTRA_ATTR_INLINE_XATTR_SIZE,	/* ro, i_inline_xattr_size */
+	F2FS_EXTRA_ATTR_PROJID,			/* ro, i_projid */
+	F2FS_EXTRA_ATTR_INODE_CHKSUM,		/* ro, i_inode_chksum */
+	F2FS_EXTRA_ATTR_CRTIME,			/* ro, i_crtime, i_crtime_nsec */
+	F2FS_EXTRA_ATTR_COMPR_BLOCKS,		/* ro, i_compr_blocks */
+	F2FS_EXTRA_ATTR_COMPR_OPTION,		/* ro, i_compress_algorithm,
+						 *     i_log_cluster_size,
+						 *     i_compress_flag
+						 */
+	F2FS_EXTRA_ATTR_MAX,
+};
+
+struct f2fs_extra_attr {
+	__u8 field;		/* F2FS_EXTRA_ATTR_* */
+	__u8 rsvd1;
+	__u16 attr_size;	/* size of @attr */
+	__u32 rsvd2;
+	__u64 attr;		/* attr value or pointer */
+};
+
+/*
  * Android-only ioctls. Numbers start at 0x80 so they do not collide with
  * upstream F2FS ioctls, which are allocated sequentially from 1.
  */

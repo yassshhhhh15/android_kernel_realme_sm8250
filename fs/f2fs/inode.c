@@ -206,6 +206,27 @@ void f2fs_inode_chksum_set(struct f2fs_sb_info *sbi, struct f2fs_cached_block *e
 	ri->i_inode_checksum = cpu_to_le32(f2fs_inode_chksum(sbi, entry));
 }
 
+int f2fs_inode_chksum_get(struct inode *inode, u32 *chksum)
+{
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+	struct f2fs_cached_block *entry;
+	int ret = 0;
+
+	if (!f2fs_sb_has_inode_chksum(sbi))
+		return -EOPNOTSUPP;
+
+	entry = f2fs_get_inode_cache(sbi, inode->i_ino);
+	if (IS_ERR(entry))
+		return PTR_ERR(entry);
+
+	if (f2fs_enable_inode_chksum(sbi, entry))
+		*chksum = f2fs_inode_chksum(sbi, entry);
+	else
+		ret = -EOPNOTSUPP;
+	f2fs_put_cache(entry, true);
+	return ret;
+}
+
 static bool sanity_check_compress_inode(struct inode *inode,
 			struct f2fs_inode *ri)
 {

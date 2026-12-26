@@ -25,12 +25,15 @@
 #include <linux/fileattr.h>
 #include <linux/fadvise.h>
 #include <linux/iomap.h>
+#include <linux/time.h>
+#include <linux/time32.h>
 #include <linux/dma-buf.h>
 #include <linux/fsnotify.h>
 #include <linux/vmalloc.h>
 
 #include "f2fs.h"
 #include "node.h"
+#include "oplus-inode-compat.h"
 #include "segment.h"
 #include "xattr.h"
 #include "acl.h"
@@ -4729,28 +4732,124 @@ err:
 	return ret;
 }
 
-static int f2fs_ioc_get_compress_option(struct file *filp, unsigned long arg)
+static int f2fs_get_compress_option(struct inode *inode, void __user *buf,
+				    size_t size)
 {
-	struct inode *inode = file_inode(filp);
-	struct f2fs_comp_option option;
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_comp_option_v2 option;
 
+	if (size > sizeof(option))
+		return -EINVAL;
 	if (!f2fs_sb_has_compression(F2FS_I_SB(inode)))
 		return -EOPNOTSUPP;
 
 	inode_lock_shared(inode);
-
 	if (!f2fs_compressed_file(inode)) {
 		inode_unlock_shared(inode);
 		return -ENODATA;
 	}
 
-	option.algorithm = F2FS_I(inode)->i_compress_algorithm;
-	option.log_cluster_size = F2FS_I(inode)->i_log_cluster_size;
-
+	option.algorithm = fi->i_compress_algorithm;
+	option.log_cluster_size = fi->i_log_cluster_size;
+	option.level = fi->i_compress_level;
+	option.flag = fi->i_compress_flag;
 	inode_unlock_shared(inode);
 
-	if (copy_to_user((struct f2fs_comp_option __user *)arg, &option,
-				sizeof(option)))
+	return copy_to_user(buf, &option, size) ? -EFAULT : 0;
+}
+
+static int f2fs_ioc_get_extra_attr(struct file *filp, unsigned long arg)
+{
+	struct inode *inode = file_inode(filp);
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+	struct f2fs_extra_attr attr;
+	struct f2fs_inode *ri;
+	void __user *buf = NULL;
+	u32 chksum;
+	int ret;
+
+	if (!f2fs_has_extra_attr(inode))
+		return -EOPNOTSUPP;
+
+	if (copy_from_user(&attr, (void __user *)arg, sizeof(attr)))
+		return -EFAULT;
+
+	if (attr.field == F2FS_EXTRA_ATTR_CRTIME ||
+	    attr.field == F2FS_EXTRA_ATTR_COMPR_OPTION) {
+		if (in_compat_syscall() && upper_32_bits(attr.attr))
+			return -EFAULT;
+		buf = u64_to_user_ptr(attr.attr);
+	}
+
+	switch (attr.field) {
+	case F2FS_EXTRA_ATTR_TOTAL_SIZE:
+		/* Maximum readable layout, distinct from this inode's isize. */
+		attr.attr = F2FS_OPLUS_EXTRA_ATTR_SIZE;
+		break;
+	case F2FS_EXTRA_ATTR_ISIZE:
+		attr.attr = fi->i_extra_isize;
+		break;
+	case F2FS_EXTRA_ATTR_INLINE_XATTR_SIZE:
+		if (!f2fs_has_inline_xattr(inode) ||
+		    !F2FS_FITS_IN_INODE(ri, fi->i_extra_isize, i_inline_xattr_size))
+			return -EOPNOTSUPP;
+		attr.attr = get_inline_xattr_addrs(inode);
+		break;
+	case F2FS_EXTRA_ATTR_PROJID:
+		if (!f2fs_sb_has_project_quota(sbi) ||
+		    !F2FS_FITS_IN_INODE(ri, fi->i_extra_isize, i_projid))
+			return -EOPNOTSUPP;
+		attr.attr = from_kprojid(&init_user_ns, fi->i_projid);
+		break;
+	case F2FS_EXTRA_ATTR_INODE_CHKSUM:
+		ret = f2fs_inode_chksum_get(inode, &chksum);
+		if (ret)
+			return ret;
+		attr.attr = chksum;
+		break;
+	case F2FS_EXTRA_ATTR_CRTIME:
+		if (!f2fs_sb_has_inode_crtime(sbi) ||
+		    !F2FS_FITS_IN_INODE(ri, fi->i_extra_isize, i_crtime_nsec))
+			return -EOPNOTSUPP;
+		if (attr.attr_size == sizeof(struct __kernel_timespec)) {
+			ret = put_timespec64(&fi->i_crtime, buf);
+		} else if (attr.attr_size == sizeof(struct old_timespec32)) {
+			struct old_timespec32 ts = {
+				.tv_sec = fi->i_crtime.tv_sec,
+				.tv_nsec = fi->i_crtime.tv_nsec,
+			};
+
+			if (ts.tv_sec != fi->i_crtime.tv_sec)
+				return -EOVERFLOW;
+			ret = copy_to_user(buf, &ts, sizeof(ts)) ? -EFAULT : 0;
+		} else {
+			return -EINVAL;
+		}
+		if (ret)
+			return ret;
+		break;
+	case F2FS_EXTRA_ATTR_COMPR_BLOCKS:
+		if (!F2FS_FITS_IN_INODE(ri, fi->i_extra_isize, i_compress_flag))
+			return -EOPNOTSUPP;
+		if (attr.attr_size != sizeof(__u64))
+			return -EINVAL;
+		ret = f2fs_get_compress_blocks(inode, &attr.attr);
+		if (ret)
+			return ret;
+		break;
+	case F2FS_EXTRA_ATTR_COMPR_OPTION:
+		if (!F2FS_FITS_IN_INODE(ri, fi->i_extra_isize, i_compress_flag))
+			return -EOPNOTSUPP;
+		ret = f2fs_get_compress_option(inode, buf, attr.attr_size);
+		if (ret)
+			return ret;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (copy_to_user((void __user *)arg, &attr, sizeof(attr)))
 		return -EFAULT;
 
 	return 0;
@@ -5476,13 +5575,16 @@ static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case F2FS_IOC_SEC_TRIM_FILE:
 		return f2fs_sec_trim_file(filp, arg);
 	case F2FS_IOC_GET_COMPRESS_OPTION:
-		return f2fs_ioc_get_compress_option(filp, arg);
+		return f2fs_get_compress_option(file_inode(filp),
+				(void __user *)arg, sizeof(struct f2fs_comp_option));
 	case F2FS_IOC_SET_COMPRESS_OPTION:
 		return f2fs_ioc_set_compress_option(filp, arg);
 	case F2FS_IOC_DECOMPRESS_FILE:
 		return f2fs_ioc_decompress_file(filp);
 	case F2FS_IOC_COMPRESS_FILE:
 		return f2fs_ioc_compress_file(filp);
+	case F2FS_IOC_GET_EXTRA_ATTR:
+		return f2fs_ioc_get_extra_attr(filp, arg);
 	case F2FS_IOC_GET_DEV_ALIAS_FILE:
 		return f2fs_ioc_get_dev_alias_file(filp, arg);
 	case F2FS_IOC_GET_DEV_ALIAS_STATUS:
@@ -6306,6 +6408,7 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case F2FS_IOC_SET_COMPRESS_OPTION:
 	case F2FS_IOC_DECOMPRESS_FILE:
 	case F2FS_IOC_COMPRESS_FILE:
+	case F2FS_IOC_GET_EXTRA_ATTR:
 	case F2FS_IOC_GET_DEV_ALIAS_FILE:
 	case F2FS_IOC_GET_DEV_ALIAS_STATUS:
 	case F2FS_IOC_IO_PRIO:
