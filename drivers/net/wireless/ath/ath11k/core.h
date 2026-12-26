@@ -1065,6 +1065,8 @@ struct ath11k_base {
 	} fw;
 
 	struct completion restart_completed;
+	struct work_struct resume_power_up_work;
+	int resume_power_up_err;
 
 #ifdef CONFIG_NL80211_TESTMODE
 	struct {

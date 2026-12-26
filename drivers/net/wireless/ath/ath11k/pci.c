@@ -1368,6 +1368,7 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
 
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
 	cancel_delayed_work_sync(&ab_pci->delayed_init_work);
+	cancel_work_sync(&ab->resume_power_up_work);
 	ath11k_pci_unregister_wlan_dev();
 
 	ath11k_pci_set_irq_affinity_hint(ab_pci, NULL);
@@ -1412,6 +1413,7 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
 	spin_unlock_bh(&ab->base_lock);
 
 	cancel_delayed_work_sync(&ab_pci->delayed_init_work);
+	cancel_work_sync(&ab->resume_power_up_work);
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);
 
