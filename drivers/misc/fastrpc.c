@@ -1564,7 +1564,14 @@ static int fastrpc_init_create_process_k(struct fastrpc_user *fl,
 			goto err;
 	}
 
-	memlen = ALIGN(max(INIT_FILELEN_MAX, (int)init.filelen * 4),
+	/*
+	 * Match QTI 5.15 adsprpc User PD minimum donated memory: when an app
+	 * lacks read access to /vendor/dsp/cdsp/fastrpc_shell_3 (init.filelen=0),
+	 * 2 MiB is insufficient for the CDSP shell + SNPE skeleton and causes
+	 * the newly created User PD to exit immediately (FASTRPC_ENOSUCH / 0x27).
+	 */
+	memlen = ALIGN(max(unsigned_module ? (5 * 1024 * 1024) : (4 * 1024 * 1024),
+			   (int)init.filelen * 4),
 		       1024 * 1024);
 	err = fastrpc_buf_alloc(fl, fl->sctx->dev, memlen,
 				&imem);
@@ -2387,6 +2394,17 @@ struct qti_fastrpc_ioctl_mem_unmap {
 	};
 };
 
+struct qti_fastrpc_ioctl_invoke2 {
+	u32 req;
+	u64 invparam;
+	u32 size;
+	s32 err;
+};
+
+#define QTI_FASTRPC_INVOKE2_ASYNC		1
+#define QTI_FASTRPC_INVOKE2_ASYNC_RESPONSE	2
+#define QTI_FASTRPC_INVOKE2_KERNEL_OPTIMIZATIONS	3
+
 #define QTI_FASTRPC_IOCTL_INVOKE	_IOWR('R', 1, struct qti_fastrpc_ioctl_invoke)
 #define QTI_FASTRPC_IOCTL_MMAP		_IOWR('R', 2, struct fastrpc_req_mmap)
 #define QTI_FASTRPC_IOCTL_MUNMAP	_IOWR('R', 3, struct fastrpc_req_munmap)
@@ -2401,6 +2419,7 @@ struct qti_fastrpc_ioctl_mem_unmap {
 #define QTI_FASTRPC_IOCTL_MMAP_64	_IOWR('R', 14, struct fastrpc_req_mmap)
 #define QTI_FASTRPC_IOCTL_MUNMAP_64	_IOWR('R', 15, struct fastrpc_req_munmap)
 #define QTI_FASTRPC_IOCTL_GET_DSP_INFO	_IOWR('R', 17, struct qti_fastrpc_ioctl_capability)
+#define QTI_FASTRPC_IOCTL_INVOKE2	_IOWR('R', 18, struct qti_fastrpc_ioctl_invoke2)
 #define QTI_FASTRPC_IOCTL_MEM_MAP	_IOWR('R', 19, struct qti_fastrpc_ioctl_mem_map)
 #define QTI_FASTRPC_IOCTL_MEM_UNMAP	_IOWR('R', 20, struct qti_fastrpc_ioctl_mem_unmap)
 #define QTI_FASTRPC_IOCTL_INVOKE_PERF	_IOWR('R', 21, struct qti_fastrpc_ioctl_invoke_perf)
@@ -2712,6 +2731,19 @@ static long adsprpc_compat_ioctl(struct file *file, unsigned int cmd,
 		um.vaddr = qum.um.vaddr;
 		um.length = qum.um.length;
 		return fastrpc_req_mem_unmap_impl(fl, &um);
+	}
+	case QTI_FASTRPC_IOCTL_INVOKE2: {
+		struct qti_fastrpc_ioctl_invoke2 inv2;
+		if (copy_from_user(&inv2, argp, sizeof(inv2)))
+			return -EFAULT;
+		if (inv2.req == QTI_FASTRPC_INVOKE2_ASYNC ||
+		    inv2.req == QTI_FASTRPC_INVOKE2_ASYNC_RESPONSE ||
+		    inv2.req == QTI_FASTRPC_INVOKE2_KERNEL_OPTIMIZATIONS)
+			return -EPROTONOSUPPORT;
+		pr_info_ratelimited("adsprpc_compat: unsupported INVOKE2 req=%u size=%u domain=%d comm=%s\n",
+				    inv2.req, inv2.size,
+				    fl->cctx->domain_id, current->comm);
+		return -ENOTTY;
 	}
 	default:
 		pr_info_ratelimited("adsprpc_compat: unhandled ioctl cmd=%#x (nr=%u size=%u) domain=%d comm=%s\n",
