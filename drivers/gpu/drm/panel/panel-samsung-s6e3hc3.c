@@ -729,13 +729,13 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		dev_err(dev, "Failed to enable panel regulators: %d\n", ret);
 
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
 
 	if (ctx->reset_gpio)
-		dev_info_once(dev, "handoff: probe asserted reset\n");
+		dev_info_once(dev, "handoff: probe kept reset deasserted\n");
 
 	ctx->vout_gpio = devm_gpiod_get_optional(dev, "vout", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->vout_gpio))
