@@ -24,7 +24,7 @@ int cam_req_mgr_util_init(void)
 {
 	int rc = 0;
 	int bitmap_size;
-	static struct cam_req_mgr_util_hdl_tbl *hdl_tbl_local;
+	struct cam_req_mgr_util_hdl_tbl *hdl_tbl_local;
 
 	if (hdl_tbl) {
 		rc = -EINVAL;
@@ -60,7 +60,6 @@ int cam_req_mgr_util_init(void)
 
 bitmap_alloc_fail:
 	kfree(hdl_tbl_local);
-	hdl_tbl = NULL;
 hdl_tbl_alloc_failed:
 hdl_tbl_check_failed:
 	return rc;
