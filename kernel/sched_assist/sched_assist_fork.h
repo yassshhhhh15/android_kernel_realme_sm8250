@@ -28,6 +28,13 @@ static inline void init_task_ux_info(struct task_struct *p)
 	p->enqueue_time = 0;
 	p->inherit_ux_start = 0;
 	p->binder_async_ux_enable = 0;
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_DDL
+	p->ddl = -1;
+	p->ddl_rthres = 0;
+	p->ddl_wait_start = 0;
+	p->ddl_queued = false;
+	p->ddl_active = false;
+#endif
 #ifdef CONFIG_OPLUS_UX_IM_FLAG
 	/* a thread forked from RenderThread inherits IM_FLAG_RENDER_THREAD */
 	p->ux_im_flag = (current->ux_im_flag == IM_FLAG_RENDER_THREAD &&
