@@ -8,6 +8,7 @@
 
 #include <linux/pm_runtime.h>
 #include <linux/export.h>
+#include <linux/blkdev.h>
 #include <linux/blk-pm.h>
 
 #include <scsi/scsi.h>
@@ -100,6 +101,31 @@ static int scsi_bus_prepare(struct device *dev)
 	return 0;
 }
 
+static void scsi_bus_complete(struct device *dev)
+{
+	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
+
+	if (pm && pm->complete)
+		pm->complete(dev);
+
+	if (scsi_is_sdev_device(dev)) {
+		struct scsi_device *sdev = to_scsi_device(dev);
+		struct request_queue *q = sdev->request_queue;
+
+		/*
+		 * System suspend calls __pm_runtime_disable(dev, false), which
+		 * cancels or rejects async pm_request_resume() calls made by
+		 * unfreezable tasks waiting in blk_queue_enter() /
+		 * __bio_queue_enter() on a runtime-suspended sdev. On resume,
+		 * scsi_device_resume() only lowers q->pm_only from 2 to 1 so
+		 * blk_clear_pm_only() skips waking mq_freeze_wq. Re-kick any
+		 * sleepers once runtime PM is enabled again.
+		 */
+		if (q && wq_has_sleeper(&q->mq_freeze_wq))
+			wake_up_all(&q->mq_freeze_wq);
+	}
+}
+
 static int scsi_bus_suspend(struct device *dev)
 {
 	return scsi_bus_suspend_common(dev, do_scsi_suspend);
@@ -133,6 +159,7 @@ static int scsi_bus_restore(struct device *dev)
 #else /* CONFIG_PM_SLEEP */
 
 #define scsi_bus_prepare		NULL
+#define scsi_bus_complete		NULL
 #define scsi_bus_suspend		NULL
 #define scsi_bus_resume			NULL
 #define scsi_bus_freeze			NULL
@@ -261,6 +288,7 @@ void scsi_autopm_put_host(struct Scsi_Host *shost)
 
 const struct dev_pm_ops scsi_bus_pm_ops = {
 	.prepare =		scsi_bus_prepare,
+	.complete =		scsi_bus_complete,
 	.suspend =		scsi_bus_suspend,
 	.resume =		scsi_bus_resume,
 	.freeze =		scsi_bus_freeze,
