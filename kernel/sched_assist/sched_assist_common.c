@@ -18,6 +18,7 @@
 #include "sched_assist_common.h"
 #include "sched_assist_slide.h"
 #include "sa_ddl.h"
+#include "sa_balance.h"
 #ifdef CONFIG_MMAP_LOCK_OPT
 #include <linux/mm.h>
 #include <linux/rwsem.h>
@@ -2964,6 +2965,7 @@ static int __init oplus_sched_assist_init(void)
 	/* ColorOS 16+ interface (ux_task ioctls), sa_ux_task.c */
 	oplus_ux_task_proc_init();
 	oplus_ddl_proc_init(d_sched_assist);
+	oplus_lb_proc_init(d_sched_assist);
 
 	return 0;
 

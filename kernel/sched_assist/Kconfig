@@ -30,6 +30,13 @@ config OPLUS_FEATURE_SCHED_DDL
 	help
 	  Limit how long a fair task waits for the CPU, by the cpu cgroup of
 	  the task. Has the ddl_task interface of ColorOS 17.
+config OPLUS_FEATURE_LOADBALANCE
+	bool "loadbalance"
+	default n
+	depends on OPLUS_FEATURE_SCHED_UX_PRIORITY && SMP && SCHED_WALT
+	help
+	  Move UX tasks that wait for their CPU for too long to another CPU,
+	  and UX tasks that run on a small CPU for too long to a bigger one.
 config OPLUS_UX_IM_FLAG
 	bool "config ux im_flag"
 	default n

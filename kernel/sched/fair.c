@@ -26,6 +26,7 @@
 
 #include "walt.h"
 #include "../sched_assist/sa_ddl.h"
+#include "../sched_assist/sa_balance.h"
 
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 #include <linux/sched_assist/sched_assist_common.h>
@@ -12671,6 +12672,11 @@ static int idle_balance(struct rq *this_rq, struct rq_flags *rf)
 	 */
 	rq_unpin_lock(this_rq, rf);
 
+	if (oplus_lb_newidle(this_rq)) {
+		pulled_task = 1;
+		goto out;
+	}
+
 	if (avg_idle < sysctl_sched_migration_cost ||
 	    !READ_ONCE(this_rq->rd->overload)) {
 
@@ -13821,12 +13827,42 @@ bool prefer_silver_check_cpu_util(int cpu)
 #endif
 
 static DEFINE_RAW_SPINLOCK(migration_lock);
+
+/* Move a UX task that runs on a small CPU for too long to a bigger one */
+static bool oplus_lb_push_running(struct rq *rq, struct task_struct *p)
+{
+	int new_cpu;
+
+	new_cpu = oplus_lb_up_migration_cpu(rq, p);
+	if (new_cpu < 0)
+		return false;
+
+	raw_spin_lock(&migration_lock);
+	if (is_reserved(new_cpu) || !kick_active_balance(rq, p, new_cpu)) {
+		raw_spin_unlock(&migration_lock);
+		return false;
+	}
+	mark_reserved(new_cpu);
+	raw_spin_unlock(&migration_lock);
+
+	if (stop_one_cpu_nowait(cpu_of(rq), active_load_balance_cpu_stop, rq,
+				&rq->active_balance_work))
+		wake_up_if_idle(new_cpu);
+	else
+		clear_reserved(new_cpu);
+
+	return true;
+}
+
 void check_for_migration(struct rq *rq, struct task_struct *p)
 {
 	int active_balance;
 	int new_cpu = -1;
 	int prev_cpu = task_cpu(p);
 	int ret;
+
+	if (oplus_lb_push_running(rq, p))
+		return;
 
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
 	if (rq->misfit_task_load || fbg_need_up_migration(p, rq)){
