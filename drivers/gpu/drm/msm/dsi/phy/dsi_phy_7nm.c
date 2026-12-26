@@ -8,6 +8,7 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/iopoll.h>
+#include <linux/pm_runtime.h>
 
 #include "dsi_phy.h"
 #include "dsi.xml.h"
@@ -577,6 +578,11 @@ static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
 	u32 frac;
 	u32 dec;
 	u64 pll_freq, tmp64;
+	int rpm_ret;
+
+	rpm_ret = pm_runtime_get_if_in_use(&pll_7nm->phy->pdev->dev);
+	if (rpm_ret <= 0)
+		return (unsigned long)pll_7nm->vco_current_rate;
 
 	dsi_pll_enable_pll_bias(pll_7nm);
 	dec = readl(base + REG_DSI_7nm_PHY_PLL_DECIMAL_DIV_START_1);
@@ -604,6 +610,7 @@ static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
 	    pll_7nm->phy->id, (unsigned long)vco_rate, dec, frac);
 
 	dsi_pll_disable_pll_bias(pll_7nm);
+	pm_runtime_put(&pll_7nm->phy->pdev->dev);
 
 	return (unsigned long)vco_rate;
 }
