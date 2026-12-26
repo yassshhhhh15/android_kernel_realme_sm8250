@@ -26,6 +26,7 @@
 #include <linux/notifier.h>
 #include <linux/random.h>
 #include <linux/reboot.h>
+#include <linux/suspend.h>
 #include <linux/slab.h>
 #include <linux/stacktrace.h>
 #include <linux/string.h>
@@ -37,6 +38,7 @@
 #define WAIT_GET_DEVICE_MS	100
 #define PER_LOOP_MSEC		500
 #define REBOOT_FLUSH_TIMEOUT_MS	1000
+#define SUSPEND_PAUSE_TIMEOUT_MS 2000
 
 #define BUF_SIZE_OF_LINE	2048
 #define WB_BLOCK_SIZE		4096
@@ -78,7 +80,10 @@ static DECLARE_WAIT_QUEUE_HEAD(wb_wq);
 static DECLARE_WAIT_QUEUE_HEAD(flush_done_wq);
 static atomic_t force_flush_req = ATOMIC_INIT(0);
 static atomic_t flush_done_seq = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(suspend_ack_wq);
 static atomic_t wb_ready = ATOMIC_INIT(0);
+static atomic_t suspend_paused = ATOMIC_INIT(0);
+static atomic_t wb_in_io = ATOMIC_INIT(0);
 
 #define DIAG_PERIOD_NS		NSEC_PER_SEC
 #define DIAG_STALE_NS		(4ULL * DIAG_PERIOD_NS)
@@ -435,6 +440,34 @@ static int commit_frame(struct block_device *bdev, struct file *filp,
 	return 0;
 }
 
+static void wb_wait_if_suspended(void)
+{
+	while (atomic_read(&suspend_paused) && !kthread_should_stop())
+		wait_event_interruptible(wb_wq,
+			!atomic_read(&suspend_paused) || kthread_should_stop());
+}
+
+static int wb_begin_io(void)
+{
+	atomic_set(&wb_in_io, 1);
+	smp_mb__after_atomic();
+	if (atomic_read(&suspend_paused)) {
+		atomic_set(&wb_in_io, 0);
+		smp_mb__after_atomic();
+		wake_up_all(&suspend_ack_wq);
+		return -EBUSY;
+	}
+	return 0;
+}
+
+static void wb_end_io(void)
+{
+	atomic_set(&wb_in_io, 0);
+	smp_mb__after_atomic();
+	if (atomic_read(&suspend_paused))
+		wake_up_all(&suspend_ack_wq);
+}
+
 static int flush_chunk(struct block_device *bdev, struct file *filp,
 		       loff_t slot_base, loff_t *cur_pos, int *block_cnt,
 		       char *buf, int *temp_size, bool advance,
@@ -491,11 +524,17 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 	while (!kthread_should_stop()) {
 		unsigned int drained = 0;
 		bool wrote_any = false;
-		bool forced = atomic_xchg(&force_flush_req, 0) != 0;
+		bool forced;
 
+		wb_wait_if_suspended();
+		if (kthread_should_stop())
+			break;
+
+		forced = atomic_xchg(&force_flush_req, 0) != 0;
 		WRITE_ONCE(writer_tick, ktime_get_mono_fast_ns());
 
-		while ((!ring || drained < FRAME_BATCH_LINES) &&
+		while (!atomic_read(&suspend_paused) &&
+		       (!ring || drained < FRAME_BATCH_LINES) &&
 		       kmsg_dump_get_line(&dumper, true, line_buf,
 					  BUF_SIZE_OF_LINE, &len)) {
 			drained++;
@@ -506,9 +545,15 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 
 			if (temp_size + (int)len >= limit ||
 			    (ring && temp_size && dumper.cur_seq - 1 != ring->last + 1)) {
+				while (wb_begin_io()) {
+					wb_wait_if_suspended();
+					if (kthread_should_stop())
+						goto out_stop;
+				}
 				ret = flush_chunk(bdev, filp, slot_base,
 						  &cur_pos, &block_cnt, buf,
 						  &temp_size, true, ring);
+				wb_end_io();
 				if (ret < 0) {
 					pr_err(OPRKL_TAG "write failed: %d\n", ret);
 					if (forced) {
@@ -517,6 +562,7 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 					}
 					atomic_set(&wb_ready, 0);
 					wake_up_all(&flush_done_wq);
+					wake_up_all(&suspend_ack_wq);
 					return ret;
 				}
 			}
@@ -536,21 +582,28 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 		}
 
 		if (temp_size > 0 && (wrote_any || forced)) {
-			ret = flush_chunk(bdev, filp, slot_base,
-					  &cur_pos, &block_cnt, buf,
-					  &temp_size, false, ring);
-			if (ret < 0) {
-				pr_err(OPRKL_TAG "periodic flush failed: %d\n", ret);
-				if (forced) {
-					atomic_inc(&flush_done_seq);
+			if (!wb_begin_io()) {
+				ret = flush_chunk(bdev, filp, slot_base,
+						  &cur_pos, &block_cnt, buf,
+						  &temp_size, false, ring);
+				wb_end_io();
+				if (ret < 0) {
+					pr_err(OPRKL_TAG "periodic flush failed: %d\n", ret);
+					if (forced) {
+						atomic_inc(&flush_done_seq);
+						wake_up_all(&flush_done_wq);
+					}
+					atomic_set(&wb_ready, 0);
 					wake_up_all(&flush_done_wq);
+					wake_up_all(&suspend_ack_wq);
+					return ret;
 				}
-				atomic_set(&wb_ready, 0);
-				wake_up_all(&flush_done_wq);
-				return ret;
 			}
 		} else if (forced) {
-			blkdev_issue_flush(bdev);
+			if (!wb_begin_io()) {
+				blkdev_issue_flush(bdev);
+				wb_end_io();
+			}
 		}
 
 		if (forced) {
@@ -563,17 +616,20 @@ static int wb_kernel_log(struct block_device *bdev, struct file *filp,
 			break;
 
 		wait_event_interruptible_timeout(wb_wq,
-			kthread_should_stop() || atomic_read(&force_flush_req) > 0,
+			kthread_should_stop() || atomic_read(&force_flush_req) > 0 ||
+			atomic_read(&suspend_paused),
 			msecs_to_jiffies(ring && drained == FRAME_BATCH_LINES ?
 					 1 : PER_LOOP_MSEC));
 	}
 
-	if (temp_size > 0)
+out_stop:
+	if (temp_size > 0 && !atomic_read(&suspend_paused))
 		flush_chunk(bdev, filp, slot_base, &cur_pos,
 			    &block_cnt, buf, &temp_size, true, ring);
 
 	atomic_set(&wb_ready, 0);
 	wake_up_all(&flush_done_wq);
+	wake_up_all(&suspend_ack_wq);
 	pr_info(OPRKL_TAG "stopped after lines=%llu blocks=%d\n",
 		line_count, block_cnt);
 	return 0;
@@ -594,6 +650,8 @@ static int oplus_reboot_notifier_cb(struct notifier_block *nb,
 		return NOTIFY_DONE;
 
 	seq = atomic_read(&flush_done_seq);
+	atomic_set(&suspend_paused, 0);
+	smp_mb__after_atomic();
 	atomic_set(&force_flush_req, 1);
 	wake_up_interruptible(&wb_wq);
 
@@ -609,6 +667,45 @@ static int oplus_reboot_notifier_cb(struct notifier_block *nb,
 static struct notifier_block oplus_reboot_nb = {
 	.notifier_call = oplus_reboot_notifier_cb,
 	.priority = -100,
+};
+
+static int oplus_pm_notifier_cb(struct notifier_block *nb,
+				unsigned long event, void *data)
+{
+	long rem;
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+		atomic_set(&suspend_paused, 1);
+		smp_mb__after_atomic();
+		wake_up_interruptible(&wb_wq);
+		rem = wait_event_timeout(suspend_ack_wq,
+					 !atomic_read(&wb_in_io) ||
+					 !atomic_read(&wb_ready),
+					 msecs_to_jiffies(SUSPEND_PAUSE_TIMEOUT_MS));
+		if (!rem && atomic_read(&wb_in_io) && atomic_read(&wb_ready)) {
+			pr_warn(OPRKL_TAG "pause before suspend timed out\n");
+			atomic_set(&suspend_paused, 0);
+			smp_mb__after_atomic();
+			wake_up_interruptible(&wb_wq);
+			return notifier_from_errno(-EBUSY);
+		}
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+		atomic_set(&suspend_paused, 0);
+		smp_mb__after_atomic();
+		wake_up_interruptible(&wb_wq);
+		break;
+	default:
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block oplus_pm_nb = {
+	.notifier_call = oplus_pm_notifier_cb,
 };
 
 static int reserve_log_main(void *arg)
@@ -672,10 +769,15 @@ static int __init oplus_kmsg_wb_init(void)
 	if (err)
 		pr_warn(OPRKL_TAG "reboot_notifier register err=%d\n", err);
 
+	err = register_pm_notifier(&oplus_pm_nb);
+	if (err)
+		pr_warn(OPRKL_TAG "pm_notifier register err=%d\n", err);
+
 	wb_tsk = kthread_create(reserve_log_main, NULL, "op_kernel_log");
 	if (IS_ERR(wb_tsk)) {
 		err = PTR_ERR(wb_tsk);
 		wb_tsk = NULL;
+		unregister_pm_notifier(&oplus_pm_nb);
 		unregister_reboot_notifier(&oplus_reboot_nb);
 		return err;
 	}
@@ -700,7 +802,11 @@ static void __exit oplus_kmsg_wb_exit(void)
 	diag_ready = false;
 	freeze_switch(false);
 	kernel_param_unlock(THIS_MODULE);
+	unregister_pm_notifier(&oplus_pm_nb);
 	unregister_reboot_notifier(&oplus_reboot_nb);
+	atomic_set(&suspend_paused, 0);
+	smp_mb__after_atomic();
+	wake_up_interruptible(&wb_wq);
 	if (wb_tsk) {
 		kthread_stop(wb_tsk);
 		put_task_struct(wb_tsk);
