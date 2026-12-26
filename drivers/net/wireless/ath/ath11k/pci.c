@@ -383,7 +383,10 @@ static void ath11k_pci_force_wake(struct ath11k_base *ab)
 
 static void ath11k_pci_sw_reset(struct ath11k_base *ab, bool power_on)
 {
-	mdelay(100);
+	if (power_on && of_machine_is_compatible("qcom,sm8250"))
+		msleep(20);
+	else
+		mdelay(100);
 
 	if (power_on) {
 		ath11k_pci_enable_ltssm(ab);
@@ -1298,6 +1301,8 @@ unsupported_wcn6855_soc:
 
 	INIT_DELAYED_WORK(&ab_pci->delayed_init_work,
 			  ath11k_pci_delayed_core_init);
+
+	device_enable_async_suspend(&pdev->dev);
 
 	if (of_machine_is_compatible("qcom,sm8250") && ab_pci->amss_path[0]) {
 		const struct firmware *fw = NULL;
