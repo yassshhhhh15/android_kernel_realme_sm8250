@@ -577,6 +577,18 @@ static ssize_t idle_timer_store(struct device *dev, struct device_attribute *att
 		return ret;
 
 	/*
+	 * Clamp values below the configured default. Sub-default timeouts cause
+	 * frequent slumber transitions, which hurts performance due to repeated
+	 * GPU/GMU wake sequences and can destabilize the power state machine.
+	 */
+	if (val < CONFIG_QCOM_KGSL_IDLE_TIMEOUT) {
+		dev_warn(device->dev,
+			 "idle_timer %u below minimum, clamping to %u\n",
+			 val, CONFIG_QCOM_KGSL_IDLE_TIMEOUT);
+		val = CONFIG_QCOM_KGSL_IDLE_TIMEOUT;
+	}
+
+	/*
 	 * We don't quite accept a maximum of 0xFFFFFFFF due to internal jiffy
 	 * math, so make sure the value falls within the largest offset we can
 	 * deal with
@@ -625,7 +637,7 @@ static ssize_t gpubusy_show(struct device *dev,
 			stats->busy_old, stats->total_old);
 
 	/* Reset the stats if GPU is OFF */
-	if ((atomic_read(&device->active_cnt) == 0)) {
+	if (!kgsl_state_is_awake(device)) {
 		spin_lock(&pwr->stats_lock);
 		stats->busy_old = 0;
 		stats->total_old = 0;
@@ -895,7 +907,7 @@ static ssize_t _gpu_busy_show(struct kgsl_device *device,
 	ret = scnprintf(buf, PAGE_SIZE, "%d %%\n", busy_percent);
 
 	/* Reset the stats if GPU is OFF */
-	if ((atomic_read(&device->active_cnt) == 0)) {
+	if (!kgsl_state_is_awake(device)) {
 		spin_lock(&pwr->stats_lock);
 		stats->busy_old = 0;
 		stats->total_old = 0;
