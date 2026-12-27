@@ -24,6 +24,7 @@ struct oplus_bms_snapshot {
 	int temp_deci;		/* 0.1 degC */
 	int soh;		/* percent, -1 until sampled */
 	int design_mah;
+	int hmac;		/* 1 matched, 0 mismatched, negative unavailable */
 	int fcc_uah;
 	int rm_uah;
 	int cycle_count;

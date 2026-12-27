@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Read-only BQ28Z610/BQ27541/ZY0603 external gauge bridge for SM8250 5.15
+ * BQ28Z610/BQ27541/ZY0603 external gauge bridge for SM8250 5.15
  * SMB5 consumer and SuperVOOC/VOOC fast-charge coordination.
  *
  * Implements zero-blocking allow_reading cache gating (matching stock OPLUS
@@ -22,6 +22,7 @@
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/smem.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -156,6 +157,80 @@ static int bq_read_block(struct oplus_bms_dev *chip, u8 reg, u8 *buf, size_t len
 
 	rc = i2c_transfer(client->adapter, msgs, 2);
 	return (rc == 2) ? 0 : (rc < 0 ? rc : -EIO);
+}
+
+/* XBL SMEM item 418 starts with key 0 and key 1 records. */
+struct bq_auth_record {
+	__le32 result;
+	u8 challenge[20];
+	u8 expected[20];
+};
+
+static int bq_check_response(struct oplus_bms_dev *chip, const struct bq_auth_record *rec)
+{
+	u8 reply[sizeof(rec->expected)];
+	u8 checksum = 0xff;
+	int i, rc;
+
+	if (!memchr_inv(rec->challenge, 0, sizeof(rec->challenge)) ||
+	    !memchr_inv(rec->expected, 0, sizeof(rec->expected)) ||
+	    !memchr_inv(rec->expected, 0xff, sizeof(rec->expected)))
+		return -ENODATA;
+
+	for (i = 0; i < sizeof(rec->challenge); i++)
+		checksum -= rec->challenge[i];
+
+	rc = i2c_smbus_write_byte_data(chip->client, 0x3f, 0);
+	if (rc)
+		return rc;
+	rc = i2c_smbus_write_i2c_block_data(chip->client, 0x40,
+					   sizeof(rec->challenge), rec->challenge);
+	if (rc)
+		return rc;
+	msleep(5);
+	rc = i2c_smbus_write_byte_data(chip->client, 0x54, checksum);
+	if (rc)
+		return rc;
+	msleep(10);
+	rc = bq_read_block(chip, 0x40, reply, sizeof(reply));
+	if (rc)
+		return rc;
+	if (!memcmp(reply, rec->challenge, sizeof(reply)) ||
+	    !memchr_inv(reply, 0, sizeof(reply)) || !memchr_inv(reply, 0xff, sizeof(reply)))
+		return -EIO;
+
+	/* The gauge returns the digest in reverse byte order. */
+	for (i = 0; i < sizeof(reply); i++)
+		if (reply[i] != rec->expected[sizeof(reply) - 1 - i])
+			return 0;
+	return 1;
+}
+
+/* Run before publishing the gauge, while the RK826 cannot own its bus. */
+static int bq_authenticate(struct oplus_bms_dev *chip)
+{
+	const struct bq_auth_record *records;
+	size_t size;
+	int i, rc, result = -ENODATA;
+
+	if (!IS_REACHABLE(CONFIG_QCOM_SMEM) || chip->cells != 2 ||
+	    chip->device_type == BQ_DEVICE_TYPE_BQ27541)
+		return -EOPNOTSUPP;
+
+	records = qcom_smem_get(QCOM_SMEM_HOST_ANY, 418, &size);
+	if (IS_ERR(records))
+		return PTR_ERR(records);
+
+	for (i = 1; i >= 0; i--) {
+		if (size < (i + 1) * sizeof(*records))
+			continue;
+		rc = bq_check_response(chip, &records[i]);
+		if (rc == 1)
+			return 1;
+		if (rc != -ENODATA)
+			result = rc;
+	}
+	return result;
 }
 
 static int bq_read_device_type(struct oplus_bms_dev *chip, int *val)
@@ -701,6 +776,12 @@ static int oplus_bms_probe(struct i2c_client *client)
 				 &design_uah) || design_uah < 500000 || design_uah > 20000000)
 		design_uah = 2250000 * chip->cells;
 	chip->snap.design_mah = design_uah / 1000;
+	chip->snap.hmac = bq_authenticate(chip);
+	if (chip->snap.hmac == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (chip->snap.hmac < 0)
+		dev_warn(&client->dev, "gauge authentication unavailable: %d\n",
+			 chip->snap.hmac);
 	dev_info(&client->dev, "external gauge online, device_type=0x%04x\n", val);
 
 	chip->indio = devm_iio_device_alloc(&client->dev, 0);
@@ -780,6 +861,6 @@ static struct i2c_driver oplus_bms_driver = {
 };
 module_i2c_driver(oplus_bms_driver);
 
-MODULE_DESCRIPTION("Read-only BQ28Z610 telemetry bridge for SM8250 SMB5/VOOC");
+MODULE_DESCRIPTION("BQ28Z610 telemetry bridge for SM8250 SMB5/VOOC");
 MODULE_AUTHOR("OPPO SM8250 5.15 Bring-up");
 MODULE_LICENSE("GPL v2");

@@ -463,7 +463,13 @@ static DEVICE_ATTR_RO(ppschg_power);
 static ssize_t authenticate_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "1\n");
+	struct oplus_bms_snapshot snap;
+
+	/* OPLUS distinguishes pack presence/NTC from the HMAC result. */
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.temp_deci != -400 &&
+			  (!snap.cells_valid || snap.cell_diff_mv < OPLUS_VCELL_MAX_DIFF_MV));
 }
 static DEVICE_ATTR_RO(authenticate);
 
@@ -954,7 +960,13 @@ static struct proc_dir_entry *oplus_proc_charger_dir;
 
 static int oplus_hmac_proc_show(struct seq_file *m, void *v)
 {
-	seq_puts(m, "1");
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	if (snap.hmac < 0)
+		return snap.hmac;
+	seq_putc(m, snap.hmac ? '1' : '0');
 	return 0;
 }
 
