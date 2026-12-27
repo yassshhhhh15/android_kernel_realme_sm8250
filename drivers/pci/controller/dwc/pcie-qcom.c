@@ -301,8 +301,10 @@ struct qcom_pcie {
 	struct pci_saved_state *rp_state;
 	int rp_irq;
 	bool rp_irq_disabled;
+	bool rp_resume_snap_logged;
 	bool rc_suspended;
 	bool suspended;
+	bool link_down_suspend;
 	bool use_pm_opp;
 };
 
@@ -328,6 +330,17 @@ static void qcom_ep_reset_deassert(struct qcom_pcie *pcie)
 {
 	/* Ensure that PERST has been asserted for at least 100 ms */
 	msleep(PCIE_T_PVPERL_MS);
+	qcom_perst_assert(pcie, false);
+}
+
+static void qcom_ep_reset_deassert_fast(struct qcom_pcie *pcie)
+{
+	/*
+	 * During system resume PERST# has already remained asserted across
+	 * suspend while endpoint rails stayed up; 10 ms satisfies T_PERST-CLK
+	 * (100 us) with wide margin without burning 100 ms per RC.
+	 */
+	usleep_range(10000, 12000);
 	qcom_perst_assert(pcie, false);
 }
 
@@ -1385,7 +1398,7 @@ static int qcom_pcie_phy_power_on(struct qcom_pcie *pcie)
 	return 0;
 }
 
-static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
+static int qcom_pcie_host_init_common(struct dw_pcie_rp *pp, bool fast_perst)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
@@ -1421,7 +1434,10 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 
 	qcom_pcie_clear_aspm_l0s(pcie->pci);
 
-	qcom_ep_reset_deassert(pcie);
+	if (fast_perst)
+		qcom_ep_reset_deassert_fast(pcie);
+	else
+		qcom_ep_reset_deassert(pcie);
 
 	if (pcie->cfg->ops->config_sid) {
 		ret = pcie->cfg->ops->config_sid(pcie);
@@ -1439,6 +1455,11 @@ err_deinit:
 	pcie->cfg->ops->deinit(pcie);
 
 	return ret;
+}
+
+static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
+{
+	return qcom_pcie_host_init_common(pp, false);
 }
 
 static void qcom_pcie_host_deinit(struct dw_pcie_rp *pp)
@@ -2070,6 +2091,62 @@ err_pm_runtime_put:
 	return ret;
 }
 
+struct qcom_pcie_ep_pm_check {
+	bool has_ep;
+	bool can_power_down;
+};
+
+static int qcom_pcie_check_ep_pm(struct pci_dev *pdev, void *data)
+{
+	struct qcom_pcie_ep_pm_check *chk = data;
+
+	if (pci_is_bridge(pdev))
+		return 0;
+
+	chk->has_ep = true;
+	if (device_may_wakeup(&pdev->dev) ||
+	    pdev->skip_bus_pm ||
+	    (pdev->current_state != PCI_D3hot &&
+	     pdev->current_state != PCI_D3cold)) {
+		chk->can_power_down = false;
+		return 1;
+	}
+
+	return 0;
+}
+
+static bool qcom_pcie_can_power_down_link(struct qcom_pcie *pcie)
+{
+	struct dw_pcie_rp *pp = &pcie->pci->pp;
+	struct qcom_pcie_ep_pm_check chk = {
+		.has_ep = false,
+		.can_power_down = true,
+	};
+
+	if (!pp->bridge || !pp->bridge->bus)
+		return false;
+
+	pci_walk_bus(pp->bridge->bus, qcom_pcie_check_ep_pm, &chk);
+	return chk.has_ep && chk.can_power_down;
+}
+
+static struct pci_dev *qcom_pcie_find_rp(struct qcom_pcie *pcie)
+{
+	struct dw_pcie_rp *pp = &pcie->pci->pp;
+	struct pci_dev *dev;
+
+	if (!pp->bridge || !pp->bridge->bus)
+		return NULL;
+
+	list_for_each_entry(dev, &pp->bridge->bus->devices, bus_list) {
+		if (pci_is_pcie(dev) &&
+		    pci_pcie_type(dev) == PCI_EXP_TYPE_ROOT_PORT)
+			return dev;
+	}
+
+	return NULL;
+}
+
 static int qcom_pcie_suspend_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
@@ -2116,6 +2193,35 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		smp_wmb();
 		qcom_pcie_host_deinit(&pcie->pci->pp);
 		pcie->suspended = true;
+		pcie->link_down_suspend = false;
+	} else if (qcom_pcie_can_power_down_link(pcie)) {
+		struct dw_pcie *pci = pcie->pci;
+		u32 val;
+
+		writel(ELBI_SYS_CTRL_PME_TURNOFF_MSG,
+		       pci->elbi_base + ELBI_SYS_CTRL);
+		readl_poll_timeout(pcie->parf + PARF_PM_STTS, val,
+				   val & PM_LINKST_IN_L2, 1000, 20000);
+
+		val = readl(pcie->parf + PARF_LTSSM);
+		val &= ~LTSSM_EN;
+		writel(val, pcie->parf + PARF_LTSSM);
+		wmb();
+
+		qcom_ep_reset_assert(pcie);
+
+		val = readl(pcie->parf + PARF_PHY_CTRL);
+		val |= PHY_TEST_PWR_DOWN;
+		writel(val, pcie->parf + PARF_PHY_CTRL);
+		wmb();
+
+		WRITE_ONCE(pci->cfg_access_disabled, true);
+		smp_wmb();
+
+		qcom_pcie_phy_power_off(pcie);
+		pcie->cfg->ops->deinit(pcie);
+		pcie->suspended = true;
+		pcie->link_down_suspend = true;
 	}
 
 	/*
@@ -2156,12 +2262,50 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	}
 
 	if (pcie->suspended) {
-		ret = qcom_pcie_host_init(&pcie->pci->pp);
+		struct dw_pcie *pci = pcie->pci;
+
+		ret = qcom_pcie_host_init_common(&pci->pp, pcie->link_down_suspend);
 		if (ret)
 			return ret;
 
-		WRITE_ONCE(pcie->pci->cfg_access_disabled, false);
+		WRITE_ONCE(pci->cfg_access_disabled, false);
 		smp_wmb();
+
+		if (pcie->link_down_suspend) {
+			struct pci_dev *rp;
+
+			ret = dw_pcie_setup_rc(&pci->pp);
+			if (ret) {
+				dev_err(dev, "resume dw_pcie_setup_rc failed: %d\n", ret);
+				return ret;
+			}
+
+			ret = dw_pcie_start_link(pci);
+			if (ret) {
+				dev_err(dev, "resume start_link failed: %d\n", ret);
+				return ret;
+			}
+
+			ret = dw_pcie_wait_for_link(pci);
+			if (ret) {
+				dev_err(dev, "resume wait_for_link failed: %d\n", ret);
+				return ret;
+			}
+
+			rp = qcom_pcie_find_rp(pcie);
+			if (rp) {
+				if (rp->skip_bus_pm) {
+					pci_restore_state(rp);
+					pci_set_master(rp);
+				}
+				if (rp->aer_cap) {
+					pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_COR_STATUS, ~0U);
+					pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_UNCOR_STATUS, ~0U);
+					pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_ROOT_STATUS, ~0U);
+				}
+			}
+			pcie->link_down_suspend = false;
+		}
 		pcie->suspended = false;
 	}
 
@@ -2247,6 +2391,51 @@ static struct qcom_pcie *qcom_pcie_from_ep(struct pci_dev *ep_pdev)
 	return dev_get_drvdata(host_dev);
 }
 
+static int qcom_pcie_sync_rp_mem_window(struct qcom_pcie *pcie,
+					struct pci_dev *rp,
+					const char *stage, bool snapshot)
+{
+	struct resource *res = &rp->resource[PCI_BRIDGE_MEM_WINDOW];
+	struct pci_bus_region region;
+	u32 cur, expected, after;
+	int domain = pci_domain_nr(rp->bus);
+
+	/* A bridge without an assigned non-prefetchable window needs no fixup. */
+	if (!res->parent || !(res->flags & IORESOURCE_MEM))
+		return 0;
+
+	pcibios_resource_to_bus(rp->bus, &region, res);
+	if (region.start > region.end || region.end > U32_MAX ||
+	    !IS_ALIGNED(region.start, SZ_1M) ||
+	    (region.end & (SZ_1M - 1)) != SZ_1M - 1)
+		return -ERANGE;
+
+	expected = ((region.start >> 16) & 0xfff0U) | (region.end & 0xfff00000U);
+	if (pci_read_config_dword(rp, PCI_MEMORY_BASE, &cur) || cur == U32_MAX)
+		return -EIO;
+
+	if (cur == expected) {
+		if (snapshot)
+			dev_info(pcie->pci->dev, "RC%d %s RP mem window %#010x (%pR)\n",
+				 domain, stage, cur, res);
+		return 0;
+	}
+
+	if (pci_write_config_dword(rp, PCI_MEMORY_BASE, expected) ||
+	    pci_read_config_dword(rp, PCI_MEMORY_BASE, &after))
+		return -EIO;
+	if (after != expected) {
+		dev_err(pcie->pci->dev,
+			"RC%d %s RP window expected %#010x read back %#010x\n",
+			domain, stage, expected, after);
+		return -EIO;
+	}
+
+	dev_info(pcie->pci->dev, "RC%d %s RP mem window synced: %#010x -> %#010x (%pR)\n",
+		 domain, stage, cur, after, res);
+	return 0;
+}
+
 int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 {
 	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
@@ -2269,6 +2458,10 @@ int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 	if (rp) {
 		int rp_irq;
 
+		/* Never block emergency link teardown on a config-space failure. */
+		if (!link_down &&
+		    qcom_pcie_sync_rp_mem_window(pcie, rp, "pre-suspend", !pcie->rp_state))
+			dev_warn(pci->dev, "RP window needs verification on resume\n");
 		if (!pcie->rp_state) {
 			pci_save_state(rp);
 			pcie->rp_state = pci_store_saved_state(rp);
@@ -2364,7 +2557,7 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 		return 0;
 	}
 
-	ret = qcom_pcie_host_init(&pci->pp);
+	ret = qcom_pcie_host_init_common(&pci->pp, true);
 	if (ret) {
 		dev_err(pci->dev, "RC%d host init failed: %d\n",
 			pci_domain_nr(ep_pdev->bus), ret);
@@ -2399,10 +2592,20 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 	rp = ep_pdev->bus->self;
 	if (rp) {
 		if (pcie->rp_state) {
-			pci_load_saved_state(rp, pcie->rp_state);
+			ret = pci_load_saved_state(rp, pcie->rp_state);
+			if (ret)
+				goto err_deinit;
 			pci_restore_state(rp);
 			pci_set_master(rp);
 		}
+		ret = qcom_pcie_sync_rp_mem_window(pcie, rp, "post-resume",
+						   !pcie->rp_resume_snap_logged);
+		if (ret) {
+			dev_err(pci->dev, "RC%d RP memory window restore failed: %d\n",
+				pci_domain_nr(ep_pdev->bus), ret);
+			goto err_deinit;
+		}
+		pcie->rp_resume_snap_logged = true;
 		rp->current_state = PCI_D0;
 		if (rp->aer_cap) {
 			pci_write_config_dword(rp, rp->aer_cap + PCI_ERR_COR_STATUS, ~0U);
