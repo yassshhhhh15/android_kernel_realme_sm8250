@@ -5,7 +5,6 @@
  */
 
 #include <linux/delay.h>
-#include <linux/of.h>
 
 #include "mac.h"
 
@@ -753,6 +752,8 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 	ret = ath11k_hif_suspend(ar->ab);
 	if (ret) {
 		ath11k_warn(ar->ab, "failed to suspend hif: %d\n", ret);
+		ath11k_hif_ce_irq_enable(ar->ab);
+		ath11k_hif_irq_enable(ar->ab);
 		goto wakeup;
 	}
 
@@ -766,6 +767,9 @@ cleanup:
 
 exit:
 	mutex_unlock(&ar->conf_mutex);
+	/* Abort suspend on transient MHI busy instead of dropping STA link. */
+	if (ret == -EBUSY)
+		return ret;
 	return ret ? 1 : 0;
 }
 
@@ -859,10 +863,6 @@ exit:
 int ath11k_wow_init(struct ath11k *ar)
 {
 	if (!test_bit(WMI_TLV_SERVICE_WOW, ar->wmi->wmi_ab->svc_map))
-		return 0;
-
-	if (ar->ab->hw_rev == ATH11K_HW_QCA6390_HW20 &&
-	    of_machine_is_compatible("qcom,sm8250"))
 		return 0;
 
 	ar->wow.wowlan_support = ath11k_wowlan_support;

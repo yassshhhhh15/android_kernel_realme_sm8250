@@ -1506,6 +1506,7 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 {
 	struct ath11k_base *ab = dev_get_drvdata(dev);
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+	struct ath11k *ar;
 	int ret;
 
 	if (!ab_pci->core_inited)
@@ -1518,9 +1519,11 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 	if (ret)
 		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
 
-	if (ab_pci->pm_domain_attached && ab->actual_pm_policy != ATH11K_PM_WOW) {
+	/* Only collapse RC0 when the radio actually powered off (non-WoW). */
+	ar = ab->num_radios ? ab->pdevs[0].ar : NULL;
+	if (ab_pci->pm_domain_attached && ab->actual_pm_policy != ATH11K_PM_WOW &&
+	    ar && ar->state == ATH11K_STATE_OFF) {
 		struct pci_dev *pdev = ab_pci->pdev;
-		struct ath11k *ar = ab->num_radios ? ab->pdevs[0].ar : NULL;
 
 		if (pci_save_state(pdev)) {
 			ath11k_warn(ab, "cannot save PCI state, leaving link up\n");
