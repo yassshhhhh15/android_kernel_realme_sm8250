@@ -684,6 +684,13 @@ config OPLUS_MANIFEST
 	  Creates /proc/oplusVersion/{manifest,telephony_manifest} and
 	  /proc/oplusManifest/network_manifest symlinks from bootargs.
 
+config OPLUS_FEATURE_HANS
+	tristate "OPLUS HANS frozen-app wakeup monitor"
+	depends on NET && NETFILTER && ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS
+	help
+	  Provides the oplus_hans Generic Netlink family (v1) along with
+	  binder, signal, and netfilter hooks for the ColorOS hans daemon.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
