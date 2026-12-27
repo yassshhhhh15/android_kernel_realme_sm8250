@@ -806,6 +806,7 @@
 		/* PMIC ADC_TM5 board thermistors (stock dtbo_3.dts) */
 		xo-therm-usr {
 			thermal-sensors = <&pm8150_adc_tm 0>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -823,6 +824,7 @@
 
 		skin-therm-usr {
 			thermal-sensors = <&pm8150_adc_tm 1>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -840,6 +842,7 @@
 
 		mmw-pa1-usr {
 			thermal-sensors = <&pm8150_adc_tm 2>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -857,6 +860,7 @@
 
 		conn-therm-usr {
 			thermal-sensors = <&pm8150b_adc_tm 0>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -874,6 +878,7 @@
 
 		camera-therm-usr {
 			thermal-sensors = <&pm8150l_adc_tm 0>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -891,6 +896,7 @@
 
 		skin-msm-therm-usr {
 			thermal-sensors = <&pm8150l_adc_tm 1>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -908,6 +914,7 @@
 
 		mmw-pa2-usr {
 			thermal-sensors = <&pm8150l_adc_tm 2>;
+			thermal-governor = "user_space";
 
 			trips {
 				active-config0 {
@@ -925,6 +932,7 @@
 
 		pm8150b-ibat-lvl0 {
 			polling-delay-passive = <0>;
+			thermal-governor = "user_space";
 			polling-delay = <0>;
 			thermal-sensors = <&bcl_psy_thermal 0>;
 
@@ -944,6 +952,7 @@
 
 		soc {
 			polling-delay-passive = <0>;
+			thermal-governor = "user_space";
 			polling-delay = <0>;
 			thermal-sensors = <&bcl_psy_thermal 1>;
 
