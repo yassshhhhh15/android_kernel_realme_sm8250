@@ -3,6 +3,7 @@
  * OPPO/OnePlus SM8250 2S Fast Charging Coordinator
  * and ColorOS 17 /sys/class/oplus_chg/ HAL Bridge for Linux 5.15.197.
  */
+#include <linux/alarmtimer.h>
 #include <linux/atomic.h>
 #include <linux/device.h>
 #include <linux/kobject.h>
@@ -36,7 +37,8 @@ MODULE_PARM_DESC(svooc_max_lvl, "Max RK826 current level index 1..12 (12=6.5A, d
 struct oplus_fastchg_state g_oplus_chg = {
 	.mmi_charging_enable = true,
 	.allow_i2c_reading = true,
-	.chg_up_limit = 100,
+	.limit_soc = 100,
+	.recharge_soc = 95,
 };
 
 static struct class *oplus_chg_class;
@@ -45,6 +47,8 @@ static struct device *oplus_dev_usb;
 static struct device *oplus_dev_ac;
 static struct device *oplus_dev_common;
 static struct delayed_work oplus_monitor_work;
+static struct alarm limit_alarm;
+static struct wakeup_source *limit_ws;
 static atomic_t oplus_unloading = ATOMIC_INIT(0);
 static atomic_t oplus_suspending = ATOMIC_INIT(0);
 
@@ -216,6 +220,33 @@ void oplus_chg_sync_bms_state(void)
 				    vbus_mv);
 }
 
+/* The monitor and RK826 may consume the same cached measurement. */
+void oplus_chg_eval_limit_locked(const struct oplus_chg_telemetry *t)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+
+	lockdep_assert_held(&chg->lock);
+	if (!chg->limit_enabled || chg->limit_soc >= 100) {
+		chg->limit_samples = 0;
+		WRITE_ONCE(chg->limit_cutoff, false);
+		return;
+	}
+	if (!t->valid || !t->bms_ts_ns || t->bms_ts_ns < chg->limit_sample_ns)
+		return;
+
+	if (t->soc < chg->limit_soc) {
+		chg->limit_samples = 0;
+		if (t->soc < chg->recharge_soc)
+			WRITE_ONCE(chg->limit_cutoff, false);
+	} else if (t->soc > chg->limit_soc || chg->limit_force || chg->sv_active) {
+		WRITE_ONCE(chg->limit_cutoff, true);
+	} else if (!chg->limit_cutoff && t->bms_ts_ns != chg->limit_sample_ns &&
+		   ++chg->limit_samples >= 3) {
+		WRITE_ONCE(chg->limit_cutoff, true);
+	}
+	chg->limit_sample_ns = t->bms_ts_ns;
+}
+
 /* ---------------- JEITA / Thermal / 2S Safety Policy ---------------- */
 static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 {
@@ -269,8 +300,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	if (!g_oplus_chg.mmi_charging_enable)
 		allow_chg = false;
 
-	if (g_oplus_chg.chg_up_limit > 0 && g_oplus_chg.chg_up_limit < 100 &&
-	    t->soc >= g_oplus_chg.chg_up_limit)
+	if (g_oplus_chg.limit_cutoff)
 		allow_chg = false;
 
 	g_oplus_chg.notify_code = notify;
@@ -358,6 +388,7 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
 	int prev_proto;
+	bool prev_cutoff;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
 		return;
@@ -370,6 +401,10 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_chg_read_telemetry_ex(&t, false);
 	mutex_lock(&g_oplus_chg.lock);
 	prev_proto = g_oplus_chg.protocol_type;
+	prev_cutoff = g_oplus_chg.limit_cutoff;
+	if (t.bms_ts_ns && t.bms_ts_ns < g_oplus_chg.telem.bms_ts_ns)
+		t = g_oplus_chg.telem;
+	oplus_chg_eval_limit_locked(&t);
 	g_oplus_chg.telem = t;
 	oplus_apply_mp2650_policy(&t);
 	mutex_unlock(&g_oplus_chg.lock);
@@ -377,12 +412,36 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_rk826_evaluate_switch(&t);
 	oplus_chg_sync_bms_state();
 
+	if (prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
+		oplus_chg_notify_psy_changed();
 	if (prev_proto != g_oplus_chg.protocol_type)
 		oplus_chg_notify_hal_uevent();
 
 	if (!atomic_read(&oplus_unloading) && !atomic_read(&oplus_suspending))
 		queue_delayed_work(system_freezable_wq, &oplus_monitor_work,
 				   msecs_to_jiffies(OPLUS_MONITOR_INTERVAL_MS));
+}
+
+/* No I2C in the alarm callback. PM_POST_SUSPEND restarts the monitor. */
+static void oplus_limit_alarm_fn(struct alarm *alarm, ktime_t now)
+{
+	if (limit_ws)
+		__pm_wakeup_event(limit_ws, 1500);
+}
+
+static void oplus_arm_limit_alarm(void)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	int seconds;
+
+	mutex_lock(&chg->lock);
+	if (chg->limit_enabled && chg->limit_soc < 100 &&
+	    chg->telem.usb_present && !chg->otg_active) {
+		/* Poll less often while waiting for the pack to discharge. */
+		seconds = chg->limit_cutoff ? 120 : 20;
+		alarm_start_relative(&limit_alarm, ktime_set(seconds, 0));
+	}
+	mutex_unlock(&chg->lock);
 }
 
 static int oplus_fastchg_pm_notify(struct notifier_block *nb,
@@ -394,9 +453,12 @@ static int oplus_fastchg_pm_notify(struct notifier_block *nb,
 		atomic_set(&oplus_suspending, 1);
 		smp_wmb();
 		cancel_delayed_work_sync(&oplus_monitor_work);
+		if (action == PM_SUSPEND_PREPARE)
+			oplus_arm_limit_alarm();
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
+		alarm_cancel(&limit_alarm);
 		atomic_set(&oplus_suspending, 0);
 		smp_wmb();
 		if (!atomic_read(&oplus_unloading))
@@ -835,19 +897,76 @@ static DEVICE_ATTR_RW(boot_completed);
 static ssize_t chg_up_limit_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "%d\n", g_oplus_chg.chg_up_limit);
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	ssize_t len;
+
+	mutex_lock(&chg->lock);
+	len = sysfs_emit(buf, "%d,%d,%d,%d,%d\n", chg->limit_enabled,
+			 chg->limit_soc, chg->limit_force, chg->recharge_soc,
+			 chg->limit_caller);
+	mutex_unlock(&chg->lock);
+	return len;
 }
 
 static ssize_t chg_up_limit_store(struct device *dev,
 				  struct device_attribute *attr,
 				  const char *buf, size_t count)
 {
-	int val = 100;
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	int args[5] = {};
+	char input[128], *cursor, *token;
+	int n = 0;
+	bool was_cutoff, changed;
 
-	if (kstrtoint(buf, 0, &val))
+	if (!count || count >= sizeof(input) || memchr(buf, 0, count))
 		return -EINVAL;
-	g_oplus_chg.chg_up_limit = clamp(val, 50, 100);
+	memcpy(input, buf, count);
+	input[count] = 0;
+	cursor = input;
+	while ((token = strsep(&cursor, ","))) {
+		if (n == ARRAY_SIZE(args) || kstrtoint(strim(token), 10, &args[n]))
+			return -EINVAL;
+		n++;
+	}
+
+	/* Legacy single percentage, or enable,limit,force,recharge,caller. */
+	if (n == 1) {
+		args[1] = clamp(args[0], 50, 100);
+		args[0] = args[1] < 100;
+		args[2] = 1;
+	}
+	if ((args[0] != 0 && args[0] != 1) || (args[2] != 0 && args[2] != 1))
+		return -EINVAL;
+	if (!args[0] && !args[1])
+		args[1] = 100;
+	if (args[1] < 50 || args[1] > 100)
+		return -EINVAL;
+	if (!args[3])
+		args[3] = max(50, args[1] - 5);
+	if (args[3] < 1 || args[3] > args[1])
+		return -EINVAL;
+
+	mutex_lock(&chg->lock);
+	was_cutoff = chg->limit_cutoff;
+	if (chg->limit_soc != args[1] || chg->limit_enabled != args[0] ||
+	    chg->limit_force != args[2] || chg->recharge_soc != args[3]) {
+		chg->limit_samples = 0;
+		chg->limit_sample_ns = 0;
+		if (args[1] > chg->limit_soc)
+			WRITE_ONCE(chg->limit_cutoff, false);
+	}
+	chg->limit_enabled = args[0];
+	chg->limit_soc = args[1];
+	chg->limit_force = args[2];
+	chg->recharge_soc = args[3];
+	chg->limit_caller = args[4];
+	oplus_chg_eval_limit_locked(&chg->telem);
+	changed = was_cutoff != chg->limit_cutoff;
+	mutex_unlock(&chg->lock);
+
 	oplus_chg_kick_monitor_now();
+	if (changed)
+		oplus_chg_notify_psy_changed();
 	return count;
 }
 static DEVICE_ATTR_RW(chg_up_limit);
@@ -1067,6 +1186,8 @@ static int __init oplus_fastchg_module_init(void)
 	if (ret)
 		pr_warn("oplus_fastchg: rk826 driver register rc=%d\n", ret);
 
+	alarm_init(&limit_alarm, ALARM_BOOTTIME, oplus_limit_alarm_fn);
+	limit_ws = wakeup_source_register(oplus_dev_battery, "oplus_charge_limit");
 	register_pm_notifier(&oplus_fastchg_pm_nb);
 	queue_delayed_work(system_freezable_wq, &oplus_monitor_work, msecs_to_jiffies(500));
 	pr_info("oplus_fastchg: initialized (mp2650_ctrl=%d svooc=%d max_lvl=%d)\n",
@@ -1080,6 +1201,8 @@ static void __exit oplus_fastchg_module_exit(void)
 	atomic_set(&oplus_unloading, 1);
 	smp_wmb();
 	unregister_pm_notifier(&oplus_fastchg_pm_nb);
+	alarm_cancel(&limit_alarm);
+	wakeup_source_unregister(limit_ws);
 	cancel_delayed_work_sync(&oplus_monitor_work);
 	oplus_rk826_exit();
 	oplus_mp2650_exit();

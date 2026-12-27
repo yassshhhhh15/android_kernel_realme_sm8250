@@ -567,7 +567,8 @@ int oplus_mp2650_hw_init(void)
 	oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
 	oplus_mp2650_set_fcc_ma(500);
 	oplus_mp2650_suspend_charger(false);
-	oplus_mp2650_enable_charging(true);
+	oplus_mp2650_enable_charging(!READ_ONCE(g_oplus_chg.limit_cutoff) &&
+				     g_oplus_chg.mmi_charging_enable);
 	oplus_mp2650_kick_wdt();
 
 	dev_info(mp->dev, "mp2650: 2S hardware init complete (vfloat=%dmV, wdt=40s)\n",

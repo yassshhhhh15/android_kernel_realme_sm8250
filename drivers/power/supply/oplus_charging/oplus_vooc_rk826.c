@@ -899,6 +899,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		if (t.valid) {
 			mutex_lock(&g_oplus_chg.lock);
 			g_oplus_chg.telem = t;
+			oplus_chg_eval_limit_locked(&t);
 			mutex_unlock(&g_oplus_chg.lock);
 		}
 		oplus_mp2650_kick_wdt();
@@ -924,7 +925,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		safety_trip = !t.valid || !g_oplus_chg.mmi_charging_enable ||
 			      !oplus_enable_svooc || !oplus_enable_mp2650_ctrl ||
 			      g_oplus_chg.otg_active ||
-			      (g_oplus_chg.chg_up_limit > 0 && t.soc >= g_oplus_chg.chg_up_limit) ||
+			      READ_ONCE(g_oplus_chg.limit_cutoff) ||
 			      t.temp_deci < rk->low_temp || t.temp_deci >= rk->high_temp ||
 			      t.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV ||
 			      (t.cells_valid &&
@@ -944,7 +945,8 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 			exit_to_normal = !exit_to_warm &&
 					 (t.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV ||
 					  (t.cells_valid && t.vcell_max_mv >= OPLUS_VCELL_HARD_OVP_MV));
-			exit_keep = g_oplus_chg.mmi_charging_enable;
+			exit_keep = g_oplus_chg.mmi_charging_enable &&
+				    !READ_ONCE(g_oplus_chg.limit_cutoff);
 			exit_delay_350ms = true;
 			ret_info = 0x03;
 		} else {
@@ -975,6 +977,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		if (t.valid) {
 			mutex_lock(&g_oplus_chg.lock);
 			g_oplus_chg.telem = t;
+			oplus_chg_eval_limit_locked(&t);
 			mutex_unlock(&g_oplus_chg.lock);
 		}
 		if (was_active) {
@@ -1090,7 +1093,8 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	mutex_lock(&rk->proto_lock);
 
 	if (g_oplus_chg.otg_active || !oplus_enable_svooc ||
-	    !oplus_enable_mp2650_ctrl || !g_oplus_chg.mmi_charging_enable) {
+	    !oplus_enable_mp2650_ctrl || !g_oplus_chg.mmi_charging_enable ||
+	    READ_ONCE(g_oplus_chg.limit_cutoff)) {
 		if (g_oplus_chg.sv_active || g_oplus_chg.sv_transition_keep ||
 		    rk->switch_mode == OPLUS_SWITCH_VOOC_MODE)
 			rk826_exit_fastchg_locked(rk, "charging_blocked", false, false,
@@ -1149,7 +1153,6 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 
 	eligible = !rk->no_handshake && t->valid && t->usb_present && t->usb_online &&
 		   g_oplus_chg.mp2650_ready && oplus_enable_mp2650_ctrl &&
-		   (g_oplus_chg.chg_up_limit <= 0 || t->soc < g_oplus_chg.chg_up_limit) &&
 		   (!t->cells_valid || (t->vcell_max_mv < OPLUS_VCELL_HARD_OVP_MV &&
 					t->cell_diff_mv < OPLUS_VCELL_MAX_DIFF_MV)) &&
 		   g_oplus_chg.mmi_charging_enable &&

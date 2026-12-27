@@ -106,7 +106,14 @@ struct oplus_fastchg_state {
 	bool mmi_charging_enable;
 	int cool_down;
 	int normal_cool_down;
-	int chg_up_limit;
+	bool limit_enabled;
+	bool limit_force;
+	bool limit_cutoff;
+	int limit_soc;
+	int recharge_soc;
+	int limit_caller;
+	int limit_samples;
+	u64 limit_sample_ns;
 	int boot_completed;
 	int otg_switch;
 	bool otg_active;
@@ -145,6 +152,7 @@ extern bool oplus_enable_svooc;
 extern int oplus_svooc_max_lvl;
 
 /* Core telemetry & uevent helpers */
+void oplus_chg_eval_limit_locked(const struct oplus_chg_telemetry *t);
 int oplus_chg_read_telemetry(struct oplus_chg_telemetry *t);
 int oplus_chg_read_telemetry_ex(struct oplus_chg_telemetry *t, bool force_sync);
 void oplus_chg_notify_hal_uevent(void);
