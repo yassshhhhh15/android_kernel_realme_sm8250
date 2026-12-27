@@ -1714,4 +1714,32 @@
 			<&epss_l3 MASTER_OSM_L3_APPS &epss_l3 SLAVE_OSM_L3>;
 };
 
+/*
+ * Notify SLPI of APSS s2idle suspend/resume via SMP2P sleepstate bit 12
+ * (matching stock SM8250 kona-smp2p.dtsi) so sensors enter low-power
+ * batching instead of waking APSS over GLINK during suspend.
+ */
+&{/smp2p-slpi} {
+	sleepstate_smp2p_out: sleepstate-out {
+		qcom,entry-name = "sleepstate";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	sleepstate_smp2p_in: sleepstate-in {
+		qcom,entry-name = "sleepstate_see";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+&soc {
+	smp2p_sleepstate: qcom,smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		qcom,smem-states = <&sleepstate_smp2p_out 0>;
+		interrupt-parent = <&sleepstate_smp2p_in>;
+		interrupts = <0 0>;
+		interrupt-names = "smp2p-sleepstate-in";
+	};
+};
+
 #include "sm8250-oplus-thermal.dtsi"
