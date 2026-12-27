@@ -216,8 +216,8 @@ retry:
 	oplus_wait_crtc_vblanks(crtc, count);
 }
 
-int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
-			       bool want_dim, bool dim_applied)
+static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
+				bool want_dim, bool dim_applied, bool after_tx)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
@@ -225,6 +225,18 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 	bool prepared, cur_hbm;
 	ktime_t t0;
 	int ret = 0;
+
+	/*
+	 * LM programming only stages the mask. The panel still displays the
+	 * previous frame until the command-mode transfer completes. Defer
+	 * only the rising FOD edge, never HBM-off or an ordinary HBM request.
+	 */
+	if (!after_tx && desc && desc->sync_hbm_with_commit && want_hbm &&
+	    want_dim && dim_applied && !oplus_is_hbm_active()) {
+		WRITE_ONCE(oplus_fod_dim_applied, false);
+		WRITE_ONCE(oplus_last_hbm_err, -EINPROGRESS);
+		return -EINPROGRESS;
+	}
 
 	WRITE_ONCE(oplus_fod_dim_applied, want_dim && dim_applied);
 	if (dim_missing) {
@@ -270,9 +282,11 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 	if (want_hbm != cur_hbm) {
 		t0 = ktime_get();
 		if (want_hbm) {
-			oplus_wait_crtc_vblanks(crtc, 1);
+			if (!after_tx)
+				oplus_wait_crtc_vblanks(crtc, 1);
 			ret = desc->set_hbm(priv, true);
-			pr_info("oplus_ofp: HBM_ENTER(sync) bl=%u alpha=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
+			pr_info("oplus_ofp: %s bl=%u alpha=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
+				after_tx ? "HBM_ENTER(dim-tx)" : "HBM_ENTER(sync)",
 				oplus_get_brightness(), oplus_get_dim_alpha(),
 				want_dim, dim_applied, READ_ONCE(oplus_fp_pressed),
 				ret, ktime_us_delta(ktime_get(), t0));
@@ -292,7 +306,35 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 	mutex_unlock(&oplus_hbm_hw_lock);
 	return ret;
 }
+
+int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
+			       bool want_dim, bool dim_applied)
+{
+	return oplus_ofp_commit_hbm(crtc, want_hbm, want_dim, dim_applied, false);
+}
 EXPORT_SYMBOL_GPL(sm8250_ofp_pre_kickoff_hbm);
+
+int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status)
+{
+	unsigned long flags;
+	bool requested;
+
+	spin_lock_irqsave(&oplus_fod_state_lock, flags);
+	requested = oplus_kernel_power_status == OPLUS_DISPLAY_POWER_ON &&
+		    oplus_fod_want_hbm && oplus_fod_dim_active;
+	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
+
+	if (status || !requested) {
+		int ret = status ?: -ECANCELED;
+
+		WRITE_ONCE(oplus_fod_dim_applied, false);
+		WRITE_ONCE(oplus_last_hbm_err, ret);
+		return ret;
+	}
+
+	return oplus_ofp_commit_hbm(crtc, true, true, true, true);
+}
+EXPORT_SYMBOL_GPL(sm8250_ofp_dim_tx_done);
 
 static int oplus_commit_crtc(void)
 {
@@ -409,6 +451,9 @@ static int oplus_apply_ofp_state_locked(bool commit_planes)
 			if (ret) {
 				if (want_dim && !READ_ONCE(oplus_fod_dim_applied)) {
 					oplus_update_fod_state(false, oplus_is_hbm_active());
+					/* A timed-out transfer may still latch the mask. */
+					if (ret != -ENOSPC)
+						oplus_commit_crtc();
 				} else if (want_hbm && !oplus_is_hbm_active()) {
 					oplus_update_fod_state(false, false);
 					if (READ_ONCE(oplus_fod_dim_applied)) {

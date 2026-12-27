@@ -155,6 +155,8 @@ void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
 void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 			      u32 *dim_alpha, bool *want_hbm, bool *sync_hbm);
+/* -EINPROGRESS requests a matching dim_tx_done after encoder kickoff. */
+int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status);
 int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 			       bool want_dim, bool dim_applied);
 bool oplus_display_supports_seamless_fps(void);
@@ -189,6 +191,8 @@ static inline void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 	if (sync_hbm)
 		*sync_hbm = false;
 }
+static inline int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status)
+{ return 0; }
 static inline int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 					     bool want_dim, bool dim_applied)
 { return 0; }

@@ -1148,6 +1148,7 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 	bool sm8250_frame_armed = false;
+	bool wait_for_fod_dim = false;
 
 	/*
 	 * If no mixers has been allocated in dpu_crtc_atomic_check(),
@@ -1203,7 +1204,9 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 							     cstate->fod_want_dim,
 							     cstate->fod_dim_applied);
 
-			if (ret)
+			if (ret == -EINPROGRESS)
+				wait_for_fod_dim = true;
+			else if (ret)
 				DPU_ERROR("crtc%d ofp pre-kickoff hbm(%d) failed: %d\n",
 					  crtc->base.id, cstate->fod_want_hbm, ret);
 		}
@@ -1234,6 +1237,25 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 				crtc->state->encoder_mask) {
 			dpu_encoder_kickoff(encoder);
 			dpu_encoder_start_frame_done_timer(encoder);
+		}
+
+		if (wait_for_fod_dim) {
+			int ret = -ENODEV;
+
+			/* SM8250 command-mode commit_done waits for PP_TX_DONE
+			 * on the master. Keep the commit serialized until HBM
+			 * has been sent, so an undim cannot overtake this frame.
+			 */
+			drm_for_each_encoder_mask(encoder, crtc->dev,
+						  crtc->state->encoder_mask) {
+				ret = dpu_encoder_wait_for_commit_done(encoder);
+				if (ret)
+					break;
+			}
+			ret = sm8250_ofp_dim_tx_done(crtc, ret);
+			if (ret)
+				DPU_ERROR("crtc%d FOD dim transfer/HBM failed: %d\n",
+					  crtc->base.id, ret);
 		}
 	}
 
