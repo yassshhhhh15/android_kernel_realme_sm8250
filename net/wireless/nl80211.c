@@ -19204,6 +19204,13 @@ static int nl80211_pre_doit(const struct genl_split_ops *ops,
 
 	if (rdev && READ_ONCE(rdev->suspended) &&
 	    READ_ONCE(rdev->wiphy.defer_resume)) {
+		void (*kick)(struct wiphy *) = READ_ONCE(rdev->wiphy.kick_deferred_resume);
+
+		/* Background capability/interface queries must not power up PCIe. */
+		if (kick && (ops->cmd == NL80211_CMD_CONNECT ||
+			     ops->cmd == NL80211_CMD_START_AP ||
+			     ops->cmd == NL80211_CMD_AUTHENTICATE))
+			kick(&rdev->wiphy);
 		err = -EAGAIN;
 		goto out_unlock;
 	}

@@ -166,6 +166,10 @@ EXPORT_SYMBOL(ath11k_pcic_init_msi_config);
 
 static void __ath11k_pcic_write32(struct ath11k_base *ab, u32 offset, u32 value)
 {
+	guard(rcu)();
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return;
+
 	if (offset < ATH11K_PCI_WINDOW_START)
 		iowrite32(value, ab->mem  + offset);
 	else
@@ -176,6 +180,9 @@ void ath11k_pcic_write32(struct ath11k_base *ab, u32 offset, u32 value)
 {
 	int ret = 0;
 	bool wakeup_required;
+
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return;
 
 	/* for offset beyond BAR + 4K - 32, may
 	 * need to wakeup the device to access.
@@ -196,6 +203,10 @@ static u32 __ath11k_pcic_read32(struct ath11k_base *ab, u32 offset)
 {
 	u32 val;
 
+	guard(rcu)();
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return U32_MAX;
+
 	if (offset < ATH11K_PCI_WINDOW_START)
 		val = ioread32(ab->mem + offset);
 	else
@@ -209,6 +220,9 @@ u32 ath11k_pcic_read32(struct ath11k_base *ab, u32 offset)
 	int ret = 0;
 	u32 val;
 	bool wakeup_required;
+
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return 0xffffffffU;
 
 	/* for offset beyond BAR + 4K - 32, may
 	 * need to wakeup the device to access.
@@ -233,6 +247,12 @@ int ath11k_pcic_read(struct ath11k_base *ab, void *buf, u32 start, u32 end)
 	bool wakeup_required;
 	u32 *data = buf;
 	u32 i;
+
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags))) {
+		if (end >= start)
+			memset(buf, 0xff, (end - start) + 4);
+		return -EIO;
+	}
 
 	/* for offset beyond BAR + 4K - 32, may
 	 * need to wakeup the device to access.

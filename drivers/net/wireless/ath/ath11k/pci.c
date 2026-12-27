@@ -53,6 +53,9 @@ static int ath11k_pci_bus_wake_up(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return -EHOSTDOWN;
+
 	return mhi_device_get_sync(ab_pci->mhi_ctrl->mhi_dev);
 }
 
@@ -60,6 +63,7 @@ static void ath11k_pci_bus_release(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 
+	/* Always balance a successful mhi_device_get_sync(). */
 	mhi_device_put(ab_pci->mhi_ctrl->mhi_dev);
 }
 
@@ -101,6 +105,9 @@ ath11k_pci_window_write32(struct ath11k_base *ab, u32 offset, u32 value)
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	u32 window_start;
 
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return;
+
 	window_start = ath11k_pci_get_window_start(ab, offset);
 
 	if (window_start == ATH11K_PCI_WINDOW_START) {
@@ -119,6 +126,9 @@ static u32 ath11k_pci_window_read32(struct ath11k_base *ab, u32 offset)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	u32 window_start, val;
+
+	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return 0xffffffffU;
 
 	window_start = ath11k_pci_get_window_start(ab, offset);
 
@@ -176,6 +186,10 @@ static inline void ath11k_pci_select_static_window(struct ath11k_pci *ab_pci)
 	u32 ce_window;
 	u32 window;
 
+	guard(rcu)();
+	if (test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab_pci->ab->dev_flags))
+		return;
+
 	umac_window = FIELD_GET(ATH11K_PCI_WINDOW_VALUE_MASK, HAL_SEQ_WCSS_UMAC_OFFSET);
 	ce_window = FIELD_GET(ATH11K_PCI_WINDOW_VALUE_MASK, HAL_CE_WFSS_CE_REG_BASE);
 	window = (umac_window << 12) | (ce_window << 6);
@@ -187,6 +201,10 @@ static inline void ath11k_pci_select_static_window(struct ath11k_pci *ab_pci)
 static void ath11k_pci_restore_window(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+
+	guard(rcu)();
+	if (test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags))
+		return;
 
 	spin_lock_bh(&ab_pci->window_lock);
 
@@ -1112,6 +1130,7 @@ static void ath11k_pci_delayed_core_init(struct work_struct *work)
 }
 
 static void ath11k_pci_deferred_resume_work(struct work_struct *work);
+static void ath11k_pci_kick_deferred_resume(struct wiphy *wiphy);
 static void ath11k_pci_attach_pm_domain(struct ath11k_pci *ab_pci);
 static void ath11k_pci_detach_pm_domain(struct ath11k_pci *ab_pci);
 
@@ -1300,16 +1319,16 @@ unsupported_wcn6855_soc:
 	 * So get msi_data here again to avoid spurious interrupt
 	 * as msi_data will configured to srngs.
 	 */
+	INIT_DELAYED_WORK(&ab_pci->delayed_init_work,
+			  ath11k_pci_delayed_core_init);
+	INIT_DELAYED_WORK(&ab_pci->deferred_resume_work,
+			  ath11k_pci_deferred_resume_work);
+
 	ret = ath11k_pci_config_msi_data(ab_pci);
 	if (ret) {
 		ath11k_err(ab, "failed to config msi_data: %d\n", ret);
 		goto err_free_irq;
 	}
-
-	INIT_DELAYED_WORK(&ab_pci->delayed_init_work,
-			  ath11k_pci_delayed_core_init);
-	INIT_WORK(&ab_pci->deferred_resume_work,
-		  ath11k_pci_deferred_resume_work);
 
 	device_enable_async_suspend(&pdev->dev);
 	if (of_machine_is_compatible("qcom,sm8250"))
@@ -1424,8 +1443,16 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
 	spin_unlock_bh(&ab->base_lock);
 
+	if (ab->num_radios && ab->pdevs[0].ar && ab->pdevs[0].ar->hw &&
+	    ab->pdevs[0].ar->hw->wiphy)
+		WRITE_ONCE(ab->pdevs[0].ar->hw->wiphy->kick_deferred_resume, NULL);
+
+	if (ab_pci->pm_nb_registered) {
+		unregister_pm_notifier(&ab_pci->pm_nb);
+		ab_pci->pm_nb_registered = false;
+	}
 	cancel_delayed_work_sync(&ab_pci->delayed_init_work);
-	cancel_work_sync(&ab_pci->deferred_resume_work);
+	disable_delayed_work_sync(&ab_pci->deferred_resume_work);
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);
 
@@ -1443,6 +1470,9 @@ static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci suspend as qmi is not initialised\n");
 		return 0;
 	}
+
+	if (READ_ONCE(ab_pci->deferred_resume))
+		return 0;
 
 	ret = ath11k_core_suspend(ab);
 	if (ret)
@@ -1481,6 +1511,9 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 	if (!ab_pci->core_inited)
 		return 0;
 
+	if (READ_ONCE(ab_pci->deferred_resume))
+		return 0;
+
 	ret = ath11k_core_suspend_late(ab);
 	if (ret)
 		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
@@ -1489,18 +1522,33 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 		struct pci_dev *pdev = ab_pci->pdev;
 		struct ath11k *ar = ab->num_radios ? ab->pdevs[0].ar : NULL;
 
-		pci_save_state(pdev);
+		if (pci_save_state(pdev)) {
+			ath11k_warn(ab, "cannot save PCI state, leaving link up\n");
+			return 0;
+		}
 		kfree(ab_pci->sys_pci_state);
 		ab_pci->sys_pci_state = pci_store_saved_state(pdev);
 		pci_load_saved_state(pdev, NULL);
+		if (!ab_pci->sys_pci_state) {
+			ath11k_warn(ab, "cannot store PCI state, leaving link up\n");
+			return 0;
+		}
+
+		set_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+		/* Drain register accesses that passed the gate before D3. */
+		synchronize_rcu();
 		pci_set_power_state(pdev, PCI_D3hot);
 
 		ret = qcom_pcie_rc_suspend(pdev, false);
 		if (!ret) {
 			WRITE_ONCE(ab_pci->rc_suspended, true);
 			WRITE_ONCE(ab_pci->deferred_resume, true);
-			if (ar && ar->hw && ar->hw->wiphy)
+			WRITE_ONCE(ab_pci->deferred_resume_retries, 0);
+			if (ar && ar->hw && ar->hw->wiphy) {
+				WRITE_ONCE(ar->hw->wiphy->kick_deferred_resume,
+					   ath11k_pci_kick_deferred_resume);
 				WRITE_ONCE(ar->hw->wiphy->defer_resume, true);
+			}
 		} else {
 			ath11k_warn(ab, "qcom_pcie_rc_suspend failed: %d\n", ret);
 			pci_set_power_state(pdev, PCI_D0);
@@ -1508,6 +1556,7 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 				pci_load_saved_state(pdev, ab_pci->sys_pci_state);
 			pci_restore_state(pdev);
 			pci_set_master(pdev);
+			clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
 		}
 	}
 
@@ -1553,18 +1602,171 @@ static int ath11k_pci_resume_mhi_child(struct device *dev, void *data)
 	return ret;
 }
 
+#define ATH11K_DEFERRED_RESUME_DELAY_MS	500
+
+static int ath11k_pci_audit_link(struct pci_dev *pdev, bool quiet_retry)
+{
+	struct pci_dev *bridge = pdev->bus ? pdev->bus->self : NULL;
+	u16 vid = 0, did = 0, ep_cmd = 0, br_cmd = 0;
+	u16 mem_base = 0, mem_limit = 0;
+	resource_size_t bar0 = pci_bus_address(pdev, 0);
+	resource_size_t bar0_len = pci_resource_len(pdev, 0);
+	u32 win_base = 0, win_limit = 0;
+	u32 low = 0, high = 0;
+	int rc;
+
+	if (!bridge)
+		return -ENODEV;
+
+	rc = pci_read_config_word(pdev, PCI_VENDOR_ID, &vid);
+	rc |= pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0, &low);
+	if ((low & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64)
+		rc |= pci_read_config_dword(pdev, PCI_BASE_ADDRESS_1, &high);
+	rc |= pci_read_config_word(pdev, PCI_DEVICE_ID, &did);
+	rc |= pci_read_config_word(pdev, PCI_COMMAND, &ep_cmd);
+	if (bridge) {
+		rc |= pci_read_config_word(bridge, PCI_COMMAND, &br_cmd);
+		rc |= pci_read_config_word(bridge, PCI_MEMORY_BASE, &mem_base);
+		rc |= pci_read_config_word(bridge, PCI_MEMORY_LIMIT, &mem_limit);
+		win_base = ((u32)(mem_base & 0xfff0)) << 16;
+		win_limit = (((u32)(mem_limit & 0xfff0)) << 16) | 0xfffff;
+	}
+
+	if (rc || vid == 0xffff || vid == 0 ||
+	    (pdev->vendor && vid != pdev->vendor) ||
+	    (pdev->device && did != pdev->device)) {
+		if (!quiet_retry)
+			dev_err(&pdev->dev,
+				"RC0 audit failed: EP %04x:%04x (expect %04x:%04x) rc=%d\n",
+				vid, did, pdev->vendor, pdev->device, rc);
+		return -EIO;
+	}
+
+	/* A cached resource alone cannot prove that BAR0 was restored. */
+	if (!bar0 || (low & PCI_BASE_ADDRESS_SPACE_IO) ||
+	    (((u64)high << 32) | (low & PCI_BASE_ADDRESS_MEM_MASK)) != bar0 ||
+	    ep_cmd == U16_MAX || br_cmd == U16_MAX ||
+	    mem_base == U16_MAX || mem_limit == U16_MAX) {
+		if (!quiet_retry)
+			dev_err(&pdev->dev,
+				"invalid BAR0 %08x:%08x expected %pa cmd %04x/%04x window %04x/%04x\n",
+				high, low, &bar0, ep_cmd, br_cmd, mem_base, mem_limit);
+		return -EIO;
+	}
+
+	if ((ep_cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) !=
+	    (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) {
+		if (!quiet_retry)
+			dev_err(&pdev->dev,
+				"RC0 audit failed: EP cmd=0x%04x missing MEM|MASTER\n",
+				ep_cmd);
+		return -EIO;
+	}
+
+	if (bridge) {
+		if ((br_cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) !=
+		    (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) {
+			if (!quiet_retry)
+				dev_err(&pdev->dev,
+					"RC0 audit failed: RP cmd=0x%04x missing MEM|MASTER\n",
+					br_cmd);
+			return -EIO;
+		}
+		if (!bar0_len || win_base > win_limit || bar0 < win_base ||
+		    bar0 > win_limit || bar0_len - 1 > win_limit - bar0) {
+			if (!quiet_retry)
+				dev_err(&pdev->dev,
+					"RC0 audit failed: BAR0 %pa+%pa outside 0x%08x..0x%08x\n",
+					&bar0, &bar0_len, win_base, win_limit);
+			return -EIO;
+		}
+	}
+
+	return 0;
+}
+
+#define ATH11K_DEFERRED_RESUME_MAX_RETRIES	3
+#define ATH11K_DEFERRED_RESUME_RETRY_MS		1000
+#define ATH11K_DEFERRED_RESUME_KICK_MS		2000
+
+static void ath11k_pci_schedule_retry(struct ath11k_pci *ab_pci)
+{
+	struct ath11k_base *ab = ab_pci->ab;
+	u8 retries = READ_ONCE(ab_pci->deferred_resume_retries);
+
+	if (READ_ONCE(ab_pci->pm_suspending) ||
+	    test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
+		return;
+
+	if (retries < ATH11K_DEFERRED_RESUME_MAX_RETRIES) {
+		retries++;
+		WRITE_ONCE(ab_pci->deferred_resume_retries, retries);
+		ath11k_warn(ab, "scheduling deferred RC0 resume retry %u/%u in %u ms\n",
+			    retries, ATH11K_DEFERRED_RESUME_MAX_RETRIES,
+			    retries * ATH11K_DEFERRED_RESUME_RETRY_MS);
+		queue_delayed_work(system_unbound_wq,
+				   &ab_pci->deferred_resume_work,
+				   msecs_to_jiffies(retries * ATH11K_DEFERRED_RESUME_RETRY_MS));
+	} else {
+		ath11k_err(ab, "deferred RC0 resume retries (%u) exhausted; awaiting wake or Wi-Fi request\n",
+			   ATH11K_DEFERRED_RESUME_MAX_RETRIES);
+	}
+}
+
+static void ath11k_pci_kick_deferred_resume(struct wiphy *wiphy)
+{
+	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+	struct ath11k *ar = hw ? hw->priv : NULL;
+	struct ath11k_base *ab = ar ? ar->ab : NULL;
+	struct ath11k_pci *ab_pci;
+
+	if (!ab)
+		return;
+	ab_pci = ath11k_pci_priv(ab);
+	if (!READ_ONCE(ab_pci->deferred_resume) ||
+	    READ_ONCE(ab_pci->deferred_resume_running) ||
+	    READ_ONCE(ab_pci->pm_suspending) ||
+	    test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
+		return;
+
+	if (delayed_work_pending(&ab_pci->deferred_resume_work)) {
+		if (!READ_ONCE(ab_pci->deferred_resume_retries))
+			mod_delayed_work(system_unbound_wq,
+					 &ab_pci->deferred_resume_work, 0);
+		return;
+	}
+
+	if (time_before(jiffies, READ_ONCE(ab_pci->deferred_resume_kick_jiffies)))
+		return;
+
+	WRITE_ONCE(ab_pci->deferred_resume_kick_jiffies,
+		   jiffies + msecs_to_jiffies(ATH11K_DEFERRED_RESUME_KICK_MS));
+	WRITE_ONCE(ab_pci->deferred_resume_retries, 0);
+	ath11k_info(ab, "user request kicked deferred RC0 resume\n");
+	queue_delayed_work(system_unbound_wq, &ab_pci->deferred_resume_work, 0);
+}
+
 static void ath11k_pci_deferred_resume_work(struct work_struct *work)
 {
 	struct ath11k_pci *ab_pci = container_of(work, struct ath11k_pci,
-						 deferred_resume_work);
+						 deferred_resume_work.work);
 	struct ath11k_base *ab = ab_pci->ab;
 	struct pci_dev *pdev = ab_pci->pdev;
 	struct ath11k *ar;
 	int ret = 0, i;
 
 	if (!READ_ONCE(ab_pci->deferred_resume) ||
+	    READ_ONCE(ab_pci->pm_suspending) ||
 	    test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
 		return;
+
+	WRITE_ONCE(ab_pci->deferred_resume_running, true);
+	/* Firmware may finish after a timeout. Never start a second MHI
+	 * instance while the first is still waiting for restart_completed.
+	 */
+	if (ab_pci->resume_core_pending)
+		goto resume_core;
+
 
 	if (READ_ONCE(ab_pci->rc_suspended)) {
 		for (i = 0; i < 3; i++) {
@@ -1575,39 +1777,85 @@ static void ath11k_pci_deferred_resume_work(struct work_struct *work)
 				    i + 1, ret);
 			msleep(50);
 		}
-		if (!ret) {
-			WRITE_ONCE(ab_pci->rc_suspended, false);
-			pci_set_power_state(pdev, PCI_D0);
-			if (ab_pci->sys_pci_state)
-				pci_load_saved_state(pdev, ab_pci->sys_pci_state);
-			pci_restore_state(pdev);
-			pci_set_master(pdev);
+		if (ret) {
+			ath11k_err(ab, "RC0 resume failed (%d); keeping BAR0 guarded\n", ret);
+			goto retry;
+		}
+
+		for (i = 0; i < 10; i++) {
+			ret = pci_set_power_state(pdev, PCI_D0);
+			if (!ret)
+				ret = pci_load_saved_state(pdev, ab_pci->sys_pci_state);
+			if (!ret) {
+				pci_restore_state(pdev);
+				pci_set_master(pdev);
+				ret = ath11k_pci_audit_link(pdev, i < 9);
+			}
+			if (!ret)
+				break;
+			msleep(50);
+		}
+		if (ret) {
+			ath11k_err(ab, "RC0 link audit failed (%d); parking RC0 off\n", ret);
+			ret = qcom_pcie_rc_suspend(pdev, true);
+			if (ret)
+				ath11k_err(ab, "RC park failed: %d, BAR0 still blocked\n", ret);
+			goto retry;
+		}
+
+		WRITE_ONCE(ab_pci->rc_suspended, false);
+		clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+	}
+
+	ret = ath11k_core_resume_early(ab);
+	if (ret) {
+		ath11k_warn(ab, "deferred power up failed: %d\n", ret);
+		ath11k_pci_msi_disable(ab_pci);
+		ath11k_pci_aspm_restore(ab_pci);
+		goto park;
+	}
+
+	if (ab_pci->mhi_ctrl && ab_pci->mhi_ctrl->mhi_dev) {
+		ret = device_for_each_child(&ab_pci->mhi_ctrl->mhi_dev->dev, NULL,
+					    ath11k_pci_resume_mhi_child);
+		if (ret) {
+			ath11k_warn(ab, "deferred MHI child resume failed: %d\n", ret);
+			/* Undo the successful HIF start before another cold boot. */
+			ath11k_pci_power_down(ab, true);
+			goto park;
 		}
 	}
 
-	if (!ret) {
-		ret = ath11k_core_resume_early(ab);
-		if (ret)
-			ath11k_warn(ab, "deferred resume_early failed: %d\n", ret);
+	ab_pci->resume_core_pending = true;
+resume_core:
+	ret = ath11k_core_resume(ab);
+	if (ret) {
+		ath11k_warn(ab, "deferred core resume failed: %d\n", ret);
+		goto retry;
 	}
 
-	if (!ret && ab_pci->mhi_ctrl && ab_pci->mhi_ctrl->mhi_dev) {
-		ret = device_for_each_child(&ab_pci->mhi_ctrl->mhi_dev->dev, NULL,
-					    ath11k_pci_resume_mhi_child);
-		if (ret)
-			ath11k_warn(ab, "deferred mhi child resume failed: %d\n", ret);
-	}
-
-	if (!ret) {
-		ret = ath11k_core_resume(ab);
-		if (ret)
-			ath11k_warn(ab, "deferred core_resume failed: %d\n", ret);
-	}
-
+	ab_pci->resume_core_pending = false;
+	WRITE_ONCE(ab_pci->deferred_resume_retries, 0);
 	WRITE_ONCE(ab_pci->deferred_resume, false);
 	ar = ab->num_radios ? ab->pdevs[0].ar : NULL;
-	if (ar && ar->hw && ar->hw->wiphy)
-		wiphy_resume_deferred(ar->hw->wiphy);
+	if (ar && ar->hw && ar->hw->wiphy) {
+		ret = wiphy_resume_deferred(ar->hw->wiphy);
+		if (ret)
+			ath11k_warn(ab, "wiphy resume failed: %d\n", ret);
+	}
+	WRITE_ONCE(ab_pci->deferred_resume_running, false);
+	return;
+
+park:
+	set_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+	synchronize_rcu();
+	WRITE_ONCE(ab_pci->rc_suspended, true);
+	ret = qcom_pcie_rc_suspend(pdev, true);
+	if (ret)
+		ath11k_err(ab, "failed to park RC after power up error: %d\n", ret);
+retry:
+	ath11k_pci_schedule_retry(ab_pci);
+	WRITE_ONCE(ab_pci->deferred_resume_running, false);
 }
 
 static int ath11k_pci_pm_notify(struct notifier_block *nb,
@@ -1619,13 +1867,21 @@ static int ath11k_pci_pm_notify(struct notifier_block *nb,
 	switch (action) {
 	case PM_SUSPEND_PREPARE:
 	case PM_HIBERNATION_PREPARE:
-		flush_work(&ab_pci->deferred_resume_work);
+		WRITE_ONCE(ab_pci->pm_suspending, true);
+		/* A kick racing the flag check must not requeue after the drain. */
+		disable_delayed_work_sync(&ab_pci->deferred_resume_work);
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
+		enable_delayed_work(&ab_pci->deferred_resume_work);
+		WRITE_ONCE(ab_pci->pm_suspending, false);
 		if (READ_ONCE(ab_pci->deferred_resume) &&
-		    !test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
-			queue_work(system_unbound_wq, &ab_pci->deferred_resume_work);
+		    !test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags)) {
+			WRITE_ONCE(ab_pci->deferred_resume_retries, 0);
+			queue_delayed_work(system_unbound_wq,
+					   &ab_pci->deferred_resume_work,
+					   msecs_to_jiffies(ATH11K_DEFERRED_RESUME_DELAY_MS));
+		}
 		break;
 	default:
 		break;
@@ -1668,26 +1924,33 @@ static void ath11k_pci_attach_pm_domain(struct ath11k_pci *ab_pci)
 	if (pdev->dev.pm_domain || (rp && rp->dev.pm_domain))
 		return;
 
+	ab_pci->pm_nb.notifier_call = ath11k_pci_pm_notify;
+	if (register_pm_notifier(&ab_pci->pm_nb)) {
+		dev_warn(&pdev->dev, "PM notifier unavailable, disabling deferred resume\n");
+		return;
+	}
+	ab_pci->pm_nb_registered = true;
 	pdev->dev.pm_domain = &ath11k_pci_pm_domain;
 	if (rp)
 		rp->dev.pm_domain = &ath11k_pci_rp_pm_domain;
 	ab_pci->pm_domain_attached = true;
-
-	ab_pci->pm_nb.notifier_call = ath11k_pci_pm_notify;
-	if (!register_pm_notifier(&ab_pci->pm_nb))
-		ab_pci->pm_nb_registered = true;
 }
 
 static void ath11k_pci_detach_pm_domain(struct ath11k_pci *ab_pci)
 {
+	struct ath11k_base *ab = ab_pci->ab;
 	struct pci_dev *pdev = ab_pci->pdev;
 	struct pci_dev *rp = pdev->bus ? pdev->bus->self : NULL;
+
+	if (ab && ab->num_radios && ab->pdevs[0].ar && ab->pdevs[0].ar->hw &&
+	    ab->pdevs[0].ar->hw->wiphy)
+		WRITE_ONCE(ab->pdevs[0].ar->hw->wiphy->kick_deferred_resume, NULL);
 
 	if (ab_pci->pm_nb_registered) {
 		unregister_pm_notifier(&ab_pci->pm_nb);
 		ab_pci->pm_nb_registered = false;
 	}
-	cancel_work_sync(&ab_pci->deferred_resume_work);
+	disable_delayed_work_sync(&ab_pci->deferred_resume_work);
 	if (pdev->dev.pm_domain == &ath11k_pci_pm_domain)
 		pdev->dev.pm_domain = NULL;
 	if (rp && rp->dev.pm_domain == &ath11k_pci_rp_pm_domain)

@@ -1402,8 +1402,13 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
 
 	lockdep_assert_wiphy(local->hw.wiphy);
 
-	if (local->suspended && READ_ONCE(local->hw.wiphy->defer_resume))
+	if (local->suspended && READ_ONCE(local->hw.wiphy->defer_resume)) {
+		void (*kick)(struct wiphy *) = READ_ONCE(local->hw.wiphy->kick_deferred_resume);
+
+		if (kick)
+			kick(local->hw.wiphy);
 		return -EAGAIN;
+	}
 
 	switch (sdata->vif.type) {
 	case NL80211_IFTYPE_AP_VLAN: {

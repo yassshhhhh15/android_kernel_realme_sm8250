@@ -299,6 +299,13 @@ static int ath11k_mhi_op_read_reg(struct mhi_controller *mhi_cntrl,
 				  void __iomem *addr,
 				  u32 *out)
 {
+	struct ath11k_base *ab = dev_get_drvdata(mhi_cntrl->cntrl_dev);
+
+	guard(rcu)();
+	if (unlikely(ab && test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags))) {
+		*out = 0xffffffffU;
+		return -EIO;
+	}
 	*out = readl(addr);
 
 	return 0;
@@ -308,6 +315,11 @@ static void ath11k_mhi_op_write_reg(struct mhi_controller *mhi_cntrl,
 				    void __iomem *addr,
 				    u32 val)
 {
+	struct ath11k_base *ab = dev_get_drvdata(mhi_cntrl->cntrl_dev);
+
+	guard(rcu)();
+	if (unlikely(ab && test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
+		return;
 	writel(val, addr);
 }
 
@@ -445,6 +457,8 @@ int ath11k_mhi_start(struct ath11k_pci *ab_pci)
 
 	ret = mhi_sync_power_up(ab_pci->mhi_ctrl);
 	if (ret) {
+		/* sync_power_up unwinds the controller, not the prepared context. */
+		mhi_unprepare_after_power_down(ab_pci->mhi_ctrl);
 		ath11k_warn(ab, "failed to power up mhi: %d", ret);
 		return ret;
 	}

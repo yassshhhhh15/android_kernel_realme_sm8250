@@ -6594,6 +6594,7 @@ struct wiphy {
 
 	bool registered;
 	bool defer_resume;
+	void (*kick_deferred_resume)(struct wiphy *wiphy);
 
 	struct dentry *debugfsdir;
 

@@ -96,7 +96,10 @@ static int wiphy_suspend(struct device *dev)
 	struct cfg80211_registered_device *rdev = dev_to_rdev(dev);
 	int ret = 0;
 
+	/* Each resume ages the BSS cache, even when driver resume is deferred. */
 	rdev->suspend_at = ktime_get_boottime_seconds();
+	if (READ_ONCE(rdev->suspended) && READ_ONCE(rdev->wiphy.defer_resume))
+		return 0;
 
 	rtnl_lock();
 	if (!rdev->wiphy.registered)

@@ -1306,7 +1306,7 @@ static int ath11k_core_resume_default(struct ath11k_base *ab)
 		if (ret) {
 			ath11k_warn(ab, "failed to set country code during resume: %d\n",
 				    ret);
-			return ret;
+			goto restore_completion;
 		}
 	}
 
@@ -1315,6 +1315,10 @@ static int ath11k_core_resume_default(struct ath11k_base *ab)
 		ath11k_warn(ab, "failed to start rx pktlog during resume: %d\n",
 			    ret);
 
+restore_completion:
+	/* A retry of post-restart configuration must not wait for a new boot. */
+	if (ret)
+		complete(&ab->restart_completed);
 	return ret;
 }
 
@@ -2631,6 +2635,9 @@ static int ath11k_core_pm_notify(struct notifier_block *nb,
 
 	switch (action) {
 	case PM_SUSPEND_PREPARE:
+		/* A parked controller still needs the original cold resume. */
+		if (test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags))
+			break;
 		ab->actual_pm_policy = ab->pm_policy;
 		break;
 	case PM_HIBERNATION_PREPARE:

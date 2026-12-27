@@ -79,11 +79,16 @@ struct ath11k_pci {
 	bool core_inited;
 	struct pci_saved_state *sys_pci_state;
 	struct notifier_block pm_nb;
-	struct work_struct deferred_resume_work;
+	struct delayed_work deferred_resume_work;
 	bool pm_nb_registered;
 	bool pm_domain_attached;
 	bool rc_suspended;
 	bool deferred_resume;
+	bool deferred_resume_running;
+	bool pm_suspending;
+	bool resume_core_pending;
+	u8 deferred_resume_retries;
+	unsigned long deferred_resume_kick_jiffies;
 };
 
 static inline struct ath11k_pci *ath11k_pci_priv(struct ath11k_base *ab)
