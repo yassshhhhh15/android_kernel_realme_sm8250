@@ -5,6 +5,8 @@
  */
 
 #include <linux/delay.h>
+#include <linux/moduleparam.h>
+#include <linux/of.h>
 
 #include "mac.h"
 
@@ -671,6 +673,22 @@ static int ath11k_wow_set_keepalive(struct ath11k *ar,
 	return 0;
 }
 
+/* QCA6390 can stop answering WoW wakeups after M3 on SM8250 even
+ * with the PCIe link retained in D0. Keep firmware WoW enabled.
+ */
+static bool sm8250_wow_skip_mhi_m3 = true;
+module_param(sm8250_wow_skip_mhi_m3, bool, 0644);
+MODULE_PARM_DESC(sm8250_wow_skip_mhi_m3,
+		 "Skip MHI M3 on SM8250 QCA6390 during WoWLAN (default Y)");
+
+static bool ath11k_wow_use_hif_suspend(struct ath11k_base *ab)
+{
+	return !(ab->hif.bus == ATH11K_BUS_PCI &&
+		 ab->hw_rev == ATH11K_HW_QCA6390_HW20 &&
+		 of_machine_is_compatible("qcom,sm8250") &&
+		 READ_ONCE(sm8250_wow_skip_mhi_m3));
+}
+
 int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan)
 {
@@ -749,12 +767,16 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 	ath11k_hif_irq_disable(ar->ab);
 	ath11k_hif_ce_irq_disable(ar->ab);
 
-	ret = ath11k_hif_suspend(ar->ab);
-	if (ret) {
-		ath11k_warn(ar->ab, "failed to suspend hif: %d\n", ret);
-		ath11k_hif_ce_irq_enable(ar->ab);
-		ath11k_hif_irq_enable(ar->ab);
-		goto wakeup;
+	ar->wow.hif_suspended = false;
+	if (ath11k_wow_use_hif_suspend(ar->ab)) {
+		ret = ath11k_hif_suspend(ar->ab);
+		if (ret) {
+			ath11k_warn(ar->ab, "failed to suspend hif: %d\n", ret);
+			ath11k_hif_ce_irq_enable(ar->ab);
+			ath11k_hif_irq_enable(ar->ab);
+			goto wakeup;
+		}
+		ar->wow.hif_suspended = true;
 	}
 
 	goto exit;
@@ -789,10 +811,14 @@ int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 
 	mutex_lock(&ar->conf_mutex);
 
-	ret = ath11k_hif_resume(ar->ab);
-	if (ret) {
-		ath11k_warn(ar->ab, "failed to resume hif: %d\n", ret);
-		goto exit;
+	/* Pair resume with the completed suspend, even if policy changed. */
+	if (ar->wow.hif_suspended) {
+		ar->wow.hif_suspended = false;
+		ret = ath11k_hif_resume(ar->ab);
+		if (ret) {
+			ath11k_warn(ar->ab, "failed to resume hif: %d\n", ret);
+			goto exit;
+		}
 	}
 
 	ath11k_hif_ce_irq_enable(ar->ab);
