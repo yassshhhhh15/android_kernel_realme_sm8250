@@ -235,14 +235,16 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 
 	oplus_mp2650_kick_wdt();
 
-	/* Do not override MP2650 while SuperVOOC direct-charge holds suspend */
-	if (g_oplus_chg.sv_ing && g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC)
+	/* The MCU owns the handshake input limit and direct-charge suspend. */
+	if (g_oplus_chg.sv_active &&
+	    (!g_oplus_chg.sv_ing || g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC))
 		return;
 
 	if (!t->valid) {
 		/* Fail-safe on stale/implausible gauge telemetry */
 		oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
 		oplus_mp2650_set_fcc_ma(300);
+		oplus_mp2650_enable_charging(false);
 		g_oplus_chg.notify_code = BIT(5);
 		return;
 	}
@@ -282,6 +284,9 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		g_oplus_chg.protocol_type = OPLUS_CHG_SUBTYPE_DEFAULT;
 		g_oplus_chg.fast_chg_type = OPLUS_CHG_SUBTYPE_DEFAULT;
 		oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
+		if (!allow_chg)
+			oplus_mp2650_enable_charging(false);
+		oplus_mp2650_suspend_charger(false);
 		return;
 	}
 
@@ -342,8 +347,11 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	oplus_mp2650_set_vfloat_mv(target_vfloat);
 	oplus_mp2650_set_icl_ma(target_icl);
 	oplus_mp2650_set_fcc_ma(target_fcc);
+	if (!allow_chg)
+		oplus_mp2650_enable_charging(false);
 	oplus_mp2650_suspend_charger(false);
-	oplus_mp2650_enable_charging(allow_chg);
+	if (allow_chg)
+		oplus_mp2650_enable_charging(true);
 }
 
 static void oplus_monitor_work_fn(struct work_struct *work)
