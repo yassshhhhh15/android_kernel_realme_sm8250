@@ -830,6 +830,7 @@ exit:
 
 	writel_relaxed(lo, drv->base + RSC_DRV_CTL_TCS_DATA_LO);
 	writel_relaxed(hi, drv->base + RSC_DRV_CTL_TCS_DATA_HI);
+	mb();
 }
 
 /**
