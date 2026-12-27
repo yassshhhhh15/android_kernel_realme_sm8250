@@ -116,6 +116,9 @@ static int qcom_subsystem_sleep_stats_show(struct seq_file *s, void *unused)
 	struct subsystem_data *subsystem = s->private;
 	struct sleep_stats *stat;
 
+	if (!qcom_smem_item_is_valid(subsystem->smem_item))
+		return 0;
+
 	/* Items are allocated lazily, so lookup pointer each time */
 	stat = qcom_smem_get(subsystem->pid, subsystem->smem_item, NULL);
 	if (IS_ERR(stat))
@@ -295,9 +298,12 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
 	if (!config->subsystem_stats_in_smem)
 		return;
 
-	for (i = 0; i < ARRAY_SIZE(subsystems); i++)
+	for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
+		if (!qcom_smem_item_is_valid(subsystems[i].smem_item))
+			continue;
 		debugfs_create_file(subsystems[i].name, 0400, root, (void *)&subsystems[i],
 				    &qcom_subsystem_sleep_stats_fops);
+	}
 }
 
 static int qcom_stats_probe(struct platform_device *pdev)
@@ -311,6 +317,9 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	config = device_get_match_data(&pdev->dev);
 	if (!config)
 		return -ENODEV;
+
+	if (config->subsystem_stats_in_smem && !qcom_smem_is_available())
+		return -EPROBE_DEFER;
 
 	reg = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
 	if (IS_ERR(reg))

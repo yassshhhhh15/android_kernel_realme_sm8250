@@ -396,6 +396,18 @@ bool qcom_smem_is_available(void)
 }
 EXPORT_SYMBOL_GPL(qcom_smem_is_available);
 
+/**
+ * qcom_smem_item_is_valid() - Check if an SMEM item index is within range
+ * @item:	smem item handle
+ *
+ * Return: true if SMEM is available and @item is below the platform item count.
+ */
+bool qcom_smem_item_is_valid(unsigned int item)
+{
+	return __smem && item < __smem->item_count;
+}
+EXPORT_SYMBOL_GPL(qcom_smem_item_is_valid);
+
 static int qcom_smem_alloc_private(struct qcom_smem *smem,
 				   struct smem_partition *part,
 				   unsigned item,
