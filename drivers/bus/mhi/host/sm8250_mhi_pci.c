@@ -32,19 +32,22 @@
 #define MHI_PCI_DEFAULT_BAR_NUM 0
 
 /* Build identity, printed by probe and exposed via MODULE_VERSION. */
-#define MHI_PCI_BUILD_ID "sm8250-sdx55m-r8-warm-ssr"
+#define MHI_PCI_BUILD_ID "sm8250-sdx55m-r9-m3-retain"
 
 /*
  * System-sleep link handling for the ESOC-managed SDX55M:
  *   sys_link_mode: 0 = upstream (M3 + pci_disable_device, PCI core picks D-state)
- *                  1 = M3 only, keep EP in D0 / link in L1ss
- *                  2 = M3 + D3hot + msm_pcie_pm_control(SUSPEND), mirrors 4.19
- *                      mhi_arch_link_suspend (default)
+ *                  1 = M3 only, keep EP in D0 (default); allow ASPM
+ *                  2 = M3 + D3hot + RC power collapse (opt-in)
+ *
+ * M3 acknowledges MHI quiescence, not permission to assert PERST#.
+ * Short s2idle cycles with RC collapse have triggered MDM2AP_ERRFATAL
+ * even before the AP starts link resume. Keep ESOC power-off separate.
  * On resume failure, mhi_pci_link_recover_work retrains RC2 with bounded backoff
  * and escalates to qcom_esoc standard Warm-SSR if link recovery fails or budget
  * is exhausted.
  */
-static unsigned int sys_link_mode = 2;
+static unsigned int sys_link_mode = 1;
 module_param(sys_link_mode, uint, 0644);
 MODULE_PARM_DESC(sys_link_mode, "System sleep link mode: 0 upstream, 1 M3+D0, 2 M3+RC suspend");
 static unsigned int max_link_recover = 5;
@@ -1070,7 +1073,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
 	{  }
 };
 MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
-MODULE_VERSION("sm8250-sdx55m-r8");
+MODULE_VERSION("sm8250-sdx55m-r9");
 
 enum mhi_pci_device_status {
 	MHI_PCI_DEV_STARTED,
@@ -2999,6 +3002,12 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 	}
 	set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
 
+	if (READ_ONCE(sys_link_mode) == 1) {
+		dev_info_once(dev, "system sleep: MHI M3, retaining PCI D0 and RC link\n");
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return 0;
+	}
+
 	/*
 	 * Cache PCI config space locally. When mhi_pci_pm_domain is attached,
 	 * clear PCI core's state_saved so no core helper attempts config
@@ -3049,8 +3058,15 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 	atomic_inc(&mhi_pdev->recovery_gen);
 	mhi_pci_deadman_reset_baseline(mhi_pdev, false);
 
-	err = mhi_pci_resume_link_and_audit(mhi_pdev, false, true);
-	if (err)
+	/* A retained endpoint never lost its config. Do not replay an old
+	 * boot snapshot (including MSI state) over a live M3 controller.
+	 */
+	if (test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
+	    to_pci_dev(dev)->current_state != PCI_D0)
+		err = mhi_pci_resume_link_and_audit(mhi_pdev, false, true);
+	else
+		err = mhi_pci_audit_link(to_pci_dev(dev), false);
+	if (err || mhi_pci_modem_hw_crashed(mhi_pdev))
 		goto recover;
 
 	err = mhi_pm_resume(mhi_cntrl);
