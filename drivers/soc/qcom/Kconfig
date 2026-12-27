@@ -216,6 +216,15 @@ config QCOM_SMP2P_SLEEPSTATE
 	  Notifies remote subsystems (such as SLPI) of APSS suspend/resume
 	  transitions via the SMP2P sleepstate entry.
 
+config QCOM_RQ_STATS
+	tristate "Qualcomm run-queue stats deferred timer sysfs"
+	depends on SMP && ANDROID_VENDOR_HOOKS
+	help
+	  Exposes /sys/devices/system/cpu/cpu0/rq-stats/def_timer_ms with
+	  sysfs_notify() wakeups driven by the jiffies update vendor hook.
+	  QTI msm_irqbalance polls this node to pace IRQ affinity balancing
+	  across CPUs instead of exiting on startup.
+
 config QCOM_SMSM
 	tristate "Qualcomm Shared Memory State Machine"
 	depends on MAILBOX
