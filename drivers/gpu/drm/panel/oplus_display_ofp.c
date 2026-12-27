@@ -294,6 +294,14 @@ static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 			if (desc->hbm_exit_wait_vblank)
 				oplus_wait_crtc_vblanks(crtc, 1);
 			ret = desc->set_hbm(priv, false);
+			/*
+			 * The preceding vblank aligns the DCS writes, but does
+			 * not latch the restored brightness. Keep the masked
+			 * frame in panel GRAM until the next scan boundary
+			 * before kicking off the first unmasked frame.
+			 */
+			if (!ret && desc->hbm_exit_wait_vblank)
+				oplus_wait_crtc_vblanks(crtc, 1);
 			pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
 				oplus_get_brightness(), want_dim, dim_applied,
 				READ_ONCE(oplus_fp_pressed), ret,
