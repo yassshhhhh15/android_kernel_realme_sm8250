@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#undef TRACE_SYSTEM
+#define TRACE_SYSTEM oplus_sched_assist
+
+#if !defined(_TRACE_OPLUS_SCHED_ASSIST_H) || defined(TRACE_HEADER_MULTI_READ)
+#define _TRACE_OPLUS_SCHED_ASSIST_H
+
+#include <linux/sched.h>
+#include <linux/tracepoint.h>
+#include <linux/types.h>
+
+TRACE_EVENT(oplus_sa_scene,
+	TP_PROTO(u32 input, u32 old_scene, u32 new_scene, int result),
+	TP_ARGS(input, old_scene, new_scene, result),
+
+	TP_STRUCT__entry(
+		__field(pid_t, pid)
+		__field(pid_t, tgid)
+		__field(u32, input)
+		__field(u32, old_scene)
+		__field(u32, new_scene)
+		__field(int, result)
+		__array(char, comm, TASK_COMM_LEN)
+	),
+
+	TP_fast_assign(
+		__entry->pid = task_pid_nr(current);
+		__entry->tgid = task_tgid_nr(current);
+		__entry->input = input;
+		__entry->old_scene = old_scene;
+		__entry->new_scene = new_scene;
+		__entry->result = result;
+		memcpy(__entry->comm, current->comm, TASK_COMM_LEN);
+	),
+
+	TP_printk("comm=%s pid=%d tgid=%d input=0x%x old=0x%x new=0x%x result=%d",
+		  __entry->comm, __entry->pid, __entry->tgid,
+		  __entry->input, __entry->old_scene, __entry->new_scene,
+		  __entry->result)
+);
+
+TRACE_EVENT(oplus_sa_ux,
+	TP_PROTO(bool app, bool write, pid_t tgid, pid_t tid, u32 value, long result),
+	TP_ARGS(app, write, tgid, tid, value, result),
+
+	TP_STRUCT__entry(
+		__field(bool, app)
+		__field(bool, write)
+		__field(pid_t, tgid)
+		__field(pid_t, tid)
+		__field(u32, value)
+		__field(long, result)
+	),
+
+	TP_fast_assign(
+		__entry->app = app;
+		__entry->write = write;
+		__entry->tgid = tgid;
+		__entry->tid = tid;
+		__entry->value = value;
+		__entry->result = result;
+	),
+
+	TP_printk("app=%d write=%d tgid=%d tid=%d value=0x%x result=%ld",
+		  __entry->app, __entry->write, __entry->tgid, __entry->tid,
+		  __entry->value, __entry->result)
+);
+
+TRACE_EVENT(oplus_sa_marker,
+	TP_PROTO(const char *op, pid_t target, u32 value, int result),
+	TP_ARGS(op, target, value, result),
+
+	TP_STRUCT__entry(
+		__string(op, op)
+		__field(pid_t, target)
+		__field(u32, value)
+		__field(int, result)
+	),
+
+	TP_fast_assign(
+		__assign_str(op);
+		__entry->target = target;
+		__entry->value = value;
+		__entry->result = result;
+	),
+
+	TP_printk("op=%s target=%d value=%u result=%d", __get_str(op),
+		  __entry->target, __entry->value, __entry->result)
+);
+
+#endif /* _TRACE_OPLUS_SCHED_ASSIST_H */
+
+#undef TRACE_INCLUDE_PATH
+#define TRACE_INCLUDE_PATH .
+#undef TRACE_INCLUDE_FILE
+#define TRACE_INCLUDE_FILE sa_trace
+#include <trace/define_trace.h>

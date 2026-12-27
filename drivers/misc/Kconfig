@@ -694,6 +694,25 @@ config OPLUS_FEATURE_HANS
 	  Provides the oplus_hans Generic Netlink family (v1) along with
 	  binder, signal, and netfilter hooks for the ColorOS hans daemon.
 
+config OPLUS_SCHED_ASSIST
+	bool "OPLUS scheduler assist interfaces"
+	depends on PROC_FS && ANDROID_VENDOR_OEM_DATA
+	help
+	  Track thread UX labels and application scene hints from the OPLUS
+	  performance service in /proc/oplus_scheduler/sched_assist/.
+	  Trace requests for correlation with system activity. These
+	  interfaces do not change CPU selection or task priority.
+
+config OPLUS_SCHED_ASSIST_KUNIT_TEST
+	tristate "KUnit tests for OPLUS scheduler hints" if !KUNIT_ALL_TESTS
+	depends on KUNIT && OPLUS_SCHED_ASSIST
+	default KUNIT_ALL_TESTS
+	help
+	  Exercise the scene parser, per-thread UX state and thread markers
+	  without changing live tasks or requiring an Android service.
+	  Verify that rejected requests leave the result untouched and
+	  that application hints cannot replace system hints or priorities.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
