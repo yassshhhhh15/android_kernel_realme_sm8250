@@ -92,7 +92,59 @@ struct oplus_psy_bridge {
 	int last_soc;
 };
 
+/* Serialize external users with publication and removal of the bridge. */
+static DEFINE_MUTEX(bridge_lock);
 static struct oplus_psy_bridge *g_bridge;
+
+static bool bridge_pmic_present(struct oplus_psy_bridge *b, u8 *rt_sts)
+{
+	unsigned int val;
+
+	*rt_sts = 0;
+	if (!b || !b->regmap)
+		return false;
+
+	if (!regmap_read(b->regmap, b->usbin_base + PM8150B_USBIN_INT_RT_STS_REG, &val))
+		*rt_sts = val;
+	if (*rt_sts & PM8150B_USBIN_PLUGIN_RT_STS_BIT)
+		return true;
+
+	return !regmap_read(b->regmap, PM8150B_TYPEC_MISC_STATUS_REG, &val) &&
+	       (val & PM8150B_TYPEC_VBUS_DETECT_BIT);
+}
+
+bool oplus_psy_bridge_is_hw_present(void)
+{
+	u8 rt_sts;
+
+	guard(mutex)(&bridge_lock);
+	return !READ_ONCE(g_oplus_chg.otg_active) &&
+	       (bridge_pmic_present(g_bridge, &rt_sts) || oplus_mp2650_is_vin_pg());
+}
+
+void oplus_psy_bridge_kick_refresh(void)
+{
+	guard(mutex)(&bridge_lock);
+	if (g_bridge)
+		mod_delayed_work(system_freezable_wq, &g_bridge->poll_work, 0);
+}
+
+int oplus_psy_bridge_dump_summary(char *buf, size_t len)
+{
+	struct oplus_psy_bridge *b;
+
+	guard(mutex)(&bridge_lock);
+	b = g_bridge;
+	if (!b)
+		return scnprintf(buf, len, "bridge: not bound\n");
+
+	guard(mutex)(&b->lock);
+	return scnprintf(buf, len,
+			 "bridge: present=%d online=%d pc=%d pending=%d usb_type=%d rt=%#x apsd=%#x/%#x vbus=%dmV ibus=%dmA\n",
+			 b->usb_present, b->usb_online, b->pc_online, b->apsd_pending,
+			 b->usb_sub_type, b->usbin_rt_sts, b->apsd_status,
+			 b->apsd_result, b->vbus_mv, b->ibus_ma);
+}
 
 /* ---------------- Dynamic TCPM Source PSY Lookup ---------------- */
 struct tcpm_find_ctx {
@@ -170,12 +222,13 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	struct power_supply *tcpm = NULL;
 	struct oplus_bms_snapshot snap = { };
 	unsigned int regval = 0;
-	u8 apsd_sts = 0, apsd_res = 0, rt_sts = 0, typec_misc = 0;
+	u8 apsd_sts = 0, apsd_res = 0, rt_sts;
 	int tcpm_online = 0, tcpm_utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
-	bool mp_vin_pg = false, usbin_plugin = false, typec_vbus = false;
+	bool mp_vin_pg = false, pmic_present;
 	bool present, online = false, pc_on = false, pending = false;
+	bool otg, hold;
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
@@ -188,13 +241,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 			apsd_sts = regval;
 		if (!regmap_read(b->regmap, b->usbin_base + PM8150B_APSD_RESULT_REG, &regval))
 			apsd_res = regval;
-		if (!regmap_read(b->regmap, b->usbin_base + PM8150B_USBIN_INT_RT_STS_REG, &regval))
-			rt_sts = regval;
-		if (!regmap_read(b->regmap, PM8150B_TYPEC_MISC_STATUS_REG, &regval))
-			typec_misc = regval;
 	}
-	usbin_plugin = !!(rt_sts & PM8150B_USBIN_PLUGIN_RT_STS_BIT);
-	typec_vbus = !!(typec_misc & PM8150B_TYPEC_VBUS_DETECT_BIT);
+	pmic_present = bridge_pmic_present(b, &rt_sts);
 
 	/* 2. Query mainline TCPM source power_supply */
 	tcpm = find_tcpm_psy();
@@ -219,11 +267,10 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	}
 
 	/* 4. Resolve VBUS presence (mask out when OTG 5V boost is active) */
-	present = !g_oplus_chg.otg_active &&
-		  (usbin_plugin || mp_vin_pg || (tcpm_online > 0) ||
-		   typec_vbus || mp_vbus_mv >= 3800 ||
-		   g_oplus_chg.sv_active || g_oplus_chg.sv_ing ||
-		   g_oplus_chg.sv_transition_keep);
+	otg = READ_ONCE(g_oplus_chg.otg_active);
+	hold = !otg && READ_ONCE(g_oplus_chg.sv_transition_keep);
+	present = !otg &&
+		  (pmic_present || mp_vin_pg || tcpm_online > 0 || mp_vbus_mv >= 3800);
 
 	if (!present) {
 		b->plugin_jiffies = 0;
@@ -250,22 +297,19 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	 *    so wall/SuperVOOC chargers never transiently emit PlugType=2 (USB)
 	 *    and pop up the Android USB mode selection dialog.
 	 */
-	if (!present) {
+	if (!present && !hold) {
 		online = false;
 		ptype = POWER_SUPPLY_TYPE_UNKNOWN;
 		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		imax_ma = 0;
 		pc_on = false;
-	} else if (g_oplus_chg.sv_active || g_oplus_chg.sv_ing ||
-		   g_oplus_chg.sv_transition_keep) {
+	} else if (hold || g_oplus_chg.sv_active || g_oplus_chg.sv_ing) {
 		bool is_svooc = (g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC);
 
 		online = true;
 		ptype = POWER_SUPPLY_TYPE_USB_DCP;
 		utype = POWER_SUPPLY_USB_TYPE_DCP;
 		vmax_mv = is_svooc ? 10000 : 5000;
-		if (vbus_mv < vmax_mv)
-			vbus_mv = vmax_mv;
 		imax_ma = (g_oplus_chg.adapter_power_mw > 0 && vmax_mv > 0) ?
 			  (g_oplus_chg.adapter_power_mw * 1000 / vmax_mv) : 6500;
 		pc_on = false;
@@ -338,7 +382,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	oplus_bms_get_cached_snapshot(&snap);
 
 	mutex_lock(&b->lock);
-	if (b->usb_online != online || b->usb_psy_type != ptype ||
+	if (b->usb_present != present || b->usb_online != online ||
+	    b->usb_psy_type != ptype || b->usb_sub_type != utype ||
 	    b->pc_online != pc_on)
 		changed = true;
 
@@ -365,7 +410,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	b->last_soc = soc;
 	mutex_unlock(&b->lock);
 
-	if (changed && (!pending || !present)) {
+	if (changed) {
 		if (b->usb_psy)
 			power_supply_changed(b->usb_psy);
 		if (b->pc_psy)
@@ -695,15 +740,16 @@ static int oplus_psy_bridge_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(b->batt_psy), "failed to register battery psy\n");
 
 	INIT_DELAYED_WORK(&b->poll_work, bridge_poll_work_fn);
+	oplus_psy_bridge_refresh(b);
 	b->psy_nb.notifier_call = bridge_psy_notifier;
 	rc = power_supply_reg_notifier(&b->psy_nb);
 	if (rc)
 		dev_warn(dev, "power_supply_reg_notifier failed: %d\n", rc);
 
 	platform_set_drvdata(pdev, b);
+	mutex_lock(&bridge_lock);
 	g_bridge = b;
-
-	oplus_psy_bridge_refresh(b);
+	mutex_unlock(&bridge_lock);
 	queue_delayed_work(system_freezable_wq, &b->poll_work, msecs_to_jiffies(500));
 
 	dev_info(dev, "SM8250 6.18 charging PSY bridge online (usbin=0x%x present=%d type=%d vbus=%dmV apsd=0x%02x)\n",
@@ -716,10 +762,12 @@ static void oplus_psy_bridge_remove(struct platform_device *pdev)
 {
 	struct oplus_psy_bridge *b = platform_get_drvdata(pdev);
 
-	power_supply_unreg_notifier(&b->psy_nb);
-	cancel_delayed_work_sync(&b->poll_work);
+	mutex_lock(&bridge_lock);
 	if (g_bridge == b)
 		g_bridge = NULL;
+	mutex_unlock(&bridge_lock);
+	power_supply_unreg_notifier(&b->psy_nb);
+	cancel_delayed_work_sync(&b->poll_work);
 }
 
 static const struct of_device_id oplus_psy_bridge_of_match[] = {

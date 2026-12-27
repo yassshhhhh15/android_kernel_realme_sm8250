@@ -152,6 +152,11 @@ void oplus_chg_notify_psy_changed(void);
 void oplus_chg_kick_monitor_now(void);
 void oplus_chg_sync_bms_state(void);
 
+/* PM8150B / TCPM / MP2650 PSY bridge helpers */
+bool oplus_psy_bridge_is_hw_present(void);
+void oplus_psy_bridge_kick_refresh(void);
+int oplus_psy_bridge_dump_summary(char *buf, size_t len);
+
 /* MP2650 API */
 int oplus_mp2650_init(void);
 void oplus_mp2650_exit(void);
