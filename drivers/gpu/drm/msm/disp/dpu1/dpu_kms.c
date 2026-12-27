@@ -11,6 +11,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/iopoll.h>
 #include <linux/of_irq.h>
 #include <linux/delay.h>
 #include <linux/of.h>
@@ -1158,7 +1159,7 @@ static void dpu_kms_quiesce_boot_splash(struct dpu_kms *dpu_kms)
 	 */
 	for (i = 0; i < cat->intf_count; i++) {
 		const struct dpu_intf_cfg *intf = &cat->intf[i];
-		u32 ar, te, sync_cfg, wr_before, wr, prev_wr;
+		u32 ar, te, sync_cfg, wr_before, wr, prev_wr, height, start;
 		int stable = 0;
 
 		if (intf->type != INTF_DSI || intf->len < 0x2c0)
@@ -1169,6 +1170,25 @@ static void dpu_kms_quiesce_boot_splash(struct dpu_kms *dpu_kms)
 			continue;
 
 		wr_before = readl_relaxed(dpu_kms->mmio + intf->base + 0x2b0) & 0xffff;
+		/*
+		 * CMD tearcheck programs both VSYNC_INIT_VAL and START_POS
+		 * with vdisplay. Let the bootloader finish its current frame
+		 * before touching TE. The post-disable poll below still covers
+		 * a new trigger racing the two writes or unknown boot timings.
+		 */
+		height = readl_relaxed(dpu_kms->mmio + intf->base + 0x294) & 0xffff;
+		start = readl_relaxed(dpu_kms->mmio + intf->base + 0x2a0) & 0xffff;
+		if ((ar & BIT(31)) && te && height == start &&
+		    wr_before && wr_before < height) {
+			int ret;
+
+			ret = readl_poll_timeout(dpu_kms->mmio + intf->base + 0x2b0,
+						 wr, !(wr & 0xffff) ||
+						 (wr & 0xffff) >= height, 100, 20000);
+			if (ret)
+				pr_warn("handoff: %s frame still active at %u/%u\n",
+					intf->name, wr & 0xffff, height);
+		}
 		sync_cfg = readl_relaxed(dpu_kms->mmio + intf->base + 0x288);
 		writel_relaxed(sync_cfg & ~BIT(20),
 			       dpu_kms->mmio + intf->base + 0x288);
@@ -1194,8 +1214,8 @@ static void dpu_kms_quiesce_boot_splash(struct dpu_kms *dpu_kms)
 		wmb();
 		if (wr >= 1000 && wr <= 4096)
 			oplus_display_set_boot_splash_height((u16)wr);
-		pr_info("handoff: quiesced boot %s autorefresh (ar=%#x te=%#x wr=%u->%u polls=%d)\n",
-			intf->name, ar, te, wr_before, wr, t);
+		pr_info("handoff: quiesced boot %s autorefresh (ar=%#x te=%#x wr=%u->%u polls=%d init=%u start=%u)\n",
+			intf->name, ar, te, wr_before, wr, t, height, start);
 		quiesced = true;
 	}
 
