@@ -75,7 +75,7 @@ int oplus_chg_read_telemetry_ex(struct oplus_chg_telemetry *t, bool force_sync)
 	memset(&snap, 0, sizeof(snap));
 
 	bms_rc = force_sync ? oplus_bms_sync_refresh(&snap) :
-			      oplus_bms_get_cached_snapshot(&snap);
+			      oplus_bms_poll_snapshot(&snap);
 	if (!bms_rc && snap.valid) {
 		t->bms_ts_ns = snap.timestamp_ns;
 		t->soc = snap.soc;
@@ -481,6 +481,38 @@ static ssize_t chip_soc_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(chip_soc);
 
+static ssize_t battery_soh_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.soh);
+}
+static DEVICE_ATTR_RO(battery_soh);
+
+static ssize_t design_capacity_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.design_mah);
+}
+static DEVICE_ATTR_RO(design_capacity);
+
+static ssize_t smartchg_soh_support_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	return sysfs_emit(buf, "%d\n", !oplus_bms_get_cached_snapshot(&snap) &&
+			  snap.valid && snap.soh > 0);
+}
+static DEVICE_ATTR_RO(smartchg_soh_support);
+
 static ssize_t battery_fcc_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
@@ -594,6 +626,9 @@ static struct attribute *oplus_battery_attrs[] = {
 	&dev_attr_gauge_vbat.attr,
 	&dev_attr_chip_soc.attr,
 	&dev_attr_battery_fcc.attr,
+	&dev_attr_design_capacity.attr,
+	&dev_attr_battery_soh.attr,
+	&dev_attr_smartchg_soh_support.attr,
 	&dev_attr_battery_rm.attr,
 	&dev_attr_battery_cc.attr,
 	&dev_attr_battery_notify_code.attr,

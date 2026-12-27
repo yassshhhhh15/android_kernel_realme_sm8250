@@ -22,6 +22,8 @@ struct oplus_bms_snapshot {
 	int cell_diff_mv;	/* abs(cell1 - cell2), 0 if !cells_valid */
 	int ibatt_ma;		/* mA (positive = charging) */
 	int temp_deci;		/* 0.1 degC */
+	int soh;		/* percent, -1 until sampled */
+	int design_mah;
 	int fcc_uah;
 	int rm_uah;
 	int cycle_count;
@@ -45,6 +47,9 @@ bool oplus_bms_get_allow_reading(void);
  * copy the updated snapshot to @out if non-NULL.
  */
 int oplus_bms_sync_refresh(struct oplus_bms_snapshot *out);
+
+/* Normal monitor polling respects both cache age and MCU bus ownership. */
+int oplus_bms_poll_snapshot(struct oplus_bms_snapshot *out);
 
 /*
  * Return the most recent cached telemetry snapshot without touching I2C.

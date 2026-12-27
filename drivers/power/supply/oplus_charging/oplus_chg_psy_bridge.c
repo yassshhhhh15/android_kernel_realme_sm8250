@@ -539,7 +539,7 @@ static int bridge_batt_get_prop(struct power_supply *psy,
 
 	rc = oplus_bms_get_cached_snapshot(&snap);
 	if (rc || !snap.valid)
-		oplus_bms_sync_refresh(&snap);
+		oplus_bms_poll_snapshot(&snap);
 
 	mutex_lock(&b->lock);
 	switch (psp) {
@@ -590,10 +590,18 @@ static int bridge_batt_get_prop(struct power_supply *psy,
 		val->intval = snap.valid ? snap.temp_deci : 250;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		val->intval = (snap.valid && snap.fcc_uah > 0) ? snap.fcc_uah : 2220000;
+		if (!snap.valid || snap.fcc_uah <= 0) {
+			mutex_unlock(&b->lock);
+			return -ENODATA;
+		}
+		val->intval = snap.fcc_uah;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-		val->intval = 2220000;
+		if (!snap.valid) {
+			mutex_unlock(&b->lock);
+			return -ENODATA;
+		}
+		val->intval = snap.design_mah * 1000;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		val->intval = snap.valid ? snap.rm_uah : 0;
