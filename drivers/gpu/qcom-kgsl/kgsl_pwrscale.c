@@ -223,12 +223,46 @@ void kgsl_pwrscale_governor_enable(struct kgsl_device *device)
  * thereby not recommending anything above the constraint.
  * This function expects the device mutex to be unlocked.
  */
+static int kgsl_devfreq_find_pwrlevel(struct kgsl_pwrctrl *pwr,
+				      unsigned long rec_freq, u32 flags)
+{
+	int exact = -1, floor_lvl = -1, ceil_lvl = -1;
+	int highest = -1, lowest = -1;
+	unsigned int i;
+
+	for (i = 0; i < pwr->num_pwrlevels; i++) {
+		unsigned long f = pwr->pwrlevels[i].gpu_freq;
+
+		if (!f)
+			continue;
+		if (highest < 0 || f > pwr->pwrlevels[highest].gpu_freq)
+			highest = i;
+		if (lowest < 0 || f < pwr->pwrlevels[lowest].gpu_freq)
+			lowest = i;
+		if (f == rec_freq) {
+			exact = i;
+			break;
+		}
+		if (f <= rec_freq &&
+		    (floor_lvl < 0 || f > pwr->pwrlevels[floor_lvl].gpu_freq))
+			floor_lvl = i;
+		if (f >= rec_freq &&
+		    (ceil_lvl < 0 || f < pwr->pwrlevels[ceil_lvl].gpu_freq))
+			ceil_lvl = i;
+	}
+
+	if (exact >= 0)
+		return exact;
+	if (flags & DEVFREQ_FLAG_LEAST_UPPER_BOUND)
+		return floor_lvl >= 0 ? floor_lvl : lowest;
+	return ceil_lvl >= 0 ? ceil_lvl : highest;
+}
+
 static int kgsl_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
 {
 	struct kgsl_device *device = dev_get_drvdata(dev);
 	struct kgsl_pwrctrl *pwr;
 	int level;
-	unsigned int i;
 	unsigned long cur_freq, rec_freq;
 	struct kgsl_pwrscale *pwrscale = &device->pwrscale;
 
@@ -258,13 +292,12 @@ static int kgsl_devfreq_target(struct device *dev, unsigned long *freq, u32 flag
 	cur_freq = kgsl_pwrctrl_active_freq(pwr);
 	level = pwr->active_pwrlevel;
 
-	/* If the governor recommends a new frequency, update it here */
+	/* Map continuous governor recommendations onto the valid GPU table */
 	if (rec_freq != cur_freq) {
-		for (i = 0; i < pwr->num_pwrlevels; i++)
-			if (rec_freq == pwr->pwrlevels[i].gpu_freq) {
-				level = i;
-				break;
-			}
+		int target = kgsl_devfreq_find_pwrlevel(pwr, rec_freq, flags);
+
+		if (target >= 0)
+			level = target;
 		if (level != pwr->active_pwrlevel)
 			kgsl_pwrctrl_pwrlevel_change(device, level);
 	}
