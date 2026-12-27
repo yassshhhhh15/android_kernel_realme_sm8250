@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/cred.h>
+#include <linux/oplus_sa_eas.h>
 #include <linux/sched/task.h>
 #include <linux/sched/signal.h>
 
@@ -49,8 +50,13 @@ static int sa_task_lock(struct task_struct *task)
 	}
 	if (data[SA_EXEC_ID] != task->self_exec_id) {
 		data[SA_IM_STATE] = 0;
-		data[SA_UX_STATE] = 0;
+		WRITE_ONCE(data[SA_UX_STATE], 0);
+#ifdef CONFIG_OPLUS_SCHED_ASSIST_EAS
+		/* Publish both cleared masks before the new exec ID. */
+		smp_store_release(&data[SA_EXEC_ID], task->self_exec_id);
+#else
 		data[SA_EXEC_ID] = task->self_exec_id;
+#endif
 	}
 	return 0;
 }
@@ -75,7 +81,7 @@ long sa_task_ux(struct task_struct *task, bool app, bool write, u32 value)
 	if (write) {
 		ret = sa_ux_update(state, value, app, &state);
 		if (!ret)
-			data[SA_UX_STATE] = state;
+			WRITE_ONCE(data[SA_UX_STATE], state);
 	}
 	sa_task_unlock(task);
 	if (ret)
@@ -104,3 +110,17 @@ int sa_task_im(struct task_struct *task, bool app, bool write, u32 flag, u64 *re
 		*result = lower_32_bits(state) | upper_32_bits(state);
 	return ret;
 }
+
+#ifdef CONFIG_OPLUS_SCHED_ASSIST_EAS
+u32 oplus_sa_system_ux(struct task_struct *task)
+{
+	u64 *data = task->android_oem_data1;
+	/* Pair with reset publication before sampling system UX bits. */
+	u64 exec_id = smp_load_acquire(&data[SA_EXEC_ID]);
+	u32 state = READ_ONCE(data[SA_UX_STATE]);
+
+	if (exec_id != READ_ONCE(task->self_exec_id))
+		return 0;
+	return state & SA_UX_TYPE_MASK;
+}
+#endif

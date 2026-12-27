@@ -21,6 +21,7 @@
  *  Copyright (C) 2007 Red Hat, Inc., Peter Zijlstra
  */
 #include <linux/energy_model.h>
+#include <linux/oplus_sa_eas.h>
 #include <linux/mmap_lock.h>
 #include <linux/hugetlb_inline.h>
 #include <linux/jiffies.h>
@@ -8687,10 +8688,18 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	struct sched_domain *sd;
 	struct perf_domain *pd;
 	struct energy_env eenv;
+	struct oplus_sa_eas obs = { .alternate = -1 };
+	enum oplus_sa_eas_result reason = SA_EAS_NO_PD;
+	bool observe = false;
 
 	sync_entity_load_avg(&p->se);
 
 	rcu_read_lock();
+#ifdef CONFIG_OPLUS_SCHED_ASSIST_EAS
+	/* p->pi_lock stabilizes sched_task_group across sched_move_task(). */
+	if (oplus_sa_eas_enabled())
+		observe = oplus_sa_eas_begin(p, READ_ONCE(task_group(p)->latency_sensitive));
+#endif
 	pd = rcu_dereference(rd->pd);
 	if (!pd)
 		goto unlock;
@@ -8700,6 +8709,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	    cpumask_test_cpu(cpu, p->cpus_ptr) &&
 	    task_fits_cpu(p, cpu)) {
 		rcu_read_unlock();
+		if (observe)
+			oplus_sa_eas_end(p, &obs, SA_EAS_SYNC, cpu);
 		return cpu;
 	}
 
@@ -8710,15 +8721,18 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	sd = rcu_dereference(*this_cpu_ptr(&sd_asym_cpucapacity));
 	while (sd && !cpumask_test_cpu(prev_cpu, sched_domain_span(sd)))
 		sd = sd->parent;
+	reason = SA_EAS_NO_SD;
 	if (!sd)
 		goto unlock;
 
 	target = prev_cpu;
 
 	sync_entity_load_avg(&p->se);
+	reason = SA_EAS_NO_LOAD;
 	if (!task_util_est(p) && p_util_min == 0)
 		goto unlock;
 
+	reason = SA_EAS_UNSTABLE;
 	eenv_task_busy_time(&eenv, p, prev_cpu);
 
 	for (; pd; pd = pd->next) {
@@ -8729,6 +8743,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 		unsigned long cur_delta, base_energy;
 		int max_spare_cap_cpu = -1;
 		int fits, max_fits = -1;
+		int idle_tie = -1;
 
 		cpumask_and(cpus, perf_domain_span(pd), cpu_online_mask);
 
@@ -8798,8 +8813,18 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 				max_spare_cap = cpu_cap;
 				max_spare_cap_cpu = cpu;
 				max_fits = fits;
+				idle_tie = -1;
+			} else if (observe && idle_tie < 0 &&
+				   oplus_sa_eas_tie(fits, max_fits, cpu_cap, max_spare_cap) &&
+				   available_idle_cpu(cpu) &&
+				   !idle_cpu(max_spare_cap_cpu)) {
+				/* Observe only. Never feed the alternate into energy estimation. */
+				idle_tie = cpu;
 			}
 		}
+
+		if (idle_tie >= 0)
+			obs.domains++;
 
 		if (max_spare_cap_cpu < 0 && prev_spare_cap < 0)
 			continue;
@@ -8851,6 +8876,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 
 			best_delta = cur_delta;
 			best_energy_cpu = max_spare_cap_cpu;
+			obs.alternate = idle_tie;
 			best_fits = max_fits;
 			best_actual_cap = cpu_actual_cap;
 		}
@@ -8862,10 +8888,16 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	    ((best_fits < 0) && (best_actual_cap > prev_actual_cap)))
 		target = best_energy_cpu;
 
+	if (observe) {
+		obs.alternate = oplus_sa_eas_alternate(&obs, target, prev_cpu);
+		oplus_sa_eas_end(p, &obs, SA_EAS_COMPLETE, target);
+	}
 	return target;
 
 unlock:
 	rcu_read_unlock();
+	if (observe)
+		oplus_sa_eas_end(p, &obs, reason, target);
 
 	return target;
 }

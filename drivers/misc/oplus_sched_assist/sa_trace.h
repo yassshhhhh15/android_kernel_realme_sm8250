@@ -88,6 +88,30 @@ TRACE_EVENT(oplus_sa_marker,
 		  __entry->target, __entry->value, __entry->result)
 );
 
+#ifdef CONFIG_OPLUS_SCHED_ASSIST_EAS
+TRACE_EVENT(oplus_sa_eas,
+	TP_PROTO(pid_t tid, int target, int alternate, unsigned int domains),
+	TP_ARGS(tid, target, alternate, domains),
+
+	TP_STRUCT__entry(
+		__field(pid_t, tid)
+		__field(int, target)
+		__field(int, alternate)
+		__field(unsigned int, domains)
+	),
+
+	TP_fast_assign(
+		__entry->tid = tid;
+		__entry->target = target;
+		__entry->alternate = alternate;
+		__entry->domains = domains;
+	),
+
+	TP_printk("tid=%d target=%d alternate=%d domains=%u", __entry->tid,
+		  __entry->target, __entry->alternate, __entry->domains)
+);
+#endif
+
 #endif /* _TRACE_OPLUS_SCHED_ASSIST_H */
 
 #undef TRACE_INCLUDE_PATH

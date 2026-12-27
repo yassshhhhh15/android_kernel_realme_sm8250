@@ -703,6 +703,16 @@ config OPLUS_SCHED_ASSIST
 	  Trace requests for correlation with system activity. These
 	  interfaces do not change CPU selection or task priority.
 
+config OPLUS_SCHED_ASSIST_EAS
+	bool "Observe energy-aware wakeup candidates for OPLUS system UX hints"
+	depends on OPLUS_SCHED_ASSIST && SMP && 64BIT && ENERGY_MODEL
+	depends on UCLAMP_TASK_GROUP && DEBUG_FS && JUMP_LABEL
+	help
+	  Provide a default-off debugfs observer for exact spare capacity
+	  ties in EAS. Count domains with idle alternatives separately
+	  from those whose busy CPU wins the final energy comparison.
+	  No candidate is substituted or given priority.
+
 config OPLUS_SCHED_ASSIST_KUNIT_TEST
 	tristate "KUnit tests for OPLUS scheduler hints" if !KUNIT_ALL_TESTS
 	depends on KUNIT && OPLUS_SCHED_ASSIST

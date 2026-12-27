@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/cred.h>
+#include <linux/oplus_sa_eas.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/mutex.h>
@@ -20,6 +21,11 @@
 
 static DEFINE_MUTEX(scene_lock);
 static u32 current_scene;
+
+u32 oplus_sa_scene(void)
+{
+	return READ_ONCE(current_scene);
+}
 
 static int sa_scene_show(struct seq_file *m, void *v)
 {
@@ -58,7 +64,7 @@ static ssize_t sa_scene_write(struct file *file, const char __user *ubuf,
 	mutex_lock(&scene_lock);
 	old_scene = current_scene;
 	if (!ret)
-		current_scene = oplus_sa_scene_transition(old_scene, input);
+		WRITE_ONCE(current_scene, oplus_sa_scene_transition(old_scene, input));
 	trace_oplus_sa_scene(input, old_scene, current_scene, ret);
 	mutex_unlock(&scene_lock);
 
