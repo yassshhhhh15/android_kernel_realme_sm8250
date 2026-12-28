@@ -17,7 +17,7 @@
  * ColorOS turns the display off right before it enters AOD. Time in ms to wait
  * for that before the panel goes to sleep and loses its power, 0 to not wait.
  */
-static unsigned int panel_off_delay_ms;
+static unsigned int panel_off_delay_ms = 400;
 module_param(panel_off_delay_ms, uint, 0644);
 #define PANEL_OFF_DELAY_MAX_MS	1000
 
