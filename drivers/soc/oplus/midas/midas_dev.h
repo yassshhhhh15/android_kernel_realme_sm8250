@@ -41,11 +41,20 @@ struct midas_mmap_data {
         struct cpu_entry cpu_entrys[CPU_MAX];
 };
 
+struct rasm_data {
+	long last_suspend_time;
+	long last_resume_time;
+	long last_resume_boot_time;
+	long last_suspend_millsec_time;
+	long last_resume_millsec_time;
+};
+
 struct midas_dev_info {
         unsigned int version;
         dev_t devno;
         struct cdev cdev;
         struct class *class;
+        struct rasm_data rasm_data;
 };
 
 struct midas_priv_info {
