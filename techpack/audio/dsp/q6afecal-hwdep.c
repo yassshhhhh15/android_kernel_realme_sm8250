@@ -61,14 +61,14 @@ static int q6afecal_hwdep_ioctl_shared(struct snd_hwdep *hw,
 	struct firmware_cal **fw = fw_data->fw;
 	void *data;
 
-	if (!test_bit(fw_user.cal_type, fw_data->cal_bit)) {
-		pr_err("%s: q6afe didn't set this %d!!\n",
-				__func__, fw_user.cal_type);
-		return -EFAULT;
-	}
 	if (fw_user.cal_type >= Q6AFE_MAX_CAL ||
 		fw_user.cal_type < Q6AFE_MIN_CAL) {
 		pr_err("%s: wrong cal type sent %d\n",
+				__func__, fw_user.cal_type);
+		return -EFAULT;
+	}
+	if (!test_bit(fw_user.cal_type, fw_data->cal_bit)) {
+		pr_err("%s: q6afe didn't set this %d!!\n",
 				__func__, fw_user.cal_type);
 		return -EFAULT;
 	}
