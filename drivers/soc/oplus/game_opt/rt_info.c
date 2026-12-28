@@ -229,7 +229,8 @@ static int rt_info_show(struct seq_file *m, void *v)
 		return -ENOMEM;
 	}
 
-	read_lock_irqsave(&rt_info_rwlock, flags);
+	/* This changes the lists of the wakers, too */
+	write_lock_irqsave(&rt_info_rwlock, flags);
 	if (rt_num >= 1) {
 		wakee1_tid = render_thread_info[0].rt_tid;
 		list_for_each_safe(pos, n, &render_thread_info[0].waker_list) {
@@ -263,7 +264,7 @@ static int rt_info_show(struct seq_file *m, void *v)
 			}
 		}
 	}
-	read_unlock_irqrestore(&rt_info_rwlock, flags);
+	write_unlock_irqrestore(&rt_info_rwlock, flags);
 
 	if (num1 > 0) {
 		sort(results1, num1, sizeof(struct rt_waker_info_t), &cmp_task_wake_inc, NULL);
