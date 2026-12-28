@@ -38,6 +38,7 @@
 #define WAIT_GET_DEVICE_MS	100
 #define PER_LOOP_MSEC		500
 #define REBOOT_FLUSH_TIMEOUT_MS	1000
+#define SUSPEND_FLUSH_TIMEOUT_MS 500
 #define SUSPEND_PAUSE_TIMEOUT_MS 2000
 
 #define BUF_SIZE_OF_LINE	2048
@@ -680,6 +681,17 @@ static int oplus_pm_notifier_cb(struct notifier_block *nb,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 	case PM_HIBERNATION_PREPARE:
+		if (atomic_read(&wb_ready) && !atomic_read(&suspend_paused)) {
+			int seq = atomic_inc_return(&force_flush_seq);
+
+			wake_up_interruptible(&wb_wq);
+			rem = wait_event_timeout(flush_done_wq,
+				(atomic_read(&flush_done_seq) - seq) >= 0 ||
+				!atomic_read(&wb_ready),
+				msecs_to_jiffies(SUSPEND_FLUSH_TIMEOUT_MS));
+			if (!rem && atomic_read(&wb_ready))
+				pr_warn_ratelimited(OPRKL_TAG "pre-suspend flush timed out\n");
+		}
 		atomic_set(&suspend_paused, 1);
 		smp_mb__after_atomic();
 		wake_up_interruptible(&wb_wq);
