@@ -358,18 +358,29 @@ static int esoc_msm_restart_handler(struct notifier_block *nb, unsigned long act
 		if (mdm_dbg_stall_notify(ESOC_PRIMARY_REBOOT))
 			return NOTIFY_OK;
 		mutex_lock(&mdm_drv->poff_lock);
+		dev_info(&esoc_clink->dev,
+			 "qcom_esoc: reboot notifier enter (mode=%u crashed=%d)\n",
+			 mdm_drv->mode, atomic_read(&esoc_mdm_crashed));
 		if (mdm_drv->mode == PWR_OFF) {
 			esoc_mdm_log("Reboot notifier: mdm already powered-off\n");
+			dev_info(&esoc_clink->dev,
+				 "qcom_esoc: reboot notifier exit (already PWR_OFF)\n");
 			mutex_unlock(&mdm_drv->poff_lock);
 			return NOTIFY_OK;
+		}
+		if (mdm_drv->mode == IN_DEBUG) {
+			dev_info(&esoc_clink->dev,
+				 "qcom_esoc: reboot notifier clearing IN_DEBUG\n");
+			clink_ops->cmd_exe(ESOC_EXIT_DEBUG, esoc_clink);
 		}
 		mdm_drv->mode = SHUTDOWN;
 		mdm_drv_set_amss_ready(mdm_drv, false);
 		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_DOWN);
 		esoc_mdm_log("Reboot notifier: Notifying esoc of cold reboot\n");
-		dev_dbg(&esoc_clink->dev, "Notifying esoc of cold reboot\n");
 		clink_ops->notify(ESOC_PRIMARY_REBOOT, esoc_clink);
 		mdm_drv->mode = PWR_OFF;
+		dev_info(&esoc_clink->dev,
+			 "qcom_esoc: reboot notifier exit (mode=PWR_OFF)\n");
 		mutex_unlock(&mdm_drv->poff_lock);
 	}
 	return NOTIFY_OK;
@@ -687,16 +698,31 @@ static int mdm_rproc_shutdown(struct rproc *rproc)
 	esoc_mdm_log("Shutdown request from SSR\n");
 
 	mutex_lock(&mdm_drv->poff_lock);
+	dev_info(&esoc_clink->dev,
+		 "qcom_esoc: rproc shutdown enter (mode=%u crashed=%d sys_state=%d)\n",
+		 mdm_drv->mode, atomic_read(&esoc_mdm_crashed), system_state);
 	mdm_drv_set_amss_ready(mdm_drv, false);
 	if (mdm_drv->mode == CRASH || mdm_drv->mode == PEER_CRASH) {
 		unsigned long flags;
-		bool is_silent_hang;
+		unsigned int max_retries = READ_ONCE(esoc_ssr_max_retries);
+		bool is_silent_hang, ssr_active, ssr_latched;
+		bool system_stopping = (system_state == SYSTEM_HALT ||
+					system_state == SYSTEM_POWER_OFF ||
+					system_state == SYSTEM_RESTART);
+		bool skip_debug;
 
 		spin_lock_irqsave(&mdm_drv->ssr_lock, flags);
 		is_silent_hang = mdm_drv->silent_hang_pending;
+		ssr_active = mdm_drv->ssr_in_progress;
+		ssr_latched = mdm_drv->ssr_failed_latched;
 		spin_unlock_irqrestore(&mdm_drv->ssr_lock, flags);
 
-		esoc_mdm_log("Shutdown in crash mode (silent_hang=%d)\n", is_silent_hang);
+		skip_debug = is_silent_hang || system_stopping ||
+			     max_retries == 0 || ssr_latched || !ssr_active;
+
+		esoc_mdm_log("Shutdown in crash mode (silent=%d skip_debug=%d ssr_active=%d max_retries=%u latched=%d sys_state=%d)\n",
+			     is_silent_hang, skip_debug, ssr_active,
+			     max_retries, ssr_latched, system_state);
 
 		/*
 		 * Always block BAR0 MMIO and tear down MHI / suspend PCIe RC2
@@ -706,18 +732,22 @@ static int mdm_rproc_shutdown(struct rproc *rproc)
 		smp_wmb();
 		esoc_client_link_power_off(esoc_clink, ESOC_HOOK_MDM_CRASH);
 
-		if (is_silent_hang) {
+		if (skip_debug) {
 			/*
-			 * Controlled silent-hang recovery: do not fabricate a
-			 * hardware errfatal GPIO or double-queue shutdown
-			 * requests (ESOC_FORCE_PWR_OFF queues ESOC_REQ_SHUTDOWN
-			 * and triggers SPMI warm reset cleanly).
+			 * Skip ESOC_PREPARE_DEBUG (AP2MDM_ERRFATAL=1 / IN_DEBUG)
+			 * when SSR is disabled/latched/inactive, during system
+			 * halt/reboot, or on a silent hang; power off cleanly
+			 * via ESOC_FORCE_PWR_OFF -> PWR_OFF.
 			 */
-			esoc_mdm_log("Silent hang shutdown: executing ESOC_FORCE_PWR_OFF\n");
+			dev_info(&esoc_clink->dev,
+				 "qcom_esoc: crash shutdown -> ESOC_FORCE_PWR_OFF (silent=%d ssr_active=%d max_retries=%u latched=%d sys_state=%d)\n",
+				 is_silent_hang, ssr_active, max_retries,
+				 ssr_latched, system_state);
+			esoc_mdm_log("Crash shutdown: skipping ESOC_PREPARE_DEBUG, executing ESOC_FORCE_PWR_OFF\n");
 			ret = clink_ops->cmd_exe(ESOC_FORCE_PWR_OFF, esoc_clink);
 			if (ret) {
 				dev_err(&esoc_clink->dev,
-					"qcom_esoc: silent hang force power off failed: %d\n",
+					"qcom_esoc: crash force power off failed: %d\n",
 					ret);
 				goto unlock;
 			}
@@ -772,6 +802,9 @@ static int mdm_rproc_shutdown(struct rproc *rproc)
 	esoc_mdm_log("Shutdown completed\n");
 
 unlock:
+	dev_info(&esoc_clink->dev,
+		 "qcom_esoc: rproc shutdown exit (mode=%u ret=%d)\n",
+		 mdm_drv->mode, ret);
 	mutex_unlock(&mdm_drv->poff_lock);
 	return ret;
 }
