@@ -770,6 +770,9 @@ static void qcom_geni_serial_cancel_tx_cmd(struct uart_port *uport)
 {
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
 
+	if (READ_ONCE(port->clk_off))
+		return;
+
 	if (!qcom_geni_serial_main_active(uport))
 		return;
 
@@ -861,6 +864,9 @@ static void qcom_geni_serial_stop_rx_dma(struct uart_port *uport)
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
 	bool done;
 
+	if (READ_ONCE(port->clk_off))
+		return;
+
 	if (!qcom_geni_serial_secondary_active(uport))
 		return;
 
@@ -891,6 +897,9 @@ static void qcom_geni_serial_start_rx_dma(struct uart_port *uport)
 {
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
 	int ret;
+
+	if (READ_ONCE(port->clk_off))
+		return;
 
 	if (qcom_geni_serial_secondary_active(uport))
 		qcom_geni_serial_stop_rx_dma(uport);
