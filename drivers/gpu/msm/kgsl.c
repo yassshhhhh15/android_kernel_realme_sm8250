@@ -2827,6 +2827,9 @@ static int kgsl_setup_useraddr(struct kgsl_device *device,
 {
 	int ret;
 
+	/* The heap of Android apps has tagged pointers */
+	hostptr = untagged_addr(hostptr);
+
 	if (hostptr == 0 || !IS_ALIGNED(hostptr, PAGE_SIZE))
 		return -EINVAL;
 
