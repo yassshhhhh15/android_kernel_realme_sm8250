@@ -708,6 +708,8 @@ int cam_hfi_init(uint8_t event_driven_mode, struct hfi_mem_info *hfi_mem,
 
 	if (g_hfi->hfi_state != HFI_DEINIT) {
 		CAM_ERR(CAM_HFI, "hfi_init: invalid state");
+		mutex_unlock(&hfi_msg_q_mutex);
+		mutex_unlock(&hfi_cmd_q_mutex);
 		return -EINVAL;
 	}
 
