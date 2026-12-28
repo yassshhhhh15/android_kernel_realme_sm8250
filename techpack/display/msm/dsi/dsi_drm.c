@@ -13,6 +13,14 @@
 #include "sde_trace.h"
 #include "sde_dbg.h"
 
+/*
+ * ColorOS turns the display off right before it enters AOD. Time in ms to wait
+ * for that before the panel goes to sleep and loses its power, 0 to not wait.
+ */
+static unsigned int panel_off_delay_ms;
+module_param(panel_off_delay_ms, uint, 0644);
+#define PANEL_OFF_DELAY_MAX_MS	1000
+
 #define to_dsi_bridge(x)     container_of((x), struct dsi_bridge, base)
 #define to_dsi_state(x)      container_of((x), struct dsi_connector_state, base)
 
@@ -181,6 +189,53 @@ static int dsi_bridge_attach(struct drm_bridge *bridge)
 
 }
 
+/* Power off a panel that was only blanked by dsi_bridge_post_disable() */
+static void dsi_bridge_finish_off(struct dsi_bridge *c_bridge)
+{
+	struct dsi_display *display = c_bridge->display;
+	int rc;
+
+	if (display->panel->off_deferred) {
+		/*
+		 * The flags of the last mode switch are still set, and
+		 * dsi_display_prepare() would not set up the host with them.
+		 */
+		mutex_lock(&display->display_lock);
+		display->panel->cur_mode->dsi_mode_flags = 0;
+		mutex_unlock(&display->display_lock);
+
+		/* This powers off the panel if it fails */
+		rc = dsi_display_prepare(display);
+		if (rc) {
+			DSI_ERR("[%d] DSI display prepare failed, rc=%d\n",
+				c_bridge->id, rc);
+		} else {
+			rc = dsi_panel_finish_off(display->panel);
+			if (rc)
+				DSI_ERR("[%d] panel off failed, rc=%d\n",
+					c_bridge->id, rc);
+			(void)dsi_display_unprepare(display);
+		}
+	}
+
+	__pm_relax(c_bridge->off_ws);
+}
+
+static void dsi_bridge_off_work(struct work_struct *work)
+{
+	dsi_bridge_finish_off(container_of(to_delayed_work(work),
+					   struct dsi_bridge, off_work));
+}
+
+static bool dsi_bridge_can_defer_off(struct dsi_bridge *c_bridge)
+{
+	struct dsi_display *display = c_bridge->display;
+
+	return READ_ONCE(panel_off_delay_ms) && c_bridge->off_ws &&
+	       system_state == SYSTEM_RUNNING && !display->poms_pending &&
+	       !display->is_cont_splash_enabled;
+}
+
 static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 {
 	int rc = 0;
@@ -196,6 +251,9 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		return;
 	}
 
+	/* From here on, a blanked panel is either used again or powered off */
+	cancel_delayed_work_sync(&c_bridge->off_work);
+
 	if (bridge->encoder->crtc->state->active_changed)
 		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
@@ -205,6 +263,7 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 	if (rc) {
 		DSI_ERR("[%d] failed to perform a mode set, rc=%d\n",
 		       c_bridge->id, rc);
+		dsi_bridge_finish_off(c_bridge);
 		return;
 	}
 
@@ -221,6 +280,7 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		DSI_ERR("[%d] DSI display prepare failed, rc=%d\n",
 		       c_bridge->id, rc);
 		SDE_ATRACE_END("dsi_display_prepare");
+		__pm_relax(c_bridge->off_ws);
 		return;
 	}
 	SDE_ATRACE_END("dsi_display_prepare");
@@ -233,6 +293,7 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		(void)dsi_display_unprepare(c_bridge->display);
 	}
 	SDE_ATRACE_END("dsi_display_enable");
+	__pm_relax(c_bridge->off_ws);
 
 	rc = dsi_display_splash_res_cleanup(c_bridge->display);
 	if (rc)
@@ -320,24 +381,35 @@ static void dsi_bridge_post_disable(struct drm_bridge *bridge)
 {
 	int rc = 0;
 	struct dsi_bridge *c_bridge = to_dsi_bridge(bridge);
+	struct dsi_panel *panel;
 
 	if (!bridge) {
 		DSI_ERR("Invalid params\n");
 		return;
 	}
+	panel = c_bridge->display->panel;
 
 	SDE_ATRACE_BEGIN("dsi_bridge_post_disable");
 	SDE_ATRACE_BEGIN("dsi_display_disable");
+	panel->defer_off = dsi_bridge_can_defer_off(c_bridge);
 	rc = dsi_display_disable(c_bridge->display);
 	if (rc) {
 		DSI_ERR("[%d] DSI display disable failed, rc=%d\n",
 		       c_bridge->id, rc);
+		panel->defer_off = false;
 		SDE_ATRACE_END("dsi_display_disable");
 		return;
 	}
 	SDE_ATRACE_END("dsi_display_disable");
 
 	rc = dsi_display_unprepare(c_bridge->display);
+	panel->defer_off = false;
+	if (panel->off_deferred) {
+		__pm_stay_awake(c_bridge->off_ws);
+		schedule_delayed_work(&c_bridge->off_work, msecs_to_jiffies(
+				min_t(unsigned int, READ_ONCE(panel_off_delay_ms),
+				      PANEL_OFF_DELAY_MAX_MS)));
+	}
 	if (rc) {
 		DSI_ERR("[%d] DSI display unprepare failed, rc=%d\n",
 		       c_bridge->id, rc);
@@ -1097,6 +1169,8 @@ struct dsi_bridge *dsi_drm_bridge_init(struct dsi_display *display,
 	}
 
 	bridge->display = display;
+	INIT_DELAYED_WORK(&bridge->off_work, dsi_bridge_off_work);
+	bridge->off_ws = wakeup_source_register(NULL, "dsi_panel_off");
 	bridge->base.funcs = &dsi_bridge_ops;
 	bridge->base.encoder = encoder;
 
@@ -1109,6 +1183,7 @@ struct dsi_bridge *dsi_drm_bridge_init(struct dsi_display *display,
 	encoder->bridge = &bridge->base;
 	return bridge;
 error_free_bridge:
+	wakeup_source_unregister(bridge->off_ws);
 	kfree(bridge);
 error:
 	return ERR_PTR(rc);
@@ -1116,8 +1191,12 @@ error:
 
 void dsi_drm_bridge_cleanup(struct dsi_bridge *bridge)
 {
-	if (bridge && bridge->base.encoder)
+	if (!bridge)
+		return;
+
+	if (bridge->base.encoder)
 		bridge->base.encoder->bridge = NULL;
 
+	wakeup_source_unregister(bridge->off_ws);
 	kfree(bridge);
 }

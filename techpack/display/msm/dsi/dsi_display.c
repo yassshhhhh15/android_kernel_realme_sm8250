@@ -6176,6 +6176,10 @@ int dsi_display_drm_bridge_deinit(struct dsi_display *display)
 		return -EINVAL;
 	}
 
+	/* The work takes the lock, too */
+	if (display->bridge)
+		flush_delayed_work(&display->bridge->off_work);
+
 	mutex_lock(&display->display_lock);
 
 	dsi_drm_bridge_cleanup(display->bridge);

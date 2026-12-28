@@ -23,6 +23,9 @@ struct dsi_bridge {
 
 	struct dsi_display *display;
 	struct dsi_display_mode dsi_mode;
+
+	struct delayed_work off_work;
+	struct wakeup_source *off_ws;
 };
 
 /**

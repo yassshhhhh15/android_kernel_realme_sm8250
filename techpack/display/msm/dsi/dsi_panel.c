@@ -5458,6 +5458,76 @@ exit:
 	return rc;
 }
 
+/* Number of commands in the off sequence before the panel enters sleep */
+static u32 dsi_panel_blank_cmd_count(struct dsi_panel_cmd_set *set)
+{
+	const u8 *buf;
+	u32 i;
+
+	for (i = 0; i < set->count; i++) {
+		buf = set->cmds[i].msg.tx_buf;
+		if (buf && set->cmds[i].msg.tx_len == 1 &&
+		    buf[0] == MIPI_DCS_ENTER_SLEEP_MODE)
+			return i;
+	}
+
+	return 0;
+}
+
+static bool dsi_panel_deferred_mode_matches(struct dsi_panel *panel)
+{
+	struct dsi_mode_info *timing = &panel->cur_mode->timing;
+
+	return timing->h_active == panel->deferred_h_active &&
+	       timing->v_active == panel->deferred_v_active &&
+	       timing->refresh_rate == panel->deferred_refresh_rate;
+}
+
+/*
+ * Turn the panel off without entering sleep, so that it can be used again
+ * without a reset. Called with panel_lock.
+ */
+static bool dsi_panel_defer_off(struct dsi_panel *panel)
+{
+	struct dsi_panel_cmd_set *set;
+	u32 count, blank_count;
+	int rc;
+
+	if (!panel->defer_off || !panel->panel_initialized ||
+	    !panel->lp11_init || panel->power_mode != SDE_MODE_DPMS_ON)
+		return false;
+
+	if (panel->panel_mode != DSI_OP_CMD_MODE ||
+	    !dsi_panel_is_type_oled(panel))
+		return false;
+
+#ifdef OPLUS_BUG_STABILITY
+	/* Only a reset clears all of the HBM settings */
+	if (panel->is_hbm_enabled || panel->bl_config.bl_level >
+	    panel->bl_config.brightness_normal_max_level)
+		return false;
+#endif
+
+	set = &panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_OFF];
+	blank_count = dsi_panel_blank_cmd_count(set);
+	if (!blank_count)
+		return false;
+
+	count = set->count;
+	set->count = blank_count;
+	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
+	set->count = count;
+	if (rc)
+		return false;
+
+	panel->deferred_h_active = panel->cur_mode->timing.h_active;
+	panel->deferred_v_active = panel->cur_mode->timing.v_active;
+	panel->deferred_refresh_rate = panel->cur_mode->timing.refresh_rate;
+	panel->off_deferred = true;
+
+	return true;
+}
+
 int dsi_panel_prepare(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -5468,6 +5538,20 @@ int dsi_panel_prepare(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
+
+	if (panel->off_deferred) {
+		if (dsi_panel_deferred_mode_matches(panel))
+			goto error;
+
+		/* The panel is set up for another mode, start from scratch */
+		dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
+		panel->off_deferred = false;
+		rc = dsi_panel_power_off(panel);
+		if (rc)
+			DSI_ERR("[%s] panel power off failed, rc=%d\n",
+			       panel->name, rc);
+	}
+
 #ifdef OPLUS_BUG_STABILITY
 	if (!strcmp(panel->name,"samsung amb655uv01 amoled fhd+ panel with DSC") ||
 		!strcmp(panel->name,"boe nt37800 amoled fhd+ panel with DSC") ||
@@ -5920,6 +6004,11 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	}
 #endif /* OPLUS_FEATURE_ADFR */
 
+	if (panel->off_deferred) {
+		/* Still set up, the backlight update turns it on again */
+		panel->off_deferred = false;
+		DSI_INFO("[%s] skip the panel on commands\n", panel->name);
+	} else
 #if defined(OPLUS_FEATURE_PXLW_IRIS5)
     if (iris_is_chip_supported())
         rc = iris_enable(panel, &(panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_ON]));
@@ -6042,7 +6131,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			dsi_pwr_panel_regulator_mode_set(&panel->power_info,
 				"ibb", REGULATOR_MODE_STANDBY);
 
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
+		if (!dsi_panel_defer_off(panel))
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
 	#ifdef OPLUS_BUG_STABILITY
 		if (!strcmp(panel->oplus_priv.vendor_name,"NT37800")) {
 			if ((panel->power_mode == SDE_MODE_DPMS_LP1 ||
@@ -6130,6 +6220,11 @@ int dsi_panel_post_unprepare(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
+	/* The bridge finishes this later */
+	if (panel->off_deferred && panel->defer_off)
+		goto error;
+
+	panel->off_deferred = false;
 	rc = dsi_panel_power_off(panel);
 	if (rc) {
 		DSI_ERR("[%s] panel power_Off failed, rc=%d\n",
@@ -6138,5 +6233,26 @@ int dsi_panel_post_unprepare(struct dsi_panel *panel)
 	}
 error:
 	mutex_unlock(&panel->panel_lock);
+	return rc;
+}
+
+/*
+ * Put a panel to sleep that was only blanked. The DSI host has to be prepared,
+ * dsi_panel_post_unprepare() cuts the power afterwards.
+ */
+int dsi_panel_finish_off(struct dsi_panel *panel)
+{
+	int rc = 0;
+
+	if (!panel) {
+		DSI_ERR("invalid params\n");
+		return -EINVAL;
+	}
+
+	mutex_lock(&panel->panel_lock);
+	if (panel->off_deferred)
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
+	mutex_unlock(&panel->panel_lock);
+
 	return rc;
 }

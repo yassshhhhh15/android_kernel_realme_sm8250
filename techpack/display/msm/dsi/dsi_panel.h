@@ -308,6 +308,15 @@ struct dsi_panel {
 	atomic_t esd_recovery_pending;
 
 	bool panel_initialized;
+
+	/* the bridge asks to only blank the panel and power it off later */
+	bool defer_off;
+	/* blanked, but still powered and out of sleep */
+	bool off_deferred;
+	u32 deferred_h_active;
+	u32 deferred_v_active;
+	u32 deferred_refresh_rate;
+
 	bool te_using_watchdog_timer;
 	struct dsi_qsync_capabilities qsync_caps;
 
@@ -429,6 +438,8 @@ int dsi_panel_disable(struct dsi_panel *panel);
 int dsi_panel_unprepare(struct dsi_panel *panel);
 
 int dsi_panel_post_unprepare(struct dsi_panel *panel);
+
+int dsi_panel_finish_off(struct dsi_panel *panel);
 
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl);
 
