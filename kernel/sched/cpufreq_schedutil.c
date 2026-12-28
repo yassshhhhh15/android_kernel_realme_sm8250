@@ -200,7 +200,7 @@ static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
 	 */
 
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
-	if (sg_policy->flags & SCHED_CPUFREQ_DEF_FRAMEBOOST)
+	if (sg_policy->flags & (SCHED_CPUFREQ_DEF_FRAMEBOOST | SCHED_CPUFREQ_EARLY_DET))
 		return true;
 #endif
 	delta_ns = time - sg_policy->last_freq_update_time;
@@ -233,7 +233,7 @@ static bool sugov_up_down_rate_limit(struct sugov_policy *sg_policy, u64 time,
 	delta_ns = time - sg_policy->last_freq_update_time;
 
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
-	if (sg_policy->flags & SCHED_CPUFREQ_DEF_FRAMEBOOST)
+	if (sg_policy->flags & (SCHED_CPUFREQ_DEF_FRAMEBOOST | SCHED_CPUFREQ_EARLY_DET))
 		return false;
 #endif
 
