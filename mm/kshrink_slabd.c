@@ -80,6 +80,13 @@ bool wakeup_shrink_slabd(gfp_t gfp_mask, int nid,
 	if (unlikely(!kshrink_slabd_setup))
 		return false;
 
+	/*
+	 * There is only room for one request. Those for other memcgs would get
+	 * lost while kshrink_slabd is busy, and their slabs would not shrink.
+	 */
+	if (memcg && !mem_cgroup_is_root(memcg))
+		return false;
+
 	/* The caller has to free the slab memory itself then */
 	if (file_cache_is_low())
 		return false;
