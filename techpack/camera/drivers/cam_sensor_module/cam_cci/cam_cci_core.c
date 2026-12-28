@@ -11,10 +11,6 @@
 #include "cam_cci_ctrl_interface.h"
 #include "cam_cci_api.h"
 
-static uint32_t cam_cci_retry(struct cci_device *cci_dev,
-	enum cci_i2c_master_t master,
-	enum cci_i2c_queue_t queue);
-
 static int32_t cam_cci_convert_type_to_num_bytes(
 	enum camera_sensor_i2c_type type)
 {

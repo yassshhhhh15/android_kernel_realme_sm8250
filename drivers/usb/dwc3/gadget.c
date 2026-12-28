@@ -838,8 +838,8 @@ static void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep)
 
 	dbg_log_string("START for %s(%d)", dep->name, dep->number);
 	ret = dwc3_stop_active_transfer(dwc, dep->number, true, false);
-    if(ret)
-    	return;
+	if (ret)
+		return;
 
 	if (dep->number == 0) {
 		unsigned int dir;

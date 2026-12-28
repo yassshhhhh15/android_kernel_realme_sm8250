@@ -298,7 +298,7 @@ static const struct file_operations disable_cpufreq_limit_proc_ops = {
 	.llseek		= default_llseek,
 };
 
-int cpufreq_limits_init()
+int cpufreq_limits_init(void)
 {
 	unsigned int cpu;
 

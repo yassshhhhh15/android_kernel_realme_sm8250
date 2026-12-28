@@ -12,6 +12,9 @@
 #define TASK_TRACK_NUM					4
 #define INVALID_PID						(-1)
 
+struct binder_proc;
+struct binder_thread;
+
 enum trace_type {
 	INVALID_TRACE_TYPE = -1,
 	TRACE_RUNNING = 0,	/* returned by ct_state() if unknown */
