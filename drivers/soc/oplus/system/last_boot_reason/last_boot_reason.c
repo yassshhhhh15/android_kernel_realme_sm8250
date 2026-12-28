@@ -183,7 +183,7 @@ static ssize_t last_boot_reason_read(struct file *file, char __user *buf,
     char page[512] = {0};
     int len = 0;
 
-    len = sprintf(&page[len], global_buffer);
+    len = scnprintf(page, sizeof(page), "%s", global_buffer);
     page[511] = '\n';
 
     if(len > *off)
