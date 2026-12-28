@@ -3201,11 +3201,11 @@ int adm_open(int port_id, int path, int rate, int channel_mode, int topology,
 	     int perf_mode, uint16_t bit_width, int app_type, int acdb_id,
 	     int session_type, uint32_t passthr_mode)
 {
-	struct adm_cmd_device_open_v5	open;
-	struct adm_cmd_device_open_v6	open_v6;
-	struct adm_cmd_device_open_v8	open_v8;
-	struct adm_device_endpoint_payload ep1_payload;
-	struct adm_device_endpoint_payload ep2_payload;
+	struct adm_cmd_device_open_v5	open = {0};
+	struct adm_cmd_device_open_v6	open_v6 = {0};
+	struct adm_cmd_device_open_v8	open_v8 = {0};
+	struct adm_device_endpoint_payload ep1_payload = {0};
+	struct adm_device_endpoint_payload ep2_payload = {0};
 	int ep1_payload_size = 0;
 	int ep2_payload_size = 0;
 	int ret = 0;
@@ -3678,6 +3678,12 @@ void adm_copp_mfc_cfg(int port_id, int copp_idx, int dst_sample_rate)
 		mfc_cfg.num_channels, port_idx);
 	if (rc < 0) {
 		pr_err("%s: unable to get channal map\n", __func__);
+		goto fail_cmd;
+	}
+
+	if (mfc_cfg.num_channels > AUDPROC_MFC_OUT_CHANNELS_MAX) {
+		pr_err("%s: invalid number of channels %d\n",
+			__func__, mfc_cfg.num_channels);
 		goto fail_cmd;
 	}
 
