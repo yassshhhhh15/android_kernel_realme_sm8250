@@ -125,9 +125,12 @@ static ssize_t ois_write(struct file *p_file,
 	uint32_t addr =0, value = 0;
 	int result = 0;
 	uint32_t read_data;
+	if (count >= sizeof(data))
+		return -EINVAL;
 	if(puser_buf) {
 		if(copy_from_user(&data, puser_buf, count)){
 			CAM_ERR(CAM_OIS, "copy_from_user failed ,please check input parameter ");
+			return -EFAULT;
 		}
 	}
 
