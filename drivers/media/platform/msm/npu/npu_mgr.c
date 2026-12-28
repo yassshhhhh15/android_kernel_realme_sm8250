@@ -1287,6 +1287,7 @@ static void turn_off_fw_logging(struct npu_device *npu_dev)
 	misc_cmd = npu_alloc_misc_cmd(host_ctx);
 	if (!misc_cmd) {
 		NPU_ERR("Can't allocate misc_cmd\n");
+		mutex_unlock(&host_ctx->lock);
 		return;
 	}
 
