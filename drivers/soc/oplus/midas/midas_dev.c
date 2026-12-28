@@ -61,22 +61,19 @@ static void do_getboottime(struct timeval *tv)
         tv->tv_usec = now.tv_nsec/1000;
 }
 
-struct rasm_data {
-	long last_suspend_time;
-	long last_resume_time;
-	long last_resume_boot_time;
-	long last_suspend_millsec_time;
-	long last_resume_millsec_time;
-};
-
 static int rasm_resume(struct device *dev) {
 	struct timeval resume_time;
 	struct timeval resume_boot_time;
+	struct midas_dev_info *dev_info;
 	struct rasm_data *data;
 	int index = 0;
 	int i;
 
-	data = dev->driver_data;
+	dev_info = dev_get_drvdata(dev);
+	if (!dev_info)
+		return 0;
+
+	data = &dev_info->rasm_data;
 	do_gettimeofday(&resume_time);
 	data->last_resume_time = resume_time.tv_sec;
 	data->last_resume_millsec_time = resume_time.tv_sec * 1000 + resume_time.tv_usec / 1000;
@@ -103,9 +100,14 @@ static int rasm_resume(struct device *dev) {
 
 static int rasm_suspend(struct device *dev) {
 	struct timeval suspend_time;
+	struct midas_dev_info *dev_info;
 	struct rasm_data *data;
 
-	data = dev->driver_data;
+	dev_info = dev_get_drvdata(dev);
+	if (!dev_info)
+		return 0;
+
+	data = &dev_info->rasm_data;
 	do_gettimeofday(&suspend_time);
 	data->last_suspend_time = suspend_time.tv_sec;
 	data->last_suspend_millsec_time = suspend_time.tv_sec * 1000 + suspend_time.tv_usec / 1000;
