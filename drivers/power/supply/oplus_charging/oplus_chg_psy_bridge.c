@@ -27,6 +27,7 @@
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/usb/tcpm.h>
 #include <linux/workqueue.h>
 
 #include "oplus_bms_api.h"
@@ -195,7 +196,7 @@ static int read_psy_int(struct power_supply *psy,
 static int compute_batt_status(struct oplus_psy_bridge *b,
 			       const struct oplus_bms_snapshot *snap)
 {
-	if (!b->usb_online || g_oplus_chg.otg_active)
+	if ((!b->usb_online && !b->pc_online) || g_oplus_chg.otg_active)
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 
 	if (snap && snap->valid) {
@@ -228,7 +229,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
 	bool mp_vin_pg = false, pmic_present;
 	bool present, online = false, pc_on = false, pending = false;
-	bool otg, hold;
+	bool otg, hold, pd_usb = false;
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
@@ -252,6 +253,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_NOW, &tcpm_vnow_uv);
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_MAX, &tcpm_vmax_uv);
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_MAX, &tcpm_imax_ua);
+		pd_usb = tcpm_source_usb_comm_capable(tcpm);
 		power_supply_put(tcpm);
 	}
 
@@ -292,7 +294,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	vmax_mv = tcpm_vmax_uv > 0 ? (tcpm_vmax_uv / 1000) : 5000;
 
 	/*
-	 * 5. Classify charger type: SuperVOOC/VOOC > PD > DCP/QC/OCP > CDP > SDP.
+	 * 5. A PD data connection takes priority even over a pending VOOC handshake.
 	 *    Wait for PM8150B APSD completion before declaring online as USB/SDP
 	 *    so wall/SuperVOOC chargers never transiently emit PlugType=2 (USB)
 	 *    and pop up the Android USB mode selection dialog.
@@ -303,6 +305,14 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		imax_ma = 0;
 		pc_on = false;
+	} else if (present && pd_usb) {
+		/* Report the cable through pc_port only, as for a PD-SDP host. */
+		online = false;
+		pc_on = true;
+		ptype = POWER_SUPPLY_TYPE_USB;
+		utype = POWER_SUPPLY_USB_TYPE_PD;
+		imax_ma = tcpm_imax_ua > 0 ? min(tcpm_imax_ua / 1000, OPLUS_ICL_CDP_MA) :
+			  OPLUS_ICL_SDP_MA;
 	} else if (hold || g_oplus_chg.sv_active || g_oplus_chg.sv_ing) {
 		bool is_svooc = (g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC);
 
@@ -322,6 +332,12 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 			POWER_SUPPLY_USB_TYPE_PD_PPS : POWER_SUPPLY_USB_TYPE_PD;
 		imax_ma = tcpm_imax_ua > 0 ? (tcpm_imax_ua / 1000) : OPLUS_ICL_PD_9V_MA;
 		pc_on = false;
+	} else if (apsd_done && (apsd_res & PM8150B_APSD_FLOAT_BIT) && !apsd_expired) {
+		/* Wait for Type-C negotiation before giving RK826 the data pair. */
+		pending = true;
+		ptype = POWER_SUPPLY_TYPE_UNKNOWN;
+		utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		imax_ma = OPLUS_ICL_SDP_MA;
 	} else if (apsd_done && (apsd_res & (PM8150B_APSD_DCP_BIT | PM8150B_APSD_QC2_BIT |
 					     PM8150B_APSD_QC3_BIT | PM8150B_APSD_FLOAT_BIT |
 					     PM8150B_APSD_OCP_BIT))) {
@@ -384,7 +400,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	mutex_lock(&b->lock);
 	if (b->usb_present != present || b->usb_online != online ||
 	    b->usb_psy_type != ptype || b->usb_sub_type != utype ||
-	    b->pc_online != pc_on)
+	    b->pc_online != pc_on || (pc_on && b->imax_ma != imax_ma))
 		changed = true;
 
 	b->apsd_pending = pending;

@@ -8582,6 +8582,28 @@ static int tcpm_psy_get_prop(struct power_supply *psy,
 	return ret;
 }
 
+/**
+ * tcpm_source_usb_comm_capable() - Check the attached PD source's USB data bit
+ * @psy: referenced TCPM source supply
+ *
+ * Return: true when a local sink has received a USB-capable source PDO.
+ * May sleep. Check during negotiation too, before the contract is explicit.
+ */
+bool tcpm_source_usb_comm_capable(struct power_supply *psy)
+{
+	struct tcpm_port *port;
+
+	if (!psy || psy->desc->get_property != tcpm_psy_get_prop)
+		return false;
+
+	port = power_supply_get_drvdata(psy);
+	guard(mutex)(&port->lock);
+	return port->attached && port->pwr_role == TYPEC_SINK &&
+	       port->pd_capable && port->nr_source_caps &&
+	       (port->source_caps[0] & PDO_FIXED_USB_COMM);
+}
+EXPORT_SYMBOL_GPL(tcpm_source_usb_comm_capable);
+
 static int tcpm_disable_pps_avs(struct tcpm_port *port)
 {
 	int ret = 0;

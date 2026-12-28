@@ -145,6 +145,12 @@ int oplus_chg_read_telemetry_ex(struct oplus_chg_telemetry *t, bool force_sync)
 	if (pc)
 		psy_read_int(pc, POWER_SUPPLY_PROP_ONLINE, &t->pc_port_online);
 
+	if (t->pc_port_online && t->usb_type == POWER_SUPPLY_TYPE_USB &&
+	    !psy_read_int(usb, POWER_SUPPLY_PROP_USB_TYPE, &val) &&
+	    val == POWER_SUPPLY_USB_TYPE_PD &&
+	    !psy_read_int(usb, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		t->pd_usb_icl_ma = min(val / 1000, OPLUS_ICL_CDP_MA);
+
 	if (bms)
 		power_supply_put(bms);
 	if (batt)
@@ -338,7 +344,9 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	}
 
 	/* Input current limit based on verified source type */
-	if (t->pc_port_online || t->usb_type == POWER_SUPPLY_TYPE_USB)
+	if (t->pd_usb_icl_ma > 0)
+		target_icl = t->pd_usb_icl_ma;
+	else if (t->pc_port_online || t->usb_type == POWER_SUPPLY_TYPE_USB)
 		target_icl = OPLUS_ICL_SDP_MA;
 	else if (t->usb_type == POWER_SUPPLY_TYPE_USB_CDP)
 		target_icl = OPLUS_ICL_CDP_MA;
@@ -720,7 +728,7 @@ static DEVICE_ATTR_RO(fast_chg_type);
 static ssize_t online_show(struct device *dev,
 			   struct device_attribute *attr, char *buf)
 {
-	int on = (g_oplus_chg.telem.usb_online ||
+	int on = (g_oplus_chg.telem.usb_online || g_oplus_chg.telem.pc_port_online ||
 		  g_oplus_chg.sv_transition_keep) ? 1 : 0;
 
 	return sysfs_emit(buf, "%d\n", on && !g_oplus_chg.otg_active);

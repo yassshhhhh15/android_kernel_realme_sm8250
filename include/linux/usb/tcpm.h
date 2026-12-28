@@ -173,6 +173,16 @@ struct tcpc_dev {
 };
 
 struct tcpm_port;
+struct power_supply;
+
+#if IS_REACHABLE(CONFIG_TYPEC_TCPM)
+bool tcpm_source_usb_comm_capable(struct power_supply *psy);
+#else
+static inline bool tcpm_source_usb_comm_capable(struct power_supply *psy)
+{
+	return false;
+}
+#endif
 
 struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc);
 void tcpm_unregister_port(struct tcpm_port *port);

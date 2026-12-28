@@ -1103,6 +1103,15 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 		return;
 	}
 
+	/* Data hosts own D+/D- even if PD negotiation finished during VOOC. */
+	if (t->pc_port_online || t->usb_type == POWER_SUPPLY_TYPE_USB ||
+	    t->usb_type == POWER_SUPPLY_TYPE_USB_CDP) {
+		if (rk->switch_mode == OPLUS_SWITCH_VOOC_MODE || g_oplus_chg.sv_transition_keep)
+			rk826_exit_fastchg_locked(rk, "pc_usb", false, false, false, false);
+		mutex_unlock(&rk->proto_lock);
+		return;
+	}
+
 	/*
 	 * During 3s 10V->5V transition hold (4.19 check_charger_out_work),
 	 * ignore transient VBUS dips until the 3s confirmation work fires.
@@ -1136,15 +1145,6 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	rk->unplug_debounce = 0;
 	rk->unplug_since_jiffies = 0;
 
-	/* Keep both SDP and CDP data connections on the AP. */
-	if (t->pc_port_online || t->usb_type == POWER_SUPPLY_TYPE_USB ||
-	    t->usb_type == POWER_SUPPLY_TYPE_USB_CDP) {
-		if (rk->switch_mode == OPLUS_SWITCH_VOOC_MODE)
-			rk826_exit_fastchg_locked(rk, "pc_usb", false, false, false, false);
-		mutex_unlock(&rk->proto_lock);
-		return;
-	}
-
 	/* Already in VOOC/SuperVOOC mode */
 	if (rk->switch_mode == OPLUS_SWITCH_VOOC_MODE) {
 		mutex_unlock(&rk->proto_lock);
@@ -1152,6 +1152,7 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	}
 
 	eligible = !rk->no_handshake && t->valid && t->usb_present && t->usb_online &&
+		   t->usb_vbus_mv < 7500 &&
 		   g_oplus_chg.mp2650_ready && oplus_enable_mp2650_ctrl &&
 		   (!t->cells_valid || (t->vcell_max_mv < OPLUS_VCELL_HARD_OVP_MV &&
 					t->cell_diff_mv < OPLUS_VCELL_MAX_DIFF_MV)) &&

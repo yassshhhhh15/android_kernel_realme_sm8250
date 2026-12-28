@@ -97,6 +97,7 @@ struct oplus_chg_telemetry {
 	int usb_vbus_mv;
 	int usb_ibus_ma;
 	int pc_port_online;
+	int pd_usb_icl_ma;
 };
 
 struct oplus_fastchg_state {
