@@ -461,6 +461,10 @@ int ufsf_query_ioctl(struct ufsf_feature *ufsf, int lun, void __user *buffer,
 
 	buf_len = (ioctl_data->idn == QUERY_DESC_IDN_STRING) ?
 		IOCTL_DEV_CTX_MAX_SIZE : QUERY_DESC_MAX_SIZE;
+	if (ioctl_data->buf_size > buf_len) {
+		ERR_MSG("invalid buf_size %u", ioctl_data->buf_size);
+		return -EINVAL;
+	}
 
 	kernel_buf = kzalloc(buf_len, GFP_KERNEL);
 	if (!kernel_buf) {
