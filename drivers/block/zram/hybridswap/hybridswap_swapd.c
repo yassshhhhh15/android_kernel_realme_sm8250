@@ -1251,7 +1251,15 @@ unsigned long get_nr_zram_total(void)
 #if (defined CONFIG_ZRAM_WRITEBACK) || (defined CONFIG_HYBRIDSWAP_CORE)
 	nr_zram -= swapd_zram->increase_nr_pages;
 #endif
-	return nr_zram;
+	return nr_zram ?: 1;
+}
+
+static inline bool zram_is_full(void)
+{
+	unsigned long nr_used = hybridswap_get_zram_used_pages();
+	unsigned long nr_total = get_nr_zram_total();
+
+	return nr_used >= nr_total;
 }
 
 u64 get_hybridswap_meminfo(const char *type)
@@ -1534,6 +1542,8 @@ static unsigned long swapd_shrink_anon(pg_data_t *pgdat,
 		}
 		if (exit)
 			break;
+		if (zram_is_full())
+			break;
 		reclaim_cycles--;
 	}
 
@@ -1556,6 +1566,9 @@ static void swapd_shrink_node(pg_data_t *pgdat)
 	if (atomic_read(&display_off))
 		return;
 #endif
+
+	if (zram_is_full())
+		return;
 
 	if (high_buffer_is_suitable())
 		return;
