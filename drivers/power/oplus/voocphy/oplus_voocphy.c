@@ -744,16 +744,17 @@ static ssize_t oplus_voocphy_batt_fake_temp_write(struct file *filp,
         const char __user *buff, size_t len, loff_t *data)
 {
 	int batt_fake_temp;
-	char temp[16];
+	char temp[16] = {0};
 
-	if (len > sizeof(temp)) {
+	if (len >= sizeof(temp)) {
 		return -EINVAL;
 	}
 	if (copy_from_user(temp, buff, len)) {
 		voocphy_info("%s error.\n", __func__);
 		return -EFAULT;
 	}
-	sscanf(temp, "%d", &batt_fake_temp);
+	if (sscanf(temp, "%d", &batt_fake_temp) != 1)
+		return -EINVAL;
 	g_voocphy_chip->batt_fake_temp = batt_fake_temp;
 	voocphy_info("batt_fake_temp is %d\n", batt_fake_temp);
 
@@ -765,6 +766,7 @@ static const struct file_operations oplus_voocphy_batt_fake_temp_fops = {
 	.open = oplus_voocphy_batt_fake_temp_open,
 	.write = oplus_voocphy_batt_fake_temp_write,
 	.read = seq_read,
+	.release = single_release,
 };
 #else
 static const struct proc_ops oplus_voocphy_batt_fake_temp_fops = {
@@ -792,16 +794,17 @@ static ssize_t oplus_voocphy_batt_fake_soc_write(struct file *filp,
         const char __user *buff, size_t len, loff_t *data)
 {
 	int batt_fake_soc;
-	char temp[16];
+	char temp[16] = {0};
 
-	if (len > sizeof(temp)) {
+	if (len >= sizeof(temp)) {
 		return -EINVAL;
 	}
 	if (copy_from_user(temp, buff, len)) {
 		voocphy_info("voocphy_batt_fake_soc_write error.\n");
 		return -EFAULT;
 	}
-	sscanf(temp, "%d", &batt_fake_soc);
+	if (sscanf(temp, "%d", &batt_fake_soc) != 1)
+		return -EINVAL;
 	g_voocphy_chip->batt_fake_soc = batt_fake_soc;
 	voocphy_info("batt_fake_soc is %d\n", batt_fake_soc);
 
@@ -813,6 +816,7 @@ static const struct file_operations oplus_voocphy_batt_fake_soc_fops = {
 	.open = oplus_voocphy_batt_fake_soc_open,
 	.write = oplus_voocphy_batt_fake_soc_write,
 	.read = seq_read,
+	.release = single_release,
 };
 #else
 static const struct proc_ops oplus_voocphy_batt_fake_soc_fops = {
@@ -838,16 +842,17 @@ static int oplus_voocphy_loglevel_open(struct inode *inode, struct file *file)
 static ssize_t oplus_voocphy_loglevel_write(struct file *filp,
         const char __user *buff, size_t len, loff_t *data)
 {
-	char temp[16];
+	char temp[16] = {0};
 
-	if (len > sizeof(temp)) {
+	if (len >= sizeof(temp)) {
 		return -EINVAL;
 	}
 	if (copy_from_user(temp, buff, len)) {
 		voocphy_info("voocphy_loglevel_write error.\n");
 		return -EFAULT;
 	}
-	sscanf(temp, "%d", &voocphy_log_level);
+	if (sscanf(temp, "%d", &voocphy_log_level) != 1)
+		return -EINVAL;
 	voocphy_info("voocphy_log_level is %d\n", voocphy_log_level);
 
 	return len;
@@ -858,6 +863,7 @@ static const struct file_operations oplus_voocphy_loglevel_fops = {
 	.open = oplus_voocphy_loglevel_open,
 	.write = oplus_voocphy_loglevel_write,
 	.read = seq_read,
+	.release = single_release,
 };
 #else
 static const struct proc_ops oplus_voocphy_loglevel_fops = {

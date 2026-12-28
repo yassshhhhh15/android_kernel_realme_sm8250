@@ -3187,16 +3187,17 @@ static int charging_limit_time_open(struct inode *inode, struct file *file)
 static ssize_t charging_limit_time_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
 {
 	int limit_time;
-	char temp[16];
+	char temp[16] = {0};
 
-	if (len > sizeof(temp)) {
+	if (len >= sizeof(temp)) {
 		return -EINVAL;
 	}
 	if (copy_from_user(temp, buff, len)) {
 		pr_err("charging_limit_time_write error.\n");
 		return -EFAULT;
 	}
-	sscanf(temp, "%d", &limit_time);
+	if (sscanf(temp, "%d", &limit_time) != 1)
+		return -EINVAL;
 	if (g_charger_chip) {
 		g_charger_chip->limits.max_chg_time_sec = limit_time;
 		printk(KERN_EMERG "charging_feature:max_chg_time_sec = %d\n", g_charger_chip->limits.max_chg_time_sec);
@@ -3209,6 +3210,7 @@ static const struct file_operations charging_limit_time_fops = {
 	.open = charging_limit_time_open,
 	.write = charging_limit_time_write,
 	.read = seq_read,
+	.release = single_release,
 };
 #else
 static const struct proc_ops charging_limit_time_fops = {
@@ -3236,16 +3238,17 @@ static int charging_limit_current_open(struct inode *inode, struct file *file)
 static ssize_t charging_limit_current_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
 {
 	int limit_current;
-	char temp[16];
+	char temp[16] = {0};
 
-	if (len > sizeof(temp)) {
+	if (len >= sizeof(temp)) {
 		return -EINVAL;
 	}
 	if (copy_from_user(temp, buff, len)) {
 		pr_err("charging_limit_current_write error.\n");
 		return -EFAULT;
 	}
-	sscanf(temp, "%d", &limit_current);
+	if (sscanf(temp, "%d", &limit_current) != 1)
+		return -EINVAL;
 	if (g_charger_chip) {
 		g_charger_chip->limits.input_current_led_ma_high = limit_current;
 		g_charger_chip->limits.input_current_led_ma_warm = limit_current;
