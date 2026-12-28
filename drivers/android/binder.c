@@ -7225,9 +7225,9 @@ static bool hans_has_urgent_work_ilocked(struct list_head *list)
 	list_for_each_entry(w, list, entry) {
 		switch (w->type) {
 		case BINDER_WORK_TRANSACTION:
-			/* nobody waits for a oneway call */
+			/* nobody waits for a oneway call, or after a reply */
 			t = container_of(w, struct binder_transaction, work);
-			if (!(t->flags & TF_ONE_WAY))
+			if (!(t->flags & TF_ONE_WAY) && t->need_reply)
 				return true;
 			break;
 		case BINDER_WORK_TRANSACTION_COMPLETE:
