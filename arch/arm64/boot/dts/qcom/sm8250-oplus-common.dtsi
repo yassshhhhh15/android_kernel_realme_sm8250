@@ -1095,6 +1095,8 @@
 &pcie0_phy {
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
+	/* RC0 (QCA6390 Gen2) uses 19.2 MHz refgen (bi_tcxo_ao) to avoid holding gpll0/bi_tcxo */
+	assigned-clock-rates = <19200000>;
 	status = "okay";
 };
 

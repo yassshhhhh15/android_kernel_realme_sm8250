@@ -3164,6 +3164,9 @@ struct qmp_pcie {
 	struct clk_bulk_data *clks;
 	struct clk_bulk_data pipe_clks[2];
 	int num_pipe_clks;
+	struct clk *refgen_clk;
+	bool refgen_wants_100m;
+	bool refgen_voted_100m;
 
 	struct reset_control_bulk_data *resets;
 	struct reset_control *nocsr_reset;
@@ -4489,6 +4492,56 @@ static void qmp_pcie_init_registers(struct qmp_pcie *qmp, const struct qmp_phy_c
 	qmp_configure(qmp->dev, ln_shrd, tbls->ln_shrd, tbls->ln_shrd_num);
 }
 
+#define QMP_REFGEN_RATE_19P2M	19200000UL
+#define QMP_REFGEN_RATE_100M	100000000UL
+
+static DEFINE_MUTEX(qmp_refgen_lock);
+static unsigned int qmp_refgen_100m_votes;
+
+static int qmp_pcie_refgen_vote(struct qmp_pcie *qmp, bool enable)
+{
+	int ret = 0;
+
+	if (!qmp->refgen_clk || !qmp->refgen_wants_100m)
+		return 0;
+
+	mutex_lock(&qmp_refgen_lock);
+	if (enable) {
+		if (!qmp->refgen_voted_100m) {
+			if (qmp_refgen_100m_votes == 0) {
+				ret = clk_set_rate(qmp->refgen_clk, QMP_REFGEN_RATE_100M);
+				if (ret) {
+					dev_warn(qmp->dev,
+						 "failed to raise shared refgen clk to 100 MHz: %d\n",
+						 ret);
+					goto out;
+				}
+			}
+			qmp_refgen_100m_votes++;
+			qmp->refgen_voted_100m = true;
+		}
+	} else {
+		if (qmp->refgen_voted_100m) {
+			if (qmp_refgen_100m_votes == 1) {
+				ret = clk_set_rate(qmp->refgen_clk, QMP_REFGEN_RATE_19P2M);
+				if (ret) {
+					dev_warn(qmp->dev,
+						 "failed to lower shared refgen clk to 19.2 MHz: %d\n",
+						 ret);
+					goto out;
+				}
+			}
+			if (qmp_refgen_100m_votes)
+				qmp_refgen_100m_votes--;
+			qmp->refgen_voted_100m = false;
+		}
+	}
+
+out:
+	mutex_unlock(&qmp_refgen_lock);
+	return ret;
+}
+
 static int qmp_pcie_init(struct phy *phy)
 {
 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
@@ -4548,9 +4601,15 @@ static int qmp_pcie_init(struct phy *phy)
 		}
 	}
 
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(qmp_pciephy_clk_l), qmp->clks);
+	ret = qmp_pcie_refgen_vote(qmp, true);
 	if (ret)
 		goto err_assert_reset;
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(qmp_pciephy_clk_l), qmp->clks);
+	if (ret) {
+		qmp_pcie_refgen_vote(qmp, false);
+		goto err_assert_reset;
+	}
 
 	return 0;
 
@@ -4574,6 +4633,7 @@ static int qmp_pcie_exit(struct phy *phy)
 		reset_control_bulk_assert(cfg->num_resets, qmp->resets);
 
 	clk_bulk_disable_unprepare(ARRAY_SIZE(qmp_pciephy_clk_l), qmp->clks);
+	qmp_pcie_refgen_vote(qmp, false);
 
 	regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
 
@@ -4787,7 +4847,25 @@ static int qmp_pcie_clk_init(struct qmp_pcie *qmp)
 	for (i = 0; i < num; i++)
 		qmp->clks[i].id = qmp_pciephy_clk_l[i];
 
-	return devm_clk_bulk_get_optional(dev, num, qmp->clks);
+	{
+		int ret = devm_clk_bulk_get_optional(dev, num, qmp->clks);
+		u32 assigned_rate = 0;
+
+		if (ret)
+			return ret;
+		for (i = 0; i < num; i++) {
+			if (!strcmp(qmp->clks[i].id, "refgen")) {
+				qmp->refgen_clk = qmp->clks[i].clk;
+				break;
+			}
+		}
+		if (qmp->refgen_clk &&
+		    !of_property_read_u32(dev->of_node, "assigned-clock-rates",
+					  &assigned_rate) &&
+		    assigned_rate > QMP_REFGEN_RATE_19P2M)
+			qmp->refgen_wants_100m = true;
+		return 0;
+	}
 }
 
 static void phy_clk_release_provider(void *res)
