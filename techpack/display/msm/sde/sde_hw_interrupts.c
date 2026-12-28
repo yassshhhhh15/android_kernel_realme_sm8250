@@ -829,6 +829,12 @@ static void sde_hw_intr_get_interrupt_statuses(struct sde_hw_intr *intr)
 
 	spin_lock_irqsave(&intr->irq_lock, irq_flags);
 	for (i = 0; i < intr->sde_irq_size; i++) {
+		/* Skip the interrupts which are not enabled */
+		if (!intr->cache_irq_mask[i]) {
+			intr->save_irq_status[i] = 0;
+			continue;
+		}
+
 		/* Read interrupt status */
 		intr->save_irq_status[i] = SDE_REG_READ(&intr->hw,
 				intr->sde_irq_tbl[i].status_off);
