@@ -865,6 +865,7 @@ static int delete_log_upload(const char *pkgname, uid_t uid,
 			pr_err("ACM: Failed to get path for dmd! err = %d\n", err);
 		}
 	}
+	dput(parent);
 
 	/*
 	 * Data in new_dmd_list will be uploaded to unrmd by acm_logging_task, and
@@ -1058,22 +1059,22 @@ static int inquiry_create_nomedia_policy(struct dentry *dentry)
 	char *buffer = NULL;
 	char *dentry_path = NULL;
 	struct dentry *parent = dget_parent(dentry);
+	struct dentry *parent2 = dget_parent(parent);
+	struct dentry *parent3 = dget_parent(parent2);
 
 	buffer = kzalloc(ACM_PATH_MAX, GFP_KERNEL);
-	if (!buffer) {
-		return CRT_ALLOWED;
-	}
+	if (!buffer)
+		goto out;
 
 	dentry_path = dentry_path_raw(parent, buffer, ACM_PATH_MAX);
 	if (IS_ERR(dentry_path)) {
-		kfree(buffer);
-		pr_err("ACM: Failed to get path! err = %lu\n", PTR_ERR(dentry_path));
-		return CRT_ALLOWED;
+		pr_err("ACM: Failed to get path! err = %ld\n", PTR_ERR(dentry_path));
+		goto out;
 	}
 
-	if (IS_ROOT(dget_parent(parent))) {
-		kfree(buffer);
-		return CRT_NOT_ALLOWED;
+	if (IS_ROOT(parent2)) {
+		ret = CRT_NOT_ALLOWED;
+		goto out;
 	}
 
 	spin_lock(&acm_nomediadir_list.spinlock);
@@ -1082,7 +1083,7 @@ static int inquiry_create_nomedia_policy(struct dentry *dentry)
 			if (strncasecmp(dentry_path + (strlen(dentry_path) - strlen(dir_node->afnd.dir)),
 				dir_node->afnd.dir, strlen(dir_node->afnd.dir)) == 0) {
 				if (strstr(dir_node->afnd.dir, "/") == NULL) {
-					if (IS_ROOT(dget_parent(dget_parent(parent)))) {
+					if (IS_ROOT(parent3)) {
 						ret = CRT_NOT_ALLOWED;
 						break;
 					}
@@ -1094,7 +1095,11 @@ static int inquiry_create_nomedia_policy(struct dentry *dentry)
 		}
 	}
 	spin_unlock(&acm_nomediadir_list.spinlock);
+out:
 	kfree(buffer);
+	dput(parent3);
+	dput(parent2);
+	dput(parent);
 	return ret;
 }
 
