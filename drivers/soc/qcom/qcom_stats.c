@@ -4,14 +4,21 @@
  * Copyright (c) 2022-2025, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/cpu_pm.h>
 #include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/io.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/percpu.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <linux/suspend.h>
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
@@ -37,6 +44,23 @@
 #define DDR_STATS_LPM_NAME(data)	FIELD_GET(GENMASK(7, 0), data)
 #define DDR_STATS_TYPE(data)		FIELD_GET(GENMASK(15, 8), data)
 #define DDR_STATS_FREQ(data)		FIELD_GET(GENMASK(31, 16), data)
+
+/* APSS RPMh master stats hardware profiling register bank (read-only) */
+#define APSS_UNIT_DIST			0x14
+#define APSS_REG_VALID			0x0
+#define APSS_REG_DATA_LO		0x4
+#define APSS_REG_DATA_HI		0x8
+#define APSS_UNIT_ADDR(reg, u)		((reg) + (APSS_UNIT_DIST * (u)))
+
+enum apss_profile_unit {
+	APSS_POWER_DOWN_START = 0,
+	APSS_POWER_UP_END = 1,
+	APSS_POWER_DOWN_END = 2,
+	APSS_POWER_UP_START = 3,
+	APSS_NUM_UNITS = 4,
+};
+
+#define APSS_STATS_MIN_SIZE		(APSS_NUM_UNITS * APSS_UNIT_DIST)
 
 static struct qmp *qcom_stats_qmp;
 
@@ -225,9 +249,252 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 	return 0;
 }
 
+struct apss_hw_unit_val {
+	u32 valid;
+	u64 value;
+};
+
+struct qcom_apss_hw_stats {
+	void __iomem *base;
+	phys_addr_t phys;
+	raw_spinlock_t lock;
+	struct sleep_stats stats;
+	struct apss_hw_unit_val last_suspend_raw[APSS_NUM_UNITS];
+	u64 suspend_samples;
+	atomic_t cpus_in_pm;
+	struct notifier_block cpu_pm_nb;
+	struct notifier_block pm_nb;
+	bool cpu_pm_registered;
+	bool pm_registered;
+};
+
+struct qcom_stats_ctx {
+	struct dentry *root;
+	struct qcom_apss_hw_stats *apss_hw;
+};
+
+static DEFINE_PER_CPU(bool, apss_cpu_entered_pm);
+
+static void qcom_apss_hw_read_unit(struct qcom_apss_hw_stats *hw,
+				   unsigned int unit,
+				   struct apss_hw_unit_val *out)
+{
+	u32 lo, hi;
+
+	out->valid = readl_relaxed(hw->base + APSS_UNIT_ADDR(APSS_REG_VALID, unit));
+	lo = readl_relaxed(hw->base + APSS_UNIT_ADDR(APSS_REG_DATA_LO, unit));
+	hi = readl_relaxed(hw->base + APSS_UNIT_ADDR(APSS_REG_DATA_HI, unit));
+	out->value = ((u64)hi << 32) | lo;
+}
+
+static void qcom_apss_hw_sample_locked(struct qcom_apss_hw_stats *hw,
+				       struct apss_hw_unit_val raw_out[APSS_NUM_UNITS],
+				       bool record_suspend)
+{
+	struct apss_hw_unit_val raw[APSS_NUM_UNITS];
+	struct apss_hw_unit_val pd_end, pu_start;
+	unsigned int i;
+
+	for (i = 0; i < APSS_NUM_UNITS; i++)
+		qcom_apss_hw_read_unit(hw, i, &raw[i]);
+
+	if (record_suspend) {
+		memcpy(hw->last_suspend_raw, raw, sizeof(raw));
+		hw->suspend_samples++;
+	}
+	if (raw_out)
+		memcpy(raw_out, raw, sizeof(raw));
+
+	pd_end = raw[APSS_POWER_DOWN_END];
+	pu_start = raw[APSS_POWER_UP_START];
+	if (!(pd_end.valid & BIT(0)) || !(pu_start.valid & BIT(0)))
+		return;
+	if (pu_start.value <= pd_end.value)
+		return;
+
+	if (pd_end.value != hw->stats.last_entered_at ||
+	    pu_start.value != hw->stats.last_exited_at) {
+		hw->stats.count++;
+		hw->stats.last_entered_at = pd_end.value;
+		hw->stats.last_exited_at = pu_start.value;
+		hw->stats.accumulated += pu_start.value - pd_end.value;
+	}
+}
+
+static void qcom_apss_hw_sample(struct qcom_apss_hw_stats *hw, bool record_suspend)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&hw->lock, flags);
+	qcom_apss_hw_sample_locked(hw, NULL, record_suspend);
+	raw_spin_unlock_irqrestore(&hw->lock, flags);
+}
+
+static int qcom_apss_cpu_pm_cb(struct notifier_block *nb, unsigned long action,
+			       void *unused)
+{
+	struct qcom_apss_hw_stats *hw =
+		container_of(nb, struct qcom_apss_hw_stats, cpu_pm_nb);
+
+	switch (action) {
+	case CPU_PM_ENTER:
+		if (!__this_cpu_read(apss_cpu_entered_pm)) {
+			__this_cpu_write(apss_cpu_entered_pm, true);
+			atomic_inc(&hw->cpus_in_pm);
+		}
+		break;
+	case CPU_PM_ENTER_FAILED:
+		if (__this_cpu_read(apss_cpu_entered_pm)) {
+			__this_cpu_write(apss_cpu_entered_pm, false);
+			atomic_dec(&hw->cpus_in_pm);
+		}
+		break;
+	case CPU_PM_EXIT:
+		if (__this_cpu_read(apss_cpu_entered_pm)) {
+			int prev = atomic_fetch_sub(1, &hw->cpus_in_pm);
+
+			__this_cpu_write(apss_cpu_entered_pm, false);
+			if (prev >= num_online_cpus())
+				qcom_apss_hw_sample(hw, false);
+		}
+		break;
+	default:
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+static int qcom_apss_pm_cb(struct notifier_block *nb, unsigned long event,
+			   void *unused)
+{
+	struct qcom_apss_hw_stats *hw =
+		container_of(nb, struct qcom_apss_hw_stats, pm_nb);
+
+	if (event == PM_POST_SUSPEND)
+		qcom_apss_hw_sample(hw, true);
+
+	return NOTIFY_DONE;
+}
+
 DEFINE_SHOW_ATTRIBUTE(qcom_soc_sleep_stats);
 DEFINE_SHOW_ATTRIBUTE(qcom_subsystem_sleep_stats);
+static void qcom_apss_hw_print_units(struct seq_file *s,
+				     const struct apss_hw_unit_val raw[APSS_NUM_UNITS],
+				     u64 freq)
+{
+	const struct apss_hw_unit_val *pd_start = &raw[APSS_POWER_DOWN_START];
+	const struct apss_hw_unit_val *pu_end = &raw[APSS_POWER_UP_END];
+	const struct apss_hw_unit_val *pd_end = &raw[APSS_POWER_DOWN_END];
+	const struct apss_hw_unit_val *pu_start = &raw[APSS_POWER_UP_START];
+
+	seq_printf(s, "  pd_start : valid=0x%x val=%llu\n",
+		   pd_start->valid, pd_start->value);
+	seq_printf(s, "  pd_end   : valid=0x%x val=%llu\n",
+		   pd_end->valid, pd_end->value);
+	seq_printf(s, "  pu_start : valid=0x%x val=%llu\n",
+		   pu_start->valid, pu_start->value);
+	seq_printf(s, "  pu_end   : valid=0x%x val=%llu\n",
+		   pu_end->valid, pu_end->value);
+	if (pu_end->value > pd_start->value)
+		seq_printf(s, "  total_span_us   : %llu\n",
+			   div64_u64((pu_end->value - pd_start->value) * 1000000ULL, freq));
+	if ((pd_end->valid & BIT(0)) && (pu_start->valid & BIT(0)) &&
+	    pu_start->value > pd_end->value)
+		seq_printf(s, "  collapse_us     : %llu\n",
+			   div64_u64((pu_start->value - pd_end->value) * 1000000ULL, freq));
+}
+
+static int qcom_apss_hw_stats_show(struct seq_file *s, void *unused)
+{
+	struct qcom_apss_hw_stats *hw = s->private;
+	struct sleep_stats snap;
+	struct apss_hw_unit_val live_raw[APSS_NUM_UNITS];
+	struct apss_hw_unit_val susp_raw[APSS_NUM_UNITS];
+	u64 susp_samples;
+	u64 freq = arch_timer_get_rate() ?: 19200000ULL;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&hw->lock, flags);
+	qcom_apss_hw_sample_locked(hw, live_raw, false);
+	snap = hw->stats;
+	memcpy(susp_raw, hw->last_suspend_raw, sizeof(susp_raw));
+	susp_samples = hw->suspend_samples;
+	raw_spin_unlock_irqrestore(&hw->lock, flags);
+
+	seq_printf(s, "Count: %u\n", snap.count);
+	seq_printf(s, "Last Entered At: %llu\n", snap.last_entered_at);
+	seq_printf(s, "Last Exited At: %llu\n", snap.last_exited_at);
+	seq_printf(s, "Accumulated Duration: %llu\n", snap.accumulated);
+	seq_printf(s, "Accumulated Duration (ms): %llu\n",
+		   div64_u64(snap.accumulated * 1000ULL, freq));
+	seq_printf(s, "Phys: %pa\n", &hw->phys);
+	seq_puts(s, "Live Units:\n");
+	qcom_apss_hw_print_units(s, live_raw, freq);
+	seq_printf(s, "Last Post-Suspend (samples=%llu):\n", susp_samples);
+	if (susp_samples)
+		qcom_apss_hw_print_units(s, susp_raw, freq);
+	else
+		seq_puts(s, "  (none yet)\n");
+
+	return 0;
+}
+
 DEFINE_SHOW_ATTRIBUTE(qcom_ddr_stats);
+DEFINE_SHOW_ATTRIBUTE(qcom_apss_hw_stats);
+
+static struct qcom_apss_hw_stats *
+qcom_create_apss_hw_stat_file(struct platform_device *pdev, struct dentry *root)
+{
+	struct device_node *np;
+	struct resource res;
+	struct qcom_apss_hw_stats *hw;
+	void __iomem *base;
+
+	np = of_find_compatible_node(NULL, NULL, "qcom,sm8250-apss-master-stats");
+	if (!np)
+		return NULL;
+	if (!of_device_is_available(np) || of_address_to_resource(np, 0, &res) ||
+	    resource_size(&res) < APSS_STATS_MIN_SIZE) {
+		of_node_put(np);
+		return NULL;
+	}
+	of_node_put(np);
+
+	/*
+	 * Use devm_ioremap() rather than devm_ioremap_resource() because
+	 * 0x0b221200 resides inside the parent PDC MMIO aperture (0x0b220000).
+	 */
+	base = devm_ioremap(&pdev->dev, res.start, resource_size(&res));
+	if (!base) {
+		dev_warn(&pdev->dev, "failed to ioremap APSS HW master stats %pa\n",
+			 &res.start);
+		return NULL;
+	}
+
+	hw = devm_kzalloc(&pdev->dev, sizeof(*hw), GFP_KERNEL);
+	if (!hw)
+		return NULL;
+
+	hw->base = base;
+	hw->phys = res.start;
+	raw_spin_lock_init(&hw->lock);
+	atomic_set(&hw->cpus_in_pm, 0);
+
+	hw->cpu_pm_nb.notifier_call = qcom_apss_cpu_pm_cb;
+	if (!cpu_pm_register_notifier(&hw->cpu_pm_nb))
+		hw->cpu_pm_registered = true;
+
+	hw->pm_nb.notifier_call = qcom_apss_pm_cb;
+	if (!register_pm_notifier(&hw->pm_nb))
+		hw->pm_registered = true;
+
+	debugfs_create_file("apss_hw", 0400, root, hw, &qcom_apss_hw_stats_fops);
+	dev_info(&pdev->dev, "APSS HW master stats enabled (read-only @ %pa)\n",
+		 &hw->phys);
+
+	return hw;
+}
 
 static void qcom_create_ddr_stat_files(struct dentry *root, void __iomem *reg,
 				       const struct stats_config *config)
@@ -310,6 +577,7 @@ static int qcom_stats_probe(struct platform_device *pdev)
 {
 	void __iomem *reg;
 	struct dentry *root;
+	struct qcom_stats_ctx *ctx;
 	const struct stats_config *config;
 	struct stats_data *d;
 	int i;
@@ -348,13 +616,19 @@ static int qcom_stats_probe(struct platform_device *pdev)
 			return PTR_ERR(qcom_stats_qmp);
 	}
 
+	ctx = devm_kzalloc(&pdev->dev, sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+
 	root = debugfs_create_dir("qcom_stats", NULL);
+	ctx->root = root;
 
 	qcom_create_subsystem_stat_files(root, config);
 	qcom_create_soc_sleep_stat_files(root, reg, d, config);
 	qcom_create_ddr_stat_files(root, reg, config);
+	ctx->apss_hw = qcom_create_apss_hw_stat_file(pdev, root);
 
-	platform_set_drvdata(pdev, root);
+	platform_set_drvdata(pdev, ctx);
 
 	device_set_pm_not_required(&pdev->dev);
 
@@ -363,9 +637,19 @@ static int qcom_stats_probe(struct platform_device *pdev)
 
 static void qcom_stats_remove(struct platform_device *pdev)
 {
-	struct dentry *root = platform_get_drvdata(pdev);
+	struct qcom_stats_ctx *ctx = platform_get_drvdata(pdev);
 
-	debugfs_remove_recursive(root);
+	if (!ctx)
+		return;
+
+	if (ctx->apss_hw) {
+		if (ctx->apss_hw->pm_registered)
+			unregister_pm_notifier(&ctx->apss_hw->pm_nb);
+		if (ctx->apss_hw->cpu_pm_registered)
+			cpu_pm_unregister_notifier(&ctx->apss_hw->cpu_pm_nb);
+	}
+
+	debugfs_remove_recursive(ctx->root);
 }
 
 static const struct stats_config rpm_data = {

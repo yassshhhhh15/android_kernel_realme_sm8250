@@ -1740,6 +1740,12 @@
 		interrupts = <0 0>;
 		interrupt-names = "smp2p-sleepstate-in";
 	};
+
+	apss_master_stats: rpmh-master-stats@b221200 {
+		compatible = "qcom,sm8250-apss-master-stats";
+		reg = <0x0 0x0b221200 0x0 0x60>;
+	};
+
 };
 
 #include "sm8250-oplus-thermal.dtsi"
