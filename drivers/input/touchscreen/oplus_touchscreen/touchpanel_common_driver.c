@@ -2890,6 +2890,11 @@ static ssize_t proc_dead_zone_write(struct file *file, const char __user *buffer
 		return count;
 	}
 
+	if (count >= sizeof(buf)) {
+		TPD_INFO("%s: count is too large\n", __func__);
+		return count;
+	}
+
 	ret = copy_from_user(buf, buffer, count);
 	if (ret) {
 		TPD_INFO("%s: read proc input error.\n", __func__);
@@ -2955,6 +2960,11 @@ static ssize_t proc_corner_dead_zone_l_write(struct file *file, const char __use
 		return count;
 	}
 
+	if (count >= sizeof(buf)) {
+		TPD_INFO("%s: count is too large\n", __func__);
+		return count;
+	}
+
 	ret = copy_from_user(buf, buffer, count);
 	if (ret) {
 		TPD_INFO("%s: read proc input error.\n", __func__);
@@ -3006,6 +3016,11 @@ static ssize_t proc_corner_dead_zone_p_write(struct file *file, const char __use
 
 	if (!ts) {
 		TPD_INFO("%s: ts is NULL\n", __func__);
+		return count;
+	}
+
+	if (count >= sizeof(buf)) {
+		TPD_INFO("%s: count is too large\n", __func__);
 		return count;
 	}
 
