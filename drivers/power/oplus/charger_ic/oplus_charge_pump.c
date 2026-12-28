@@ -734,6 +734,7 @@ static const struct file_operations proc_register_ops = {
     .read  = seq_read,
     .write = proc_charge_pump_reg_write,
     .open  = proc_charge_pump_open,
+    .release = single_release,
     .owner = THIS_MODULE,
 };
 #else

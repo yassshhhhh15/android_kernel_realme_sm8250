@@ -217,6 +217,7 @@ static struct file_operations unlink_switch_fops = {
 	.read = seq_read,
 	.write = uswitch_proc_write,
 	.llseek = default_llseek,
+	.release = single_release,
 };
 #endif
 
