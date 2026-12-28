@@ -368,7 +368,7 @@ static void ufsf_print_query_buf(unsigned char *field, int size)
 		if ((i + 1) % 16 == 0) {
 			buf[count] = '\n';
 			buf[count + 1] = '\0';
-			printk(buf);
+			printk("%s", buf);
 			count = 0;
 			count += snprintf(buf, 8, "(0x%.2X):", i + 1);
 		} else if ((i + 1) % 4 == 0)
@@ -376,7 +376,7 @@ static void ufsf_print_query_buf(unsigned char *field, int size)
 	}
 	buf[count] = '\n';
 	buf[count + 1] = '\0';
-	printk(buf);
+	printk("%s", buf);
 }
 
 inline int ufsf_check_query(__u32 opcode)
