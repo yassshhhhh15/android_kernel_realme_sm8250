@@ -3653,8 +3653,11 @@ int sde_crtc_reset_hw(struct drm_crtc *crtc, struct drm_crtc_state *old_state,
 		}
 	}
 
-	/* Early out if simple ctl reset succeeded */
-	if (i == sde_crtc->num_ctls)
+	/*
+	 * Early out if simple ctl reset succeeded or reset is
+	 * being performed after timeout
+	 */
+	if (i == sde_crtc->num_ctls || crtc->state == old_state)
 		return 0;
 
 	SDE_DEBUG("crtc%d: issuing hard reset\n", DRMID(crtc));
@@ -4202,9 +4205,11 @@ static void sde_crtc_disable(struct drm_crtc *crtc)
 			sde_encoder_control_idle_pc(encoder, true);
 	}
 
-	if (sde_crtc->power_event)
+	if (sde_crtc->power_event) {
 		sde_power_handle_unregister_event(&priv->phandle,
 				sde_crtc->power_event);
+		sde_crtc->power_event = NULL;
+	}
 
 	/**
 	 * All callbacks are unregistered and frame done waits are complete
