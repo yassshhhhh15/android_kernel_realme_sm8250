@@ -213,11 +213,15 @@ bool is_dynamic_tpd_task(struct task_struct *tsk)
 	if (current->exit_state)
 		return ret;
 
+	rcu_read_lock();
 	leader = find_task_by_vpid(tsk->tgid);
-	if (leader == NULL)
+	if (leader == NULL) {
+		rcu_read_unlock();
 		return ret;
+	}
 
 	gid = leader->dtpdg;
+	rcu_read_unlock();
 	/* not dynamic tpd task will return */
 	if (gid < TPD_GROUP_MEDIAPROVIDER || gid >= TPD_GROUP_MAX)
 		return ret;
