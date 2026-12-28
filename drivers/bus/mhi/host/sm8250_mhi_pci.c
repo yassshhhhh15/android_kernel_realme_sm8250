@@ -25,31 +25,40 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 #include <net/net_namespace.h>
 
+#include "internal.h"
+
 #define MHI_PCI_DEFAULT_BAR_NUM 0
 
 /* Build identity, printed by probe and exposed via MODULE_VERSION. */
-#define MHI_PCI_BUILD_ID "sm8250-sdx55m-r9-m3-retain"
+#define MHI_PCI_BUILD_ID "sm8250-sdx55m-retained-link"
 
 /*
  * System-sleep link handling for the ESOC-managed SDX55M:
  *   sys_link_mode: 0 = upstream (M3 + pci_disable_device, PCI core picks D-state)
- *                  1 = M3 only, keep EP in D0 (default); allow ASPM
- *                  2 = M3 + D3hot + RC power collapse (opt-in)
+ *                  1 = retain PCI D0; allow autonomous MHI idle in s2idle
+ *                  2 = M3 + D3hot + RC power collapse with WAKE# IRQ (default)
  *
- * M3 acknowledges MHI quiescence, not permission to assert PERST#.
- * Short s2idle cycles with RC collapse have triggered MDM2AP_ERRFATAL
- * even before the AP starts link resume. Keep ESOC power-off separate.
+ * With PCIE2_WAKE_N (GPIO 87) wired as a wakeup IRQ on SM8250 RC2, SDX55M
+ * can safely wake AP out of s2idle for EFS/QMI traffic while mode=2 eliminates
+ * AER RxErr storms and cuts standby power in half. Keep ESOC power-off separate.
  * On resume failure, mhi_pci_link_recover_work retrains RC2 with bounded backoff
  * and escalates to qcom_esoc standard Warm-SSR if link recovery fails or budget
  * is exhausted.
  */
-static unsigned int sys_link_mode = 1;
+static unsigned int sys_link_mode = 2;
 module_param(sys_link_mode, uint, 0644);
-MODULE_PARM_DESC(sys_link_mode, "System sleep link mode: 0 upstream, 1 M3+D0, 2 M3+RC suspend");
+MODULE_PARM_DESC(sys_link_mode, "System sleep link mode: 0 upstream, 1 retain D0, 2 M3+RC suspend");
+
+static bool sdx55_s2idle_skip_m3 = true;
+module_param(sdx55_s2idle_skip_m3, bool, 0644);
+MODULE_PARM_DESC(sdx55_s2idle_skip_m3,
+		 "Allow autonomous SDX55M idle instead of M3 on a retained s2idle link");
+
 static unsigned int max_link_recover = 5;
 module_param(max_link_recover, uint, 0644);
 MODULE_PARM_DESC(max_link_recover, "Max automatic MHI/PCIe link recoveries per boot");
@@ -1122,6 +1131,7 @@ struct mhi_pci_device {
 	struct mutex pm_mutex;
 	struct esoc_client_hook esoc_hook;
 	bool esoc_hook_registered;
+	bool s2idle_retained; /* protected by pm_mutex */
 	unsigned long status;
 	struct work_struct link_recover_work;
 	struct work_struct deadman_report_work;
@@ -2970,6 +2980,34 @@ err_recovery:
 	return 0;
 }
 
+static unsigned int mhi_pci_effective_sys_link_mode(struct pci_dev *pdev)
+{
+	unsigned int mode = READ_ONCE(sys_link_mode);
+
+	if (mode >= 2 && !qcom_pcie_rc_has_wake_irq(pdev)) {
+		dev_warn_once(&pdev->dev,
+			      "%s: RC%d WAKE# IRQ unavailable; falling back from sys_link_mode=%u to retained PCI D0\n",
+			      MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus), mode);
+		return 1;
+	}
+
+	return mode;
+}
+
+static bool mhi_pci_retain_sdx55(struct pci_dev *pdev,
+				 struct mhi_pci_device *mhi_pdev)
+{
+	struct pci_dev *bridge = pdev->bus->self;
+
+	return mhi_pdev->cfg == &sdx55m_mhi_config &&
+	       pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	       mhi_pci_effective_sys_link_mode(pdev) == 1 &&
+	       READ_ONCE(sdx55_s2idle_skip_m3) &&
+	       pdev->current_state == PCI_D0 &&
+	       pdev->dev.pm_domain == &mhi_pci_pm_domain &&
+	       bridge && bridge->dev.pm_domain == &mhi_pci_rp_pm_domain;
+}
+
 static int mhi_pci_esoc_sys_suspend(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
@@ -2993,6 +3031,32 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 	cancel_work_sync(&mhi_pdev->recovery_work);
 	mhi_pci_deadman_reset_baseline(mhi_pdev, false);
 
+	/*
+	 * SDX55M can signal ERRFATAL from M3 before host resume even with
+	 * RC2 retained. Only s2idle with both PCI PM domains held permits
+	 * leaving the transport live. Do not force an extra M0 wake vote.
+	 */
+	mhi_pdev->s2idle_retained = false;
+	if (mhi_pci_retain_sdx55(pdev, mhi_pdev)) {
+		read_lock_bh(&mhi_cntrl->pm_lock);
+		if ((mhi_cntrl->pm_state == MHI_PM_M0 ||
+		     mhi_cntrl->pm_state == MHI_PM_M2) &&
+		    !atomic_read(&mhi_cntrl->dev_wake) &&
+		    !atomic_read(&mhi_cntrl->pending_pkts))
+			mhi_pdev->s2idle_retained = true;
+		read_unlock_bh(&mhi_cntrl->pm_lock);
+		if (!mhi_pdev->s2idle_retained) {
+			mod_timer(&mhi_pdev->health_check_timer,
+				  jiffies + HEALTH_CHECK_PERIOD);
+			mutex_unlock(&mhi_pdev->pm_mutex);
+			return -EBUSY;
+		}
+		set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
+		dev_info_once(dev, "s2idle: retaining SDX55M transport without M3\n");
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return 0;
+	}
+
 	err = mhi_pm_suspend(mhi_cntrl);
 	if (err) {
 		dev_err(dev, "%s: M3 suspend failed: %d\n", MHI_PCI_BUILD_ID, err);
@@ -3002,7 +3066,7 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 	}
 	set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
 
-	if (READ_ONCE(sys_link_mode) == 1) {
+	if (mhi_pci_effective_sys_link_mode(pdev) == 1) {
 		dev_info_once(dev, "system sleep: MHI M3, retaining PCI D0 and RC link\n");
 		mutex_unlock(&mhi_pdev->pm_mutex);
 		return 0;
@@ -3019,7 +3083,7 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 	if (dev->pm_domain == &mhi_pci_pm_domain)
 		pci_load_saved_state(pdev, NULL);
 
-	if (sys_link_mode >= 2) {
+	if (mhi_pci_effective_sys_link_mode(pdev) >= 2) {
 		pci_set_power_state(pdev, PCI_D3hot);
 		err = qcom_pcie_rc_suspend(pdev, false);
 		if (err)
@@ -3037,6 +3101,7 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 {
 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+	bool retained;
 	int err = 0;
 
 	mutex_lock(&mhi_pdev->pm_mutex);
@@ -3046,6 +3111,8 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 		return 0;
 	}
 
+	retained = mhi_pdev->s2idle_retained;
+	mhi_pdev->s2idle_retained = false;
 	if (mhi_pci_modem_hw_crashed(mhi_pdev)) {
 		dev_warn(dev,
 			 "%s: sys resume skipped: modem hw crashed (esoc_mdm_crashed=%d)\n",
@@ -3069,7 +3136,9 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 	if (err || mhi_pci_modem_hw_crashed(mhi_pdev))
 		goto recover;
 
-	err = mhi_pm_resume(mhi_cntrl);
+	/* Pair M0 only with a completed M3, after the usual link audit. */
+	if (!retained)
+		err = mhi_pm_resume(mhi_cntrl);
 	if (err) {
 		dev_err(dev, "%s: M0 resume failed: %d\n", MHI_PCI_BUILD_ID, err);
 		goto recover;
