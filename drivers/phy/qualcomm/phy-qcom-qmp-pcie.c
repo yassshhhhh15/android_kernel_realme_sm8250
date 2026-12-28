@@ -16,6 +16,7 @@
 #include <linux/of_address.h>
 #include <linux/phy/pcie.h>
 #include <linux/phy/phy.h>
+#include <linux/qcom_pcie_rc.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -3167,6 +3168,7 @@ struct qmp_pcie {
 	struct clk *refgen_clk;
 	bool refgen_wants_100m;
 	bool refgen_voted_100m;
+	bool drv_suspended;
 
 	struct reset_control_bulk_data *resets;
 	struct reset_control *nocsr_reset;
@@ -4542,6 +4544,11 @@ out:
 	return ret;
 }
 
+static bool qmp_pcie_drv_clk_suppressible(const char *id)
+{
+	return id && (!strcmp(id, "ref") || !strcmp(id, "refgen"));
+}
+
 static int qmp_pcie_init(struct phy *phy)
 {
 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
@@ -4789,6 +4796,79 @@ static const struct phy_ops qmp_pcie_phy_ops = {
 	.set_mode	= qmp_pcie_set_mode,
 	.owner		= THIS_MODULE,
 };
+
+int qcom_qmp_pcie_drv_suspend(struct phy *phy)
+{
+	struct qmp_pcie *qmp;
+	const struct qmp_phy_cfg *cfg;
+	int i;
+
+	if (!phy)
+		return -ENODEV;
+	qmp = phy_get_drvdata(phy);
+	if (!qmp || !qmp->cfg)
+		return -ENODEV;
+	if (qmp->drv_suspended)
+		return 0;
+
+	cfg = qmp->cfg;
+	clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
+	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
+		if (qmp->clks[i].clk &&
+		    !qmp_pcie_drv_clk_suppressible(qmp->clks[i].id))
+			clk_disable_unprepare(qmp->clks[i].clk);
+	}
+	regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
+	qmp->drv_suspended = true;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_suspend);
+
+int qcom_qmp_pcie_drv_resume(struct phy *phy)
+{
+	struct qmp_pcie *qmp;
+	const struct qmp_phy_cfg *cfg;
+	int i, ret;
+
+	if (!phy)
+		return -ENODEV;
+	qmp = phy_get_drvdata(phy);
+	if (!qmp || !qmp->cfg)
+		return -ENODEV;
+	if (!qmp->drv_suspended)
+		return 0;
+
+	cfg = qmp->cfg;
+	ret = regulator_bulk_enable(cfg->num_vregs, qmp->vregs);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
+		if (qmp->clks[i].clk &&
+		    !qmp_pcie_drv_clk_suppressible(qmp->clks[i].id)) {
+			ret = clk_prepare_enable(qmp->clks[i].clk);
+			if (ret)
+				goto err_clks;
+		}
+	}
+
+	ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);
+	if (ret)
+		goto err_clks;
+
+	qmp->drv_suspended = false;
+	return 0;
+
+err_clks:
+	while (--i >= 0) {
+		if (qmp->clks[i].clk &&
+		    !qmp_pcie_drv_clk_suppressible(qmp->clks[i].id))
+			clk_disable_unprepare(qmp->clks[i].clk);
+	}
+	regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_resume);
 
 static int qmp_pcie_vreg_init(struct qmp_pcie *qmp)
 {

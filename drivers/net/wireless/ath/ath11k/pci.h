@@ -83,6 +83,7 @@ struct ath11k_pci {
 	bool pm_nb_registered;
 	bool pm_domain_attached;
 	bool rc_suspended;
+	bool drv_suspended;
 	bool deferred_resume;
 	bool deferred_resume_running;
 	bool pm_suspending;

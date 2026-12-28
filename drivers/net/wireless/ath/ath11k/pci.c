@@ -1803,6 +1803,27 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 			pci_set_master(pdev);
 			clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
 		}
+	} else if ((ab->actual_pm_policy == ATH11K_PM_WOW ||
+		    (ar && ar->state == ATH11K_STATE_ON && ar->wow.wow_suspended)) &&
+		   qcom_pcie_rc_drv_ready(ab_pci->pdev)) {
+		ret = mhi_pm_wait_m2(ab_pci->mhi_ctrl, 300);
+		if (ret) {
+			ath11k_info(ab,
+				    "RC0 DRV skipped: mhi0 not in M2 (ret=%d state=%d wake=%d pkts=%d)\n",
+				    ret, READ_ONCE(ab_pci->mhi_ctrl->dev_state),
+				    atomic_read(&ab_pci->mhi_ctrl->dev_wake),
+				    atomic_read(&ab_pci->mhi_ctrl->pending_pkts));
+		} else {
+			set_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+			synchronize_rcu();
+			ret = qcom_pcie_rc_drv_suspend(ab_pci->pdev);
+			if (!ret) {
+				WRITE_ONCE(ab_pci->drv_suspended, true);
+			} else {
+				ath11k_warn(ab, "qcom_pcie_rc_drv_suspend failed (%d), keeping RC0 active\n", ret);
+				clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+			}
+		}
 	}
 
 	/* Similar to ath11k_pci_pm_suspend(), we return success here
@@ -1822,6 +1843,18 @@ static __maybe_unused int ath11k_pci_pm_resume_early(struct device *dev)
 
 	if (READ_ONCE(ab_pci->deferred_resume))
 		return 0;
+
+	if (READ_ONCE(ab_pci->drv_suspended)) {
+		ret = qcom_pcie_rc_drv_resume(ab_pci->pdev);
+		if (ret) {
+			ath11k_err(ab, "qcom_pcie_rc_drv_resume failed: %d (keeping RC0 gated)\n",
+				   ret);
+			return ret;
+		}
+		WRITE_ONCE(ab_pci->drv_suspended, false);
+		clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+		qcom_pcie_rc_drv_enable_irqs(ab_pci->pdev);
+	}
 
 	ret = ath11k_core_resume_early(ab);
 	if (ret)

@@ -9,6 +9,9 @@
  */
 
 #include <linux/clk.h>
+#include <linux/completion.h>
+#include <linux/moduleparam.h>
+#include <linux/rpmsg.h>
 #include <linux/crc8.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
@@ -319,6 +322,10 @@ struct qcom_pcie {
 	bool rc_suspended;
 	bool rc_rpm_released;
 	bool rc_icc_cpu_disabled;
+	bool drv_suspended;
+	u32 drv_clks_disabled_mask;
+	u32 drv_msi_disabled_mask;
+	unsigned long drv_suspend_cnt;
 	bool suspended;
 	bool link_down_suspend;
 	bool use_pm_opp;
@@ -1747,6 +1754,8 @@ static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
 		seq_printf(s, "WAKE# IRQ %d count: %ld (disabled=%d wake=%d)\n",
 			   pcie->wake_irq, atomic_long_read(&pcie->wake_irq_cnt),
 			   pcie->wake_irq_disabled, pcie->wake_irq_wake_enabled);
+	seq_printf(s, "DRV: suspended=%d count=%lu\n",
+		   pcie->drv_suspended, pcie->drv_suspend_cnt);
 	if (pcie->rc_suspended || pcie->suspended || !pcie->mhi) {
 		seq_puts(s, "RC suspended (counters unavailable)\n");
 		mutex_unlock(&pcie->rc_lock);
@@ -2293,7 +2302,7 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	if (!pcie)
 		return 0;
 
-	if (READ_ONCE(pcie->rc_suspended))
+	if (READ_ONCE(pcie->rc_suspended) || READ_ONCE(pcie->drv_suspended))
 		return 0;
 
 	/*
@@ -2395,7 +2404,7 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	if (!pcie)
 		return 0;
 
-	if (READ_ONCE(pcie->rc_suspended))
+	if (READ_ONCE(pcie->rc_suspended) || READ_ONCE(pcie->drv_suspended))
 		return 0;
 
 	if (pm_suspend_target_state != PM_SUSPEND_MEM) {
@@ -2895,6 +2904,177 @@ err_rpm_put:
 }
 EXPORT_SYMBOL_GPL(qcom_pcie_rc_resume);
 
+/*
+ * Lightweight ADSP "pcie_drv" RPMSG client for SM8250 RC0 WoWLAN L1.2 hand-off.
+ * Protocol matches 4.19/5.15 ADSP pcie_drv firmware (40-byte CMD, 28-byte ACK).
+ */
+#define QCOM_PCIE_DRV_MAJOR_VER		1
+#define QCOM_PCIE_DRV_MINOR_VER		0
+#define QCOM_PCIE_DRV_MSG_ID_ACK	0xa
+#define QCOM_PCIE_DRV_MSG_ID_CMD	0xc
+#define QCOM_PCIE_DRV_CMD_ENABLE	0xc0000000U
+#define QCOM_PCIE_DRV_CMD_DISABLE	0xc0000001U
+#define QCOM_PCIE_DRV_SEQ_RESV		0xffffU
+#define QCOM_PCIE_DRV_TIMEOUT_MS	250U
+#define QCOM_PCIE_DRV_L1SS_TIMEOUT_MS	10U
+
+struct qcom_pcie_drv_header {
+	u16 major_ver;
+	u16 minor_ver;
+	u16 msg_id;
+	u16 seq;
+	u16 reply_seq;
+	u16 payload_size;
+	u32 dev_id;
+	u8 reserved[8];
+} __packed;
+
+struct qcom_pcie_drv_tre {
+	u32 dword[4];
+} __packed;
+
+struct qcom_pcie_drv_msg {
+	struct qcom_pcie_drv_header hdr;
+	struct qcom_pcie_drv_tre pkt;
+} __packed;
+
+static bool rc0_drv_enable;
+module_param(rc0_drv_enable, bool, 0644);
+MODULE_PARM_DESC(rc0_drv_enable,
+		 "Allow SM8250 RC0 ADSP pcie_drv hand-off during WoWLAN s2idle (default N)");
+
+static bool drv_diag;
+module_param(drv_diag, bool, 0644);
+MODULE_PARM_DESC(drv_diag, "Log RC0 ADSP pcie_drv suspend/resume diagnostics");
+
+static struct {
+	struct mutex lock;
+	struct rpmsg_device *rpdev;
+	struct completion ack_comp;
+	u16 seq;
+	u16 expected_seq;
+	u32 ack_status;
+} qcom_pcie_drv_ipc = {
+	.lock = __MUTEX_INITIALIZER(qcom_pcie_drv_ipc.lock),
+	.ack_comp = COMPLETION_INITIALIZER(qcom_pcie_drv_ipc.ack_comp),
+};
+
+static int qcom_pcie_drv_rpmsg_probe(struct rpmsg_device *rpdev)
+{
+	mutex_lock(&qcom_pcie_drv_ipc.lock);
+	qcom_pcie_drv_ipc.rpdev = rpdev;
+	mutex_unlock(&qcom_pcie_drv_ipc.lock);
+	dev_info(&rpdev->dev, "qcom-pcie: ADSP pcie_drv RPMSG channel connected\n");
+	return 0;
+}
+
+static void qcom_pcie_drv_rpmsg_remove(struct rpmsg_device *rpdev)
+{
+	mutex_lock(&qcom_pcie_drv_ipc.lock);
+	if (qcom_pcie_drv_ipc.rpdev == rpdev)
+		qcom_pcie_drv_ipc.rpdev = NULL;
+	mutex_unlock(&qcom_pcie_drv_ipc.lock);
+	dev_info(&rpdev->dev, "qcom-pcie: ADSP pcie_drv RPMSG channel disconnected\n");
+}
+
+static int qcom_pcie_drv_rpmsg_cb(struct rpmsg_device *rpdev, void *data,
+				  int len, void *priv, u32 src)
+{
+	struct qcom_pcie_drv_header *hdr;
+	u32 status;
+
+	if (len < (int)sizeof(*hdr))
+		return -EINVAL;
+	hdr = data;
+	if (hdr->msg_id != QCOM_PCIE_DRV_MSG_ID_ACK)
+		return 0;
+	if (hdr->payload_size != sizeof(status) ||
+	    len < (int)(sizeof(*hdr) + sizeof(status)))
+		return -EINVAL;
+	memcpy(&status, (u8 *)data + sizeof(*hdr), sizeof(status));
+	if (hdr->reply_seq != qcom_pcie_drv_ipc.expected_seq) {
+		dev_warn(&rpdev->dev, "qcom-pcie: DRV ACK seq mismatch got=%u expect=%u\n",
+			 hdr->reply_seq, qcom_pcie_drv_ipc.expected_seq);
+		return -EINVAL;
+	}
+	qcom_pcie_drv_ipc.ack_status = status;
+	complete(&qcom_pcie_drv_ipc.ack_comp);
+	return 0;
+}
+
+static const struct rpmsg_device_id qcom_pcie_drv_rpmsg_ids[] = {
+	{ .name = "pcie_drv" },
+	{ },
+};
+
+static struct rpmsg_driver qcom_pcie_drv_rpmsg_driver = {
+	.id_table = qcom_pcie_drv_rpmsg_ids,
+	.probe = qcom_pcie_drv_rpmsg_probe,
+	.remove = qcom_pcie_drv_rpmsg_remove,
+	.callback = qcom_pcie_drv_rpmsg_cb,
+	.drv = { .name = "qcom-pcie-drv-rpmsg" },
+};
+
+static int qcom_pcie_drv_send_cmd(struct device *dev, u32 dev_id, u32 cmd, u32 arg2)
+{
+	struct qcom_pcie_drv_msg msg = {};
+	struct rpmsg_device *rpdev;
+	int retries = 5, ret;
+
+	mutex_lock(&qcom_pcie_drv_ipc.lock);
+	rpdev = qcom_pcie_drv_ipc.rpdev;
+	if (!rpdev) {
+		mutex_unlock(&qcom_pcie_drv_ipc.lock);
+		return -ENODEV;
+	}
+	reinit_completion(&qcom_pcie_drv_ipc.ack_comp);
+	qcom_pcie_drv_ipc.expected_seq = qcom_pcie_drv_ipc.seq++;
+	if (qcom_pcie_drv_ipc.seq == QCOM_PCIE_DRV_SEQ_RESV)
+		qcom_pcie_drv_ipc.seq = 0;
+	qcom_pcie_drv_ipc.ack_status = U32_MAX;
+
+	msg.hdr.major_ver = QCOM_PCIE_DRV_MAJOR_VER;
+	msg.hdr.minor_ver = QCOM_PCIE_DRV_MINOR_VER;
+	msg.hdr.msg_id = QCOM_PCIE_DRV_MSG_ID_CMD;
+	msg.hdr.seq = qcom_pcie_drv_ipc.expected_seq;
+	msg.hdr.payload_size = sizeof(msg.pkt);
+	msg.hdr.dev_id = dev_id;
+	msg.pkt.dword[0] = cmd;
+	msg.pkt.dword[1] = dev_id;
+	msg.pkt.dword[2] = arg2;
+
+	do {
+		ret = rpmsg_trysend(rpdev->ept, &msg, sizeof(msg));
+		if (ret != -EBUSY)
+			break;
+		usleep_range(5000, 6000);
+	} while (--retries > 0);
+	if (ret) {
+		dev_err(dev, "RC%u DRV rpmsg_trysend(0x%x) failed: %d\n", dev_id, cmd, ret);
+		mutex_unlock(&qcom_pcie_drv_ipc.lock);
+		return ret;
+	}
+	if (!wait_for_completion_timeout(&qcom_pcie_drv_ipc.ack_comp,
+					 msecs_to_jiffies(QCOM_PCIE_DRV_TIMEOUT_MS))) {
+		dev_err(dev, "RC%u DRV cmd 0x%x ACK timeout (seq=%u)\n", dev_id, cmd, msg.hdr.seq);
+		mutex_unlock(&qcom_pcie_drv_ipc.lock);
+		return -ETIMEDOUT;
+	}
+	if (qcom_pcie_drv_ipc.ack_status) {
+		dev_err(dev, "RC%u DRV cmd 0x%x rejected (status=%u)\n",
+			dev_id, cmd, qcom_pcie_drv_ipc.ack_status);
+		mutex_unlock(&qcom_pcie_drv_ipc.lock);
+		return -EIO;
+	}
+	mutex_unlock(&qcom_pcie_drv_ipc.lock);
+	return 0;
+}
+
+static bool qcom_pcie_drv_clk_suppressible(const char *id)
+{
+	return id && (!strcmp(id, "tbu") || !strcmp(id, "ddrss_sf_tbu"));
+}
+
 bool qcom_pcie_rc_has_wake_irq(struct pci_dev *ep_pdev)
 {
 	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
@@ -2903,4 +3083,306 @@ bool qcom_pcie_rc_has_wake_irq(struct pci_dev *ep_pdev)
 }
 EXPORT_SYMBOL_GPL(qcom_pcie_rc_has_wake_irq);
 
-builtin_platform_driver(qcom_pcie_driver);
+bool qcom_pcie_rc_drv_ready(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie;
+
+	if (!READ_ONCE(rc0_drv_enable))
+		return false;
+	if (!ep_pdev || !ep_pdev->bus || pci_domain_nr(ep_pdev->bus) != 0)
+		return false;
+	pcie = qcom_pcie_from_ep(ep_pdev);
+	if (!pcie || !of_device_is_compatible(pcie->pci->dev->of_node, "qcom,pcie-sm8250"))
+		return false;
+	return READ_ONCE(qcom_pcie_drv_ipc.rpdev) != NULL;
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_drv_ready);
+
+int qcom_pcie_rc_drv_suspend(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+	struct qcom_pcie_resources_2_7_0 *res;
+	struct qcom_pcie_port *port;
+	struct dw_pcie *pci;
+	struct dw_pcie_rp *pp;
+	struct pci_dev *rp;
+	unsigned int num_ctrls, ctrl;
+	int i, ret;
+
+	if (!pcie || !qcom_pcie_rc_drv_ready(ep_pdev))
+		return -ENODEV;
+
+	pci = pcie->pci;
+	pp = &pci->pp;
+	res = &pcie->res.v2_7_0;
+
+	mutex_lock(&pcie->rc_lock);
+	if (pcie->drv_suspended) {
+		mutex_unlock(&pcie->rc_lock);
+		return 0;
+	}
+	if (pcie->rc_suspended || pcie->suspended) {
+		mutex_unlock(&pcie->rc_lock);
+		return -EBUSY;
+	}
+
+	rp = ep_pdev->bus->self;
+	if (rp && rp->irq > 0 && !pcie->rp_irq_disabled) {
+		pcie->rp_irq = rp->irq;
+		disable_irq(pcie->rp_irq);
+		pcie->rp_irq_disabled = true;
+	}
+
+	ret = qcom_pcie_drv_send_cmd(pci->dev, 0, QCOM_PCIE_DRV_CMD_ENABLE,
+				     QCOM_PCIE_DRV_L1SS_TIMEOUT_MS);
+	if (ret) {
+		if (pcie->rp_irq_disabled && pcie->rp_irq > 0) {
+			enable_irq(pcie->rp_irq);
+			pcie->rp_irq_disabled = false;
+		}
+		mutex_unlock(&pcie->rc_lock);
+		return ret;
+	}
+
+	pcie->drv_msi_disabled_mask = 0;
+	if (pp->has_msi_ctrl) {
+		num_ctrls = min_t(unsigned int,
+				  pp->num_vectors / MAX_MSI_IRQS_PER_CTRL,
+				  MAX_MSI_CTRLS);
+		for (ctrl = 0; ctrl < num_ctrls; ctrl++) {
+			if (pp->msi_irq[ctrl] > 0) {
+				disable_irq(pp->msi_irq[ctrl]);
+				pcie->drv_msi_disabled_mask |= BIT(ctrl);
+			}
+		}
+	}
+
+	WRITE_ONCE(pci->cfg_access_disabled, true);
+	smp_wmb();
+
+	/* Gate unsuppressible RC clocks (pipe first, then remaining non-suppressible) */
+	pcie->drv_clks_disabled_mask = 0;
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (res->clks[i].id && !strcmp(res->clks[i].id, "pipe")) {
+			clk_disable_unprepare(res->clks[i].clk);
+			pcie->drv_clks_disabled_mask |= BIT(i);
+		}
+	}
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (pcie->drv_clks_disabled_mask & BIT(i))
+			continue;
+		if (!qcom_pcie_drv_clk_suppressible(res->clks[i].id)) {
+			clk_disable_unprepare(res->clks[i].clk);
+			pcie->drv_clks_disabled_mask |= BIT(i);
+		}
+	}
+
+	list_for_each_entry(port, &pcie->ports, list)
+		qcom_qmp_pcie_drv_suspend(port->phy);
+
+	if (pcie->icc_mem)
+		icc_set_bw(pcie->icc_mem, 0, 0);
+	if (pcie->icc_cpu && !pcie->rc_icc_cpu_disabled) {
+		if (!icc_disable(pcie->icc_cpu))
+			pcie->rc_icc_cpu_disabled = true;
+	}
+	if (pcie->use_pm_opp)
+		dev_pm_opp_set_opp(pci->dev, NULL);
+
+	WRITE_ONCE(pcie->drv_suspended, true);
+	pcie->drv_suspend_cnt++;
+	if (READ_ONCE(drv_diag))
+		dev_info(pci->dev, "RC0 DRV suspended (cnt=%lu clks=0x%x msi=0x%x)\n",
+			 pcie->drv_suspend_cnt, pcie->drv_clks_disabled_mask,
+			 pcie->drv_msi_disabled_mask);
+	mutex_unlock(&pcie->rc_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_drv_suspend);
+
+int qcom_pcie_rc_drv_resume(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+	struct qcom_pcie_resources_2_7_0 *res;
+	struct qcom_pcie_port *port, *resumed_port = NULL;
+	struct dw_pcie *pci;
+	struct dw_pcie_rp *pp;
+	u32 val, enabled_clks_mask = 0;
+	bool icc_cpu_enabled_here = false;
+	bool icc_mem_set_here = false;
+	int i, ret = 0, cmd_ret = 0;
+
+	if (!pcie)
+		return -ENODEV;
+
+	pci = pcie->pci;
+	pp = &pci->pp;
+	res = &pcie->res.v2_7_0;
+
+	mutex_lock(&pcie->rc_lock);
+	if (!pcie->drv_suspended) {
+		mutex_unlock(&pcie->rc_lock);
+		return 0;
+	}
+
+	if (pcie->icc_cpu && pcie->rc_icc_cpu_disabled) {
+		ret = icc_enable(pcie->icc_cpu);
+		if (ret) {
+			dev_err(pci->dev, "RC0 DRV resume icc_cpu enable failed: %d\n", ret);
+			goto err_unlock;
+		}
+		pcie->rc_icc_cpu_disabled = false;
+		icc_cpu_enabled_here = true;
+	}
+	if (pcie->icc_mem) {
+		ret = icc_set_bw(pcie->icc_mem, 0, QCOM_PCIE_LINK_SPEED_TO_BW(2));
+		if (ret) {
+			dev_err(pci->dev, "RC0 DRV resume icc_mem vote failed: %d\n", ret);
+			goto err_icc_cpu;
+		}
+		icc_mem_set_here = true;
+	}
+
+	list_for_each_entry(port, &pcie->ports, list) {
+		ret = qcom_qmp_pcie_drv_resume(port->phy);
+		if (ret) {
+			dev_err(pci->dev, "RC0 DRV resume PHY failed: %d\n", ret);
+			goto err_phy;
+		}
+		resumed_port = port;
+	}
+
+	/* Re-enable non-pipe clocks first, then pipe clock */
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (!(pcie->drv_clks_disabled_mask & BIT(i)))
+			continue;
+		if (res->clks[i].id && !strcmp(res->clks[i].id, "pipe"))
+			continue;
+		ret = clk_prepare_enable(res->clks[i].clk);
+		if (ret) {
+			dev_err(pci->dev, "RC0 DRV resume clk %s failed: %d\n",
+				res->clks[i].id, ret);
+			goto err_clks;
+		}
+		pcie->drv_clks_disabled_mask &= ~BIT(i);
+		enabled_clks_mask |= BIT(i);
+	}
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (!(pcie->drv_clks_disabled_mask & BIT(i)))
+			continue;
+		if (res->clks[i].id && !strcmp(res->clks[i].id, "pipe")) {
+			ret = clk_prepare_enable(res->clks[i].clk);
+			if (ret) {
+				dev_err(pci->dev, "RC0 DRV resume pipe clk failed: %d\n", ret);
+				goto err_clks;
+			}
+			pcie->drv_clks_disabled_mask &= ~BIT(i);
+			enabled_clks_mask |= BIT(i);
+		}
+	}
+
+	cmd_ret = qcom_pcie_drv_send_cmd(pci->dev, 0, QCOM_PCIE_DRV_CMD_DISABLE, 0);
+	if (cmd_ret)
+		dev_warn(pci->dev,
+			 "RC0 DRV_DISABLE command failed (%d); clocks active, reopening RC0\n",
+			 cmd_ret);
+
+	/* 4.19/5.15 order: unconditionally ungate PARF_CLKREQ_OVERRIDE after DRV_DISABLE */
+	val = readl_relaxed(pcie->parf + PARF_CLKREQ_OVERRIDE);
+	val &= ~(PARF_CLKREQ_IN_ENABLE | PARF_CLKREQ_IN_VALUE);
+	writel_relaxed(val, pcie->parf + PARF_CLKREQ_OVERRIDE);
+	wmb();
+
+	WRITE_ONCE(pci->cfg_access_disabled, false);
+	smp_wmb();
+
+	if (pp->has_msi_ctrl)
+		dw_pcie_msi_init(pp);
+
+	qcom_pcie_icc_opp_update(pcie);
+	WRITE_ONCE(pcie->drv_suspended, false);
+	if (READ_ONCE(drv_diag) || cmd_ret)
+		dev_info(pci->dev, "RC0 DRV resumed (cmd_ret=%d clkreq_ovr=0x%x)\n",
+			 cmd_ret, readl_relaxed(pcie->parf + PARF_CLKREQ_OVERRIDE));
+	mutex_unlock(&pcie->rc_lock);
+	return 0;
+
+err_clks:
+	/* Gate back any clocks enabled during this failed resume (pipe first) */
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (!(enabled_clks_mask & BIT(i)))
+			continue;
+		if (res->clks[i].id && !strcmp(res->clks[i].id, "pipe")) {
+			clk_disable_unprepare(res->clks[i].clk);
+			pcie->drv_clks_disabled_mask |= BIT(i);
+			enabled_clks_mask &= ~BIT(i);
+		}
+	}
+	for (i = 0; i < res->num_clks && i < 32; i++) {
+		if (!(enabled_clks_mask & BIT(i)))
+			continue;
+		clk_disable_unprepare(res->clks[i].clk);
+		pcie->drv_clks_disabled_mask |= BIT(i);
+	}
+err_phy:
+	if (resumed_port) {
+		list_for_each_entry(port, &pcie->ports, list) {
+			qcom_qmp_pcie_drv_suspend(port->phy);
+			if (port == resumed_port)
+				break;
+		}
+	}
+	if (icc_mem_set_here)
+		icc_set_bw(pcie->icc_mem, 0, 0);
+err_icc_cpu:
+	if (icc_cpu_enabled_here && !icc_disable(pcie->icc_cpu))
+		pcie->rc_icc_cpu_disabled = true;
+err_unlock:
+	dev_err(pci->dev,
+		"RC0 DRV resume aborted before register/config reopen (ret=%d clks_mask=0x%x)\n",
+		ret, pcie->drv_clks_disabled_mask);
+	mutex_unlock(&pcie->rc_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_drv_resume);
+
+void qcom_pcie_rc_drv_enable_irqs(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+	struct dw_pcie_rp *pp;
+	unsigned int ctrl;
+
+	if (!pcie)
+		return;
+
+	pp = &pcie->pci->pp;
+	mutex_lock(&pcie->rc_lock);
+	for (ctrl = 0; ctrl < MAX_MSI_CTRLS; ctrl++) {
+		if ((pcie->drv_msi_disabled_mask & BIT(ctrl)) && pp->msi_irq[ctrl] > 0)
+			enable_irq(pp->msi_irq[ctrl]);
+	}
+	pcie->drv_msi_disabled_mask = 0;
+
+	if (pcie->rp_irq_disabled && pcie->rp_irq > 0) {
+		enable_irq(pcie->rp_irq);
+		pcie->rp_irq_disabled = false;
+	}
+	mutex_unlock(&pcie->rc_lock);
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_drv_enable_irqs);
+
+static int __init qcom_pcie_driver_init(void)
+{
+	int ret;
+
+	ret = platform_driver_register(&qcom_pcie_driver);
+	if (ret)
+		return ret;
+
+	ret = register_rpmsg_driver(&qcom_pcie_drv_rpmsg_driver);
+	if (ret)
+		pr_warn("qcom-pcie: pcie_drv rpmsg register failed: %d\n", ret);
+
+	return 0;
+}
+device_initcall(qcom_pcie_driver_init);
