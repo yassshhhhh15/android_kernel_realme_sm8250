@@ -14,9 +14,9 @@ static char *flow_buf = NULL;
 static char *flow_buf_curr = NULL;
 static int flow_index=0;
 static int stage_start=0;
-static const int flow_size = 16;
-static const int stage_brief_size = 64;
-static const int stage_total_size = stage_brief_size*flow_size;
+#define flow_size 16
+#define stage_brief_size 64
+#define stage_total_size (stage_brief_size * flow_size)
 
 static struct task_struct *block_thread = NULL;
 static bool timer_started = false;
@@ -176,7 +176,7 @@ ssize_t get_last_pwkey_stage(char *buf)
 {
     if (stage_start != flow_index) {
         int last_index = (flow_index == 0) ? (flow_size - 1) : (flow_index - 1);
-        snprintf(buf, 64, (last_index*stage_brief_size + flow_buf));
+        snprintf(buf, 64, "%s", (last_index*stage_brief_size + flow_buf));
     } else {
         sprintf(buf, "");
     }
@@ -259,7 +259,7 @@ void record_stage(const char *buf)
     POWER_MONITOR_DEBUG_PRINTK("%s: buf:%s\n", __func__, buf);
 
     memset(flow_buf_curr, 0, stage_brief_size);
-    snprintf(flow_buf_curr, stage_brief_size, buf);
+    snprintf(flow_buf_curr, stage_brief_size, "%s", buf);
     flow_buf_curr+=stage_brief_size;
 
     //w lock index
