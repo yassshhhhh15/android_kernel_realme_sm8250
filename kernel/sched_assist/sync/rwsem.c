@@ -106,12 +106,12 @@ bool rwsem_list_add(struct task_struct *tsk, struct list_head *entry, struct lis
 
 void rwsem_set_inherit_ux(struct task_struct *tsk, struct task_struct *waiter_task, struct task_struct *owner, struct rw_semaphore *sem)
 {
-	bool is_ux = test_set_inherit_ux(tsk);
-	if (waiter_task && is_ux) {
-		if (rwsem_owner_is_writer(owner) && sem && !sem->ux_dep_task) {
+	int inherit_val = locking_inherit_ux_val(tsk);
+	if (waiter_task && inherit_val) {
+		if (rwsem_owner_is_writer(owner) && sem && !sem->ux_dep_task && !rt_task(owner)) {
 			int type = get_ux_state_type(owner);
 			if ((UX_STATE_NONE == type) || (UX_STATE_INHERIT == type)) {
-				set_inherit_ux(owner, INHERIT_UX_RWSEM, tsk->ux_depth, tsk->ux_state);
+				set_inherit_ux(owner, INHERIT_UX_RWSEM, tsk->ux_depth, inherit_val);
 				sem->ux_dep_task = owner;
 			}
 		}

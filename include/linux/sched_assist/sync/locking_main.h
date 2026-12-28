@@ -6,6 +6,10 @@
 #ifndef _OPLUS_LOCKING_MAIN_H_
 #define _OPLUS_LOCKING_MAIN_H_
 
+#include <linux/sched.h>
+#include <linux/sched/rt.h>
+#include <linux/sched_assist/sched_assist_common.h>
+
 #define cond_trace_printk(cond, fmt, ...)	\
 do {										\
 	if (cond)								\
@@ -88,6 +92,15 @@ static inline bool lock_supp_level(int level)
 static inline bool locking_opt_debug(int debug)
 {
 	return g_opt_debug & debug;
+}
+
+/* The UX state that the owner of a lock inherits from a waiter, 0 for none */
+static inline int locking_inherit_ux_val(struct task_struct *waiter)
+{
+	if (test_set_inherit_ux(waiter))
+		return waiter->ux_state;
+
+	return waiter && rt_task(waiter) ? SA_TYPE_LIGHT : 0;
 }
 
 void lk_sysfs_init(void);

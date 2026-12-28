@@ -64,21 +64,21 @@ void mutex_list_add(struct task_struct *task, struct list_head *entry, struct li
 
 void mutex_set_inherit_ux(struct mutex *lock, struct task_struct *task)
 {
-	bool is_ux = false;
+	int inherit_val;
 	struct task_struct *owner = NULL;
 	if (!lock) {
 		return;
 	}
-	is_ux = test_set_inherit_ux(task);
+	inherit_val = locking_inherit_ux_val(task);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
 	owner = __mutex_owner(lock);
 #else
 	owner = lock->owner;
 #endif
-	if (is_ux && !lock->ux_dep_task) {
+	if (inherit_val && !lock->ux_dep_task && owner && !rt_task(owner)) {
 		int type = get_ux_state_type(owner);
 		if ((UX_STATE_NONE == type) || (UX_STATE_INHERIT == type)) {
-			set_inherit_ux(owner, INHERIT_UX_MUTEX, task->ux_depth, task->ux_state);
+			set_inherit_ux(owner, INHERIT_UX_MUTEX, task->ux_depth, inherit_val);
 			lock->ux_dep_task = owner;
 		}
 	}
