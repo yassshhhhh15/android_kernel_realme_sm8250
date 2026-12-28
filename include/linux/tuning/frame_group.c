@@ -445,11 +445,17 @@ static void clear_all_static_frame_task(struct frame_group *grp)
 	}
 }
 
-static void add_task_to_frame_group(struct frame_group *grp, struct task_struct *task)
+/* Return true if the task is a static task of the group now, which holds a reference to it */
+static bool add_task_to_frame_group(struct frame_group *grp, struct task_struct *task)
 {
-	if (task->fbg_state || task->flags & PF_EXITING)
-		return;
+	if (task->fbg_state)
+		return (task->fbg_state & STATIC_FRAME_TASK) &&
+			task_get_frame_group(task) == grp;
 
+	if (task->flags & PF_EXITING)
+		return false;
+
+	get_task_struct(task);
 	list_add(&task->fbg_list, &grp->tasks);
 	task->fbg_state = STATIC_FRAME_TASK;
 
@@ -460,6 +466,8 @@ static void add_task_to_frame_group(struct frame_group *grp, struct task_struct 
 
 	/* Static frame task's depth is zero */
 	task->fbg_depth = 0;
+
+	return true;
 }
 
 void set_ui_thread(int pid, int tid)
@@ -476,18 +484,15 @@ void set_ui_thread(int pid, int tid)
 
 	rcu_read_lock();
 	ui = find_task_by_vpid(pid);
-	if (ui)
-		get_task_struct(ui);
-	rcu_read_unlock();
 
 	if (grp->ui)
 		clear_all_static_frame_task(grp);
 
-	if (ui) {
+	if (ui && add_task_to_frame_group(grp, ui)) {
 		grp->ui = ui;
 		grp->ui_pid = pid;
-		add_task_to_frame_group(grp, ui);
 	}
+	rcu_read_unlock();
 
 	raw_spin_unlock_irqrestore(&def_fbg_lock, flags);
 }
@@ -507,18 +512,15 @@ void set_render_thread(int pid, int tid)
 
 	rcu_read_lock();
 	render = find_task_by_vpid(tid);
-	if (render)
-		get_task_struct(render);
-	rcu_read_unlock();
 
 	if (grp->render)
 		remove_task_from_frame_group(grp->render);
 
-	if (render) {
+	if (render && add_task_to_frame_group(grp, render)) {
 		grp->render = render;
 		grp->render_pid = tid;
-		add_task_to_frame_group(grp, render);
 	}
+	rcu_read_unlock();
 
 	raw_spin_unlock_irqrestore(&def_fbg_lock, flags);
 }
@@ -544,18 +546,15 @@ void set_sf_thread(int pid, int tid)
 
 	rcu_read_lock();
 	ui = find_task_by_vpid(pid);
-	if (ui)
-		get_task_struct(ui);
-	rcu_read_unlock();
 
 	if (grp->ui)
 		clear_all_static_frame_task(grp);
 
-	if (ui) {
+	if (ui && add_task_to_frame_group(grp, ui)) {
 		grp->ui = ui;
 		grp->ui_pid = pid;
-		add_task_to_frame_group(grp, ui);
 	}
+	rcu_read_unlock();
 
 	raw_spin_unlock_irqrestore(&sf_fbg_lock, flags);
 }
@@ -575,18 +574,15 @@ void set_renderengine_thread(int pid, int tid)
 
 	rcu_read_lock();
 	render = find_task_by_vpid(tid);
-	if (render)
-		get_task_struct(render);
-	rcu_read_unlock();
 
 	if (grp->render)
 		remove_task_from_frame_group(grp->render);
 
-	if (render) {
+	if (render && add_task_to_frame_group(grp, render)) {
 		grp->render = render;
 		grp->render_pid = tid;
-		add_task_to_frame_group(grp, render);
 	}
+	rcu_read_unlock();
 
 	raw_spin_unlock_irqrestore(&sf_fbg_lock, flags);
 }
@@ -601,19 +597,16 @@ bool add_rm_related_frame_task(int pid, int tid, int add, int r_depth, int r_wid
 
 	rcu_read_lock();
 	tsk = find_task_by_vpid(tid);
-	rcu_read_unlock();
 
 	if (!tsk)
 		goto out;
 
 	grp = &default_frame_boost_group;
 	raw_spin_lock_irqsave(&def_fbg_lock, flags);
-	if (add) {
-		get_task_struct(tsk);
+	if (add)
 		add_task_to_frame_group(grp, tsk);
-	} else if (!add) {
+	else if (task_get_frame_group(tsk) == grp)
 		remove_task_from_frame_group(tsk);
-	}
 	raw_spin_unlock_irqrestore(&def_fbg_lock, flags);
 
 	if (r_depth > 0 && r_width > 0) {
@@ -622,6 +615,7 @@ bool add_rm_related_frame_task(int pid, int tid, int add, int r_depth, int r_wid
 
 	success = true;
 out:
+	rcu_read_unlock();
 	return success;
 }
 EXPORT_SYMBOL_GPL(add_rm_related_frame_task);
@@ -634,7 +628,6 @@ bool add_task_to_game_frame_group(int tid, int add)
 
 	rcu_read_lock();
 	tsk = find_task_by_vpid(tid);
-	rcu_read_unlock();
 
 	/* game_frame_boost_group not add binder task */
 	if (!tsk || strstr(tsk->comm, "binder:") || strstr(tsk->comm, "HwBinder:"))
@@ -642,16 +635,15 @@ bool add_task_to_game_frame_group(int tid, int add)
 
 	grp = &game_frame_boost_group;
 	raw_spin_lock_irqsave(&game_fbg_lock, flags);
-	if (add) {
-		get_task_struct(tsk);
+	if (add)
 		add_task_to_frame_group(grp, tsk);
-	} else if (!add) {
+	else if (task_get_frame_group(tsk) == grp)
 		remove_task_from_frame_group(tsk);
-	}
 	raw_spin_unlock_irqrestore(&game_fbg_lock, flags);
 
 	success = true;
 out:
+	rcu_read_unlock();
 	return success;
 }
 EXPORT_SYMBOL_GPL(add_task_to_game_frame_group);
