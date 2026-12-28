@@ -3980,7 +3980,7 @@ static ssize_t kernel_grip_write(struct file *file, const char __user *buffer,
 		return count;
 	}
 
-	if (count > PAGESIZE) {
+	if (count >= PAGESIZE) {
 		TPD_INFO("%s: count is too large :%d.\n",  __func__, (int)count);
 		return count;
 	}
