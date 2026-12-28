@@ -8,6 +8,7 @@
 #include <linux/init.h>
 #include <linux/highmem.h>
 #include <linux/vmpressure.h>
+#include <linux/sizes.h>
 #include <linux/vmstat.h>
 #include <linux/file.h>
 #include <linux/writeback.h>
@@ -63,11 +64,24 @@ static struct reclaim_state async_reclaim_state = {
 	.reclaimed_slab = 0,
 };
 
+/* 256 MB */
+#define FILE_CACHE_LOW_LIMIT	(SZ_256M >> PAGE_SHIFT)
+
+static bool file_cache_is_low(void)
+{
+	return global_node_page_state(NR_ACTIVE_FILE) +
+	       global_node_page_state(NR_INACTIVE_FILE) < FILE_CACHE_LOW_LIMIT;
+}
+
 bool wakeup_shrink_slabd(gfp_t gfp_mask, int nid,
 				 struct mem_cgroup *memcg,
 				 int priority)
 {
 	if (unlikely(!kshrink_slabd_setup))
+		return false;
+
+	/* The caller has to free the slab memory itself then */
+	if (file_cache_is_low())
 		return false;
 
 	/* Another task is queueing work, or kshrink_slabd is picking it up */
