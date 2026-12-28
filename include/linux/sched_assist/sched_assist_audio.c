@@ -92,6 +92,10 @@ static void add_pid(int pid)
 	struct pid_node *pnode, *pos;
 
 	mutex_lock(&debug_pids_mutex);
+	if (!debug_pids) {
+		mutex_unlock(&debug_pids_mutex);
+		return;
+	}
 	list_for_each_entry(pos, debug_pids, list) {
 		if (pos->pid == pid) {
 			mutex_unlock(&debug_pids_mutex);
@@ -116,6 +120,10 @@ static void remove_pid(int pid)
 	struct pid_node *pos, *tmp;
 
 	mutex_lock(&debug_pids_mutex);
+	if (!debug_pids) {
+		mutex_unlock(&debug_pids_mutex);
+		return;
+	}
 	list_for_each_entry_safe(pos, tmp, debug_pids, list) {
 		if (pid == pos->pid) {
 			list_del(&pos->list);
@@ -131,10 +139,11 @@ static void pids_release(void)
 {
 	struct pid_node *pos, *tmp;
 
-	if (!debug_pids)
-		return;
-
 	mutex_lock(&debug_pids_mutex);
+	if (!debug_pids) {
+		mutex_unlock(&debug_pids_mutex);
+		return;
+	}
 	list_for_each_entry_safe(pos, tmp, debug_pids, list) {
 		list_del(&pos->list);
 		kfree(pos);
@@ -146,10 +155,11 @@ static void pids_release(void)
 
 static bool pids_init(void)
 {
-	if (debug_pids)
-		return true;
-
 	mutex_lock(&debug_pids_mutex);
+	if (debug_pids) {
+		mutex_unlock(&debug_pids_mutex);
+		return true;
+	}
 	debug_pids = kzalloc(sizeof(struct list_head), GFP_KERNEL);
 	if (!debug_pids) {
 		ux_err("OOM when allocating audio debug_pids\n");
@@ -168,6 +178,11 @@ static int pids_clean_and_show(char *buffer, int size)
 	struct pid_node *pos, *tmp;
 
 	mutex_lock(&debug_pids_mutex);
+	if (!debug_pids) {
+		mutex_unlock(&debug_pids_mutex);
+		return 0;
+	}
+	rcu_read_lock();
 	list_for_each_entry_safe(pos, tmp, debug_pids, list) {
 		task = find_task_by_vpid(pos->pid);
 		if (task) {
@@ -189,6 +204,7 @@ static int pids_clean_and_show(char *buffer, int size)
 			}
 		}
 	}
+	rcu_read_unlock();
 	mutex_unlock(&debug_pids_mutex);
 	return len;
 }

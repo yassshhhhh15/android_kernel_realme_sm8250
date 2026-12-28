@@ -2856,14 +2856,14 @@ static ssize_t proc_im_flag_app_read(struct file *file, char __user *buf,
 	size_t len = 0;
 	struct task_struct *task = NULL;
 
+	rcu_read_lock();
 	task = find_task_by_vpid(global_im_flag_pid);
-	if (task && can_access_im_flag_app(task)) {
-		get_task_struct(task);
+	if (task && can_access_im_flag_app(task))
 		len = snprintf(buffer, sizeof(buffer), "comm=%s pid=%d tgid=%d im_flag=%d\n",
 			task->comm, task->pid, task->tgid, task->ux_im_flag);
-		put_task_struct(task);
-	} else
+	else
 		len = snprintf(buffer, sizeof(buffer), "Can not find task\n");
+	rcu_read_unlock();
 
 	return simple_read_from_buffer(buf, count, ppos, buffer, len);
 }
