@@ -46,4 +46,5 @@ OPLUS_TARGET=kebab ./build.sh pack-boot \
 ## 4. Device Safety, Testing & Git Discipline
 - **Never** run live `rmmod` on running devices or `ioremap`/read unverified MMIO physical addresses.
 - **Never** `git push`, merge PRs, or permanently flash `boot`/`vendor` without explicit user approval (`fastboot boot` RAM test for iteration).
-- Follow `CONTRIBUTING.md`: atomic subsystem-prefixed commits, no binaries/secrets/host paths, preserve unrelated uncommitted work, and verify live under SELinux `Enforcing` before marking a subsystem `VERIFIED`.
+- **No porting plans or working notes in the code tree**: Never place or commit porting plans, audit reports, implementation proposals, agent handoff docs, or temporary investigation notes into the tracked kernel tree (including `Documentation/`, `Documentation/sm8250/`, or repo root). Keep all planning, audit, and handoff documents under gitignored `out/` (e.g., `out/plans/`, `out/docs/`) or outside the kernel repository.
+- Follow `CONTRIBUTING.md`: atomic subsystem-prefixed commits, no binaries/secrets/host paths, no ephemeral phase/stage labels in commit subjects or code, preserve unrelated uncommitted work, and verify live under SELinux `Enforcing` before marking a subsystem `VERIFIED`.

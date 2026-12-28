@@ -25,3 +25,8 @@ Signed-off-by: Your Name <your.email@example.com>
    `OPLUS_FEATURE_*` module selection instead.
 3. **No binaries or secrets**: Never commit `.img`, `.ko`, `.dtb`, `.dtbo`,
    `.o`, firmware blobs, absolute host paths, or personal device identifiers.
+4. **No porting plans or agent working notes**: Never add or commit porting
+   plans, audit reports, implementation proposals, agent handoff docs, or
+   temporary bring-up notes into the tracked kernel tree (including
+   `Documentation/` or the repository root). Keep them under gitignored
+   `out/` (e.g., `out/plans/`) or outside the kernel repository.
