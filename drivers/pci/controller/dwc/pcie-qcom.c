@@ -2252,6 +2252,7 @@ static int qcom_pcie_check_ep_pm(struct pci_dev *pdev, void *data)
 	chk->has_ep = true;
 	if (device_may_wakeup(&pdev->dev) ||
 	    pdev->skip_bus_pm ||
+	    pdev->dev.pm_domain ||
 	    (pdev->current_state != PCI_D3hot &&
 	     pdev->current_state != PCI_D3cold)) {
 		chk->can_power_down = false;
