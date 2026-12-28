@@ -944,6 +944,45 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 }
 EXPORT_SYMBOL_GPL(mhi_pm_suspend);
 
+int mhi_pm_wait_m2(struct mhi_controller *mhi_cntrl, u32 timeout_ms)
+{
+	int ret = 0;
+
+	if (!mhi_cntrl)
+		return -EINVAL;
+	if (READ_ONCE(mhi_cntrl->pm_state) == MHI_PM_DISABLE)
+		return -EINVAL;
+	if (MHI_PM_IN_ERROR_STATE(READ_ONCE(mhi_cntrl->pm_state)))
+		return -EIO;
+	if (atomic_read(&mhi_cntrl->pending_pkts) ||
+	    atomic_read(&mhi_cntrl->dev_wake))
+		return -EBUSY;
+
+	if (timeout_ms)
+		wait_event_timeout(mhi_cntrl->state_event,
+				   (READ_ONCE(mhi_cntrl->dev_state) == MHI_STATE_M2 &&
+				    READ_ONCE(mhi_cntrl->pm_state) == MHI_PM_M2) ||
+				   MHI_PM_IN_ERROR_STATE(READ_ONCE(mhi_cntrl->pm_state)),
+				   msecs_to_jiffies(timeout_ms));
+
+	read_lock_bh(&mhi_cntrl->pm_lock);
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		ret = -EIO;
+	else if (atomic_read(&mhi_cntrl->pending_pkts) ||
+		 atomic_read(&mhi_cntrl->dev_wake))
+		ret = -EBUSY;
+	else if (mhi_cntrl->dev_state != MHI_STATE_M2 ||
+		 mhi_cntrl->pm_state != MHI_PM_M2)
+		ret = -ETIMEDOUT;
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+
+	if (!ret)
+		mb();
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_wait_m2);
+
 static int __mhi_pm_resume(struct mhi_controller *mhi_cntrl, bool force)
 {
 	struct mhi_chan *itr, *tmp;

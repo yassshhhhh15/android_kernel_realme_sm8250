@@ -6301,7 +6301,7 @@ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
 {
 	int recovery_start_count;
 
-	if (!ab->is_reset)
+	if (!READ_ONCE(ab->is_reset))
 		return;
 
 	recovery_start_count = atomic_inc_return(&ab->recovery_start_count);
@@ -6335,6 +6335,11 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 
 	switch (ar->state) {
 	case ATH11K_STATE_OFF:
+		if (ath11k_core_reset_in_progress(ab)) {
+			ath11k_warn(ab, "deferring mac start while recovery is in progress\n");
+			mutex_unlock(&ar->conf_mutex);
+			return -EAGAIN;
+		}
 		ar->state = ATH11K_STATE_ON;
 		break;
 	case ATH11K_STATE_RESTARTING:
@@ -6447,6 +6452,7 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 
 err:
 	ar->state = ATH11K_STATE_OFF;
+	ath11k_core_abort_reset(ab);
 	mutex_unlock(&ar->conf_mutex);
 
 	return ret;
@@ -9011,7 +9017,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
 			ath11k_reg_set_cc(ar);
 
-		if (ab->is_reset) {
+		if (READ_ONCE(ab->is_reset)) {
 			recovery_count = atomic_inc_return(&ab->recovery_count);
 			ath11k_dbg(ab, ATH11K_DBG_BOOT,
 				   "recovery count %d\n", recovery_count);
@@ -9021,7 +9027,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 			if (recovery_count == ab->num_radios) {
 				atomic_dec(&ab->reset_count);
 				complete(&ab->reset_complete);
-				ab->is_reset = false;
+				WRITE_ONCE(ab->is_reset, false);
 				atomic_set(&ab->fail_cont_count, 0);
 				ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset success\n");
 			}

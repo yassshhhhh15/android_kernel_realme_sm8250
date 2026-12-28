@@ -9251,6 +9251,11 @@ int ath11k_wmi_wow_host_wakeup_ind(struct ath11k *ar)
 	return ret;
 }
 
+static bool sm8250_wow_pause_disabled = true;
+module_param(sm8250_wow_pause_disabled, bool, 0644);
+static unsigned int sm8250_wow_flags = WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW;
+module_param(sm8250_wow_flags, uint, 0644);
+
 int ath11k_wmi_wow_enable(struct ath11k *ar)
 {
 	struct wmi_wow_enable_cmd *cmd;
@@ -9267,8 +9272,20 @@ int ath11k_wmi_wow_enable(struct ath11k *ar)
 			  FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
 
 	cmd->enable = 1;
-	cmd->pause_iface_config = WOW_IFACE_PAUSE_ENABLED;
-	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "tlv wow enable\n");
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		/* SM8250 keeps PCIe in D0 and RC0 link up during WoW sleep.
+		 * Signal D0-WoW (pause disabled) so QCA6390 firmware does not
+		 * enter the PCIe link-down host-interface pause/unpause path.
+		 */
+		cmd->pause_iface_config = sm8250_wow_pause_disabled ?
+					  WOW_IFACE_PAUSE_DISABLED :
+					  WOW_IFACE_PAUSE_ENABLED;
+		cmd->flags = sm8250_wow_flags;
+	} else {
+		cmd->pause_iface_config = WOW_IFACE_PAUSE_ENABLED;
+	}
+	ath11k_info(ar->ab, "wow-diag wmi_wow_enable: pause=%u flags=0x%x\n",
+		    cmd->pause_iface_config, cmd->flags);
 
 	ret = ath11k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);
 	if (ret) {

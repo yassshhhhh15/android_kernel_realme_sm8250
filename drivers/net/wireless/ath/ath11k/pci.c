@@ -634,6 +634,32 @@ static void ath11k_pci_free_region(struct ath11k_pci *ab_pci)
 		pci_disable_device(pci_dev);
 }
 
+static void ath11k_pci_clear_l1ss(struct pci_dev *pdev)
+{
+	int pos;
+	u32 val;
+
+	if (!pdev)
+		return;
+
+	pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_L1SS);
+	if (!pos)
+		return;
+
+	if (pci_read_config_dword(pdev, pos + PCI_L1SS_CTL1, &val))
+		return;
+
+	if (val & PCI_L1SS_CTL1_L1SS_MASK) {
+		val &= ~PCI_L1SS_CTL1_L1SS_MASK;
+		pci_write_config_dword(pdev, pos + PCI_L1SS_CTL1, val);
+	}
+}
+
+static bool sm8250_aspm_l1ss = true;
+module_param(sm8250_aspm_l1ss, bool, 0644);
+MODULE_PARM_DESC(sm8250_aspm_l1ss,
+		 "On SM8250 QCA6390 keep PCIe ASPM L1/L1SS enabled and disable only L0s (default Y)");
+
 static void ath11k_pci_aspm_disable(struct ath11k_pci *ab_pci)
 {
 	struct ath11k_base *ab = ab_pci->ab;
@@ -646,25 +672,48 @@ static void ath11k_pci_aspm_disable(struct ath11k_pci *ab_pci)
 		   u16_get_bits(ab_pci->link_ctl, PCI_EXP_LNKCTL_ASPM_L0S),
 		   u16_get_bits(ab_pci->link_ctl, PCI_EXP_LNKCTL_ASPM_L1));
 
-	/* disable L0s and L1 */
+	/* disable L0s and L1 during firmware boot */
 	pcie_capability_clear_word(ab_pci->pdev, PCI_EXP_LNKCTL,
 				   PCI_EXP_LNKCTL_ASPMC);
+
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		if (READ_ONCE(sm8250_aspm_l1ss)) {
+			pci_disable_link_state(ab_pci->pdev, PCIE_LINK_STATE_L0S);
+			ab_pci->link_ctl &= ~PCI_EXP_LNKCTL_ASPM_L0S;
+		} else {
+			struct pci_dev *bridge = ab_pci->pdev->bus ?
+						 ab_pci->pdev->bus->self : NULL;
+
+			pci_disable_link_state(ab_pci->pdev, PCIE_LINK_STATE_ALL);
+			ath11k_pci_clear_l1ss(ab_pci->pdev);
+			ath11k_pci_clear_l1ss(bridge);
+		}
+	}
 
 	set_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags);
 }
 
 static void ath11k_pci_aspm_restore(struct ath11k_pci *ab_pci)
 {
-	if (of_machine_is_compatible("qcom,sm8250")) {
+	u16 aspm_val;
+
+	if (of_machine_is_compatible("qcom,sm8250") && !READ_ONCE(sm8250_aspm_l1ss)) {
 		clear_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags);
 		return;
 	}
 
-	if (test_and_clear_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags))
+	if (test_and_clear_bit(ATH11K_PCI_ASPM_RESTORE, &ab_pci->flags)) {
+		aspm_val = ab_pci->link_ctl & PCI_EXP_LNKCTL_ASPMC;
+		if (of_machine_is_compatible("qcom,sm8250"))
+			aspm_val &= ~PCI_EXP_LNKCTL_ASPM_L0S;
 		pcie_capability_clear_and_set_word(ab_pci->pdev, PCI_EXP_LNKCTL,
 						   PCI_EXP_LNKCTL_ASPMC,
-						   ab_pci->link_ctl &
-						   PCI_EXP_LNKCTL_ASPMC);
+						   aspm_val);
+		if (of_machine_is_compatible("qcom,sm8250") &&
+		    READ_ONCE(sm8250_aspm_l1ss))
+			pci_enable_link_state(ab_pci->pdev,
+					      PCIE_LINK_STATE_ALL & ~PCIE_LINK_STATE_L0S);
+	}
 }
 
 #ifdef CONFIG_DEV_COREDUMP
@@ -735,13 +784,159 @@ static int ath11k_pci_coredump_calculate_size(struct ath11k_base *ab, u32 *dump_
 	return len;
 }
 
+#define ATH11K_MAX_RDDM_TABLE_SIZE	6
+#define ATH11K_MAX_SFR_LEN		2048
+
+struct ath11k_rddm_table_info {
+	u64 base_address;
+	u64 actual_phys_address;
+	u64 size;
+	char description[20];
+	char file_name[20];
+};
+
+struct ath11k_rddm_header {
+	u32 version;
+	u32 header_size;
+	struct ath11k_rddm_table_info table_info[ATH11K_MAX_RDDM_TABLE_SIZE];
+};
+
+static void ath11k_pci_dump_q6_sfr(struct ath11k_base *ab,
+				   struct image_info *rddm_img)
+{
+	struct mhi_buf *mhi_buf;
+	struct ath11k_rddm_header *hdr;
+	u32 data_entries, table_size, n, seg_idx = 0;
+	u64 seg_off, rem_seg_len, skip_len, copy_len, copied = 0;
+	bool found = false;
+
+	if (!rddm_img || !rddm_img->mhi_buf || rddm_img->entries < 2) {
+		ath11k_warn(ab, "Q6-SFR skip: invalid rddm_image entries=%d\n",
+			    rddm_img ? rddm_img->entries : -1);
+		return;
+	}
+
+	/* Last entry in rddm_img is the BHIe vector table; data is 0..entries-2. */
+	data_entries = (u32)(rddm_img->entries - 1);
+	mhi_buf = rddm_img->mhi_buf;
+	if (!mhi_buf[0].buf || mhi_buf[0].len < 8) {
+		ath11k_warn(ab, "Q6-SFR skip: seg0 invalid len=%zu\n",
+			    mhi_buf[0].len);
+		return;
+	}
+
+	hdr = (struct ath11k_rddm_header *)mhi_buf[0].buf;
+	if (hdr->header_size < 8 ||
+	    hdr->header_size > sizeof(*hdr) ||
+	    hdr->header_size > mhi_buf[0].len) {
+		ath11k_warn(ab, "Q6-SFR invalid rddm_header: ver=0x%x hdr_sz=%u seg0_len=%zu\n",
+			    hdr->version, hdr->header_size, mhi_buf[0].len);
+		return;
+	}
+
+	table_size = (hdr->header_size - 8) / sizeof(struct ath11k_rddm_table_info);
+	if (!table_size || table_size > ATH11K_MAX_RDDM_TABLE_SIZE) {
+		ath11k_warn(ab, "Q6-SFR invalid table_size=%u hdr_sz=%u\n",
+			    table_size, hdr->header_size);
+		return;
+	}
+
+	seg_off = hdr->header_size;
+	rem_seg_len = mhi_buf[0].len - hdr->header_size;
+
+	for (n = 0; n < table_size; n++) {
+		struct ath11k_rddm_table_info *ti = &hdr->table_info[n];
+		size_t fn_len = strnlen(ti->file_name, sizeof(ti->file_name));
+
+		if (fn_len == strlen("Q6-SFR.bin") &&
+		    !strncmp(ti->file_name, "Q6-SFR.bin", fn_len)) {
+			u8 *sfr_buf;
+			u32 out_len;
+
+			found = true;
+			if (!ti->size) {
+				ath11k_warn(ab, "Q6-SFR.bin is empty\n");
+				return;
+			}
+
+			copy_len = min_t(u64, ti->size, ATH11K_MAX_SFR_LEN);
+			sfr_buf = kzalloc(copy_len + 1, GFP_KERNEL);
+			if (!sfr_buf)
+				return;
+
+			while (copied < copy_len) {
+				u64 chunk;
+
+				while (!rem_seg_len) {
+					seg_idx++;
+					if (seg_idx >= data_entries ||
+					    !mhi_buf[seg_idx].buf) {
+						ath11k_warn(ab, "Q6-SFR truncated at seg=%u/%u copied=%llu/%llu\n",
+							    seg_idx, data_entries,
+							    copied, copy_len);
+						goto emit_sfr;
+					}
+					seg_off = 0;
+					rem_seg_len = mhi_buf[seg_idx].len;
+				}
+				chunk = min_t(u64, copy_len - copied, rem_seg_len);
+				memcpy(sfr_buf + copied,
+				       (u8 *)mhi_buf[seg_idx].buf + seg_off,
+				       chunk);
+				copied += chunk;
+				seg_off += chunk;
+				rem_seg_len -= chunk;
+			}
+emit_sfr:
+			for (out_len = 0; out_len < copied; out_len++) {
+				u8 c = sfr_buf[out_len];
+
+				if (c == '\0')
+					break;
+				if (c < 0x20 || c > 0x7e)
+					sfr_buf[out_len] = ' ';
+			}
+			sfr_buf[out_len] = '\0';
+			ath11k_err(ab, "Q6-SFR (file_sz=%llu copied=%llu): %s\n",
+				   ti->size, copied, sfr_buf);
+			kfree(sfr_buf);
+			return;
+		}
+
+		skip_len = ti->size;
+		while (skip_len) {
+			u64 step;
+
+			while (!rem_seg_len) {
+				seg_idx++;
+				if (seg_idx >= data_entries ||
+				    !mhi_buf[seg_idx].buf) {
+					ath11k_warn(ab, "Q6-SFR skip overflow at entry=%u seg=%u/%u\n",
+						    n, seg_idx, data_entries);
+					return;
+				}
+				seg_off = 0;
+				rem_seg_len = mhi_buf[seg_idx].len;
+			}
+			step = min_t(u64, skip_len, rem_seg_len);
+			skip_len -= step;
+			seg_off += step;
+			rem_seg_len -= step;
+		}
+	}
+
+	if (!found)
+		ath11k_warn(ab, "Q6-SFR.bin not found in %u RDDM table entries\n",
+			    table_size);
+}
+
 static void ath11k_pci_coredump_download(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
 	struct image_info *rddm_img, *fw_img;
 	struct timespec64 timestamp;
-	int i, len, mem_idx;
+	int i, len, mem_idx, rddm_ret;
 	enum ath11k_fw_crash_dump_type mem_type;
 	struct ath11k_dump_file_data *file_data;
 	struct ath11k_tlv_dump_data *dump_tlv;
@@ -749,7 +944,12 @@ static void ath11k_pci_coredump_download(struct ath11k_base *ab)
 	void *buf;
 	u32 dump_seg_sz[FW_CRASH_DUMP_TYPE_MAX] = {};
 
-	ath11k_mhi_coredump(mhi_ctrl, false);
+	rddm_ret = ath11k_mhi_coredump(mhi_ctrl, false);
+	if (!rddm_ret)
+		ath11k_pci_dump_q6_sfr(ab, mhi_ctrl->rddm_image);
+	else
+		ath11k_warn(ab, "RDDM image download did not complete: %d\n",
+			    rddm_ret);
 
 	len = ath11k_pci_coredump_calculate_size(ab, dump_seg_sz);
 	if (!len) {
@@ -892,11 +1092,41 @@ static void ath11k_pci_power_down(struct ath11k_base *ab, bool is_suspend)
 	ath11k_pci_sw_reset(ab_pci->ab, false);
 }
 
+static void ath11k_pci_log_mhi_state(struct ath11k_pci *ab_pci, const char *tag,
+				     int ret)
+{
+	struct ath11k_base *ab = ab_pci->ab;
+	struct pci_dev *pdev = ab_pci->pdev;
+	struct mhi_controller *mhi = ab_pci->mhi_ctrl;
+	u16 cmd = 0xffff, pmcsr = 0xffff, msi_ctl = 0xffff, lnksta = 0xffff;
+
+	pci_read_config_word(pdev, PCI_COMMAND, &cmd);
+	if (pdev->pm_cap)
+		pci_read_config_word(pdev, pdev->pm_cap + PCI_PM_CTRL, &pmcsr);
+	if (pdev->msi_cap)
+		pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_FLAGS, &msi_ctl);
+	pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
+
+	ath11k_info(ab,
+		    "wow-diag %s: ret=%d pci(cmd=0x%04x pmcsr=0x%04x msi=0x%04x lnk=0x%04x) mhi(dev=%d hw=%d pm=0x%x ee=%d hwee=%d wake=%d M0=%u M2=%u M3=%u)\n",
+		    tag, ret, cmd, pmcsr, msi_ctl, lnksta,
+		    mhi ? (int)mhi->dev_state : -1,
+		    mhi ? (int)mhi_get_mhi_state(mhi) : -1,
+		    mhi ? mhi->pm_state : 0,
+		    mhi ? (int)mhi->ee : -1,
+		    mhi ? (int)mhi_get_exec_env(mhi) : -1,
+		    mhi ? atomic_read(&mhi->dev_wake) : -1,
+		    mhi ? mhi->M0 : 0, mhi ? mhi->M2 : 0, mhi ? mhi->M3 : 0);
+}
+
 static int ath11k_pci_hif_suspend(struct ath11k_base *ab)
 {
 	struct ath11k_pci *ar_pci = ath11k_pci_priv(ab);
+	int ret;
 
-	return ath11k_mhi_suspend(ar_pci);
+	ret = ath11k_mhi_suspend(ar_pci);
+	ath11k_pci_log_mhi_state(ar_pci, "hif_suspend", ret);
+	return ret;
 }
 
 static int ath11k_pci_hif_resume(struct ath11k_base *ab)
@@ -904,7 +1134,9 @@ static int ath11k_pci_hif_resume(struct ath11k_base *ab)
 	struct ath11k_pci *ar_pci = ath11k_pci_priv(ab);
 	int ret;
 
+	ath11k_pci_log_mhi_state(ar_pci, "hif_resume_pre", 0);
 	ret = ath11k_mhi_resume(ar_pci);
+	ath11k_pci_log_mhi_state(ar_pci, "hif_resume_post", ret);
 	if (ret)
 		return ret;
 
@@ -938,7 +1170,7 @@ static int ath11k_pci_start(struct ath11k_base *ab)
 	 * On SM8250 QCA6390, restoring PCIe ASPM L0s/L1 causes TX queue
 	 * flush timeouts and AP disconnects.
 	 */
-	if (of_machine_is_compatible("qcom,sm8250"))
+	if (of_machine_is_compatible("qcom,sm8250") && !READ_ONCE(sm8250_aspm_l1ss))
 		ath11k_info(ab, "leaving PCI ASPM disabled on SM8250\n");
 	else if (test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags))
 		ath11k_pci_aspm_restore(ab_pci);
@@ -1474,6 +1706,11 @@ static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
 	if (READ_ONCE(ab_pci->deferred_resume))
 		return 0;
 
+	if (ath11k_core_reset_in_progress(ab)) {
+		ath11k_warn(ab, "deferring pci suspend while recovery is in progress\n");
+		return -EBUSY;
+	}
+
 	ret = ath11k_core_suspend(ab);
 	if (ret)
 		ath11k_warn(ab, "failed to suspend core: %d\n", ret);
@@ -1514,6 +1751,11 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 
 	if (READ_ONCE(ab_pci->deferred_resume))
 		return 0;
+
+	if (ath11k_core_reset_in_progress(ab)) {
+		ath11k_warn(ab, "deferring pci suspend_late while recovery is in progress\n");
+		return -EBUSY;
+	}
 
 	ret = ath11k_core_suspend_late(ab);
 	if (ret)
@@ -1878,7 +2120,14 @@ static int ath11k_pci_pm_notify(struct notifier_block *nb,
 	case PM_POST_HIBERNATION:
 		enable_delayed_work(&ab_pci->deferred_resume_work);
 		WRITE_ONCE(ab_pci->pm_suspending, false);
-		if (READ_ONCE(ab_pci->deferred_resume) &&
+		if (test_and_clear_bit(ATH11K_FLAG_WOW_RESET_PENDING,
+				       &ab->dev_flags)) {
+			spin_lock_bh(&ab->base_lock);
+			if (!test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags) &&
+			    !READ_ONCE(ab->is_reset))
+				queue_work(ab->workqueue_aux, &ab->reset_work);
+			spin_unlock_bh(&ab->base_lock);
+		} else if (READ_ONCE(ab_pci->deferred_resume) &&
 		    !test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags)) {
 			WRITE_ONCE(ab_pci->deferred_resume_retries, 0);
 			queue_delayed_work(system_unbound_wq,

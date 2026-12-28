@@ -288,6 +288,7 @@ enum ath11k_dev_flags {
 	ATH11K_FLAG_MULTI_MSI_VECTORS,
 	ATH11K_FLAG_FTM_SEGMENTED,
 	ATH11K_FLAG_RC_SUSPENDED,
+	ATH11K_FLAG_WOW_RESET_PENDING,
 };
 
 enum ath11k_monitor_flags {
@@ -1270,6 +1271,8 @@ void ath11k_core_free_bdf(struct ath11k_base *ab, struct ath11k_board_data *bd);
 int ath11k_core_check_dt(struct ath11k_base *ath11k);
 int ath11k_core_check_smbios(struct ath11k_base *ab);
 void ath11k_core_halt(struct ath11k *ar);
+bool ath11k_core_reset_in_progress(struct ath11k_base *ab);
+void ath11k_core_abort_reset(struct ath11k_base *ab);
 int ath11k_core_resume_early(struct ath11k_base *ab);
 int ath11k_core_resume(struct ath11k_base *ab);
 int ath11k_core_suspend(struct ath11k_base *ab);

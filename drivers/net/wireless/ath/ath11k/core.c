@@ -2497,26 +2497,74 @@ static void ath11k_core_restart(struct work_struct *work)
 	ret = ath11k_core_reconfigure_on_crash(ab);
 	if (ret) {
 		ath11k_err(ab, "failed to reconfigure driver on crash recovery\n");
+		ath11k_core_abort_reset(ab);
+		complete(&ab->restart_completed);
 		return;
 	}
 
-	if (ab->is_reset)
-		complete_all(&ab->reconfigure_complete);
+	if (READ_ONCE(ab->is_reset)) {
+		bool has_restarting = false;
+		int i;
 
-	if (!ab->is_reset)
+		complete_all(&ab->reconfigure_complete);
+		for (i = 0; i < ab->num_radios; i++) {
+			struct ath11k *ar = ab->pdevs[i].ar;
+
+			if (ar && ar->state == ATH11K_STATE_RESTARTING) {
+				has_restarting = true;
+				break;
+			}
+		}
+		if (!has_restarting) {
+			ath11k_info(ab, "crash recovery completed with all radios off\n");
+			ath11k_core_abort_reset(ab);
+		}
+	}
+
+	if (!READ_ONCE(ab->is_reset))
 		ath11k_core_post_reconfigure_recovery(ab);
 
 	complete(&ab->restart_completed);
 }
 
+bool ath11k_core_reset_in_progress(struct ath11k_base *ab)
+{
+	return READ_ONCE(ab->is_reset) ||
+	       test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) ||
+	       test_bit(ATH11K_FLAG_WOW_RESET_PENDING, &ab->dev_flags) ||
+	       work_busy(&ab->reset_work) ||
+	       work_busy(&ab->restart_work) ||
+	       work_busy(&ab->qmi.event_work);
+}
+EXPORT_SYMBOL(ath11k_core_reset_in_progress);
+
+void ath11k_core_abort_reset(struct ath11k_base *ab)
+{
+	if (!READ_ONCE(ab->is_reset))
+		return;
+
+	WRITE_ONCE(ab->is_reset, false);
+	clear_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
+	clear_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+	clear_bit(ATH11K_FLAG_WOW_RESET_PENDING, &ab->dev_flags);
+	if (atomic_read(&ab->reset_count) > 0)
+		atomic_dec(&ab->reset_count);
+	complete_all(&ab->reconfigure_complete);
+	complete(&ab->recovery_start);
+	complete(&ab->driver_recovery);
+	complete(&ab->reset_complete);
+}
+
 static void ath11k_core_reset(struct work_struct *work)
 {
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, reset_work);
-	int reset_count, fail_cont_count;
+	bool has_restarting = false;
+	int reset_count, fail_cont_count, i, ret;
 	long time_left;
 
 	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
 		ath11k_warn(ab, "ignore reset dev flags 0x%lx\n", ab->dev_flags);
+		complete(&ab->driver_recovery);
 		return;
 	}
 
@@ -2525,12 +2573,16 @@ static void ath11k_core_reset(struct work_struct *work)
 	 */
 	fail_cont_count = atomic_read(&ab->fail_cont_count);
 
-	if (fail_cont_count >= ATH11K_RESET_MAX_FAIL_COUNT_FINAL)
+	if (fail_cont_count >= ATH11K_RESET_MAX_FAIL_COUNT_FINAL) {
+		complete(&ab->driver_recovery);
 		return;
+	}
 
 	if (fail_cont_count >= ATH11K_RESET_MAX_FAIL_COUNT_FIRST &&
-	    time_before(jiffies, ab->reset_fail_timeout))
+	    time_before(jiffies, ab->reset_fail_timeout)) {
+		complete(&ab->driver_recovery);
 		return;
+	}
 
 	reset_count = atomic_inc_return(&ab->reset_count);
 
@@ -2548,6 +2600,7 @@ static void ath11k_core_reset(struct work_struct *work)
 		if (time_left) {
 			ath11k_dbg(ab, ATH11K_DBG_BOOT, "to skip reset\n");
 			atomic_dec(&ab->reset_count);
+			complete(&ab->driver_recovery);
 			return;
 		}
 
@@ -2558,7 +2611,7 @@ static void ath11k_core_reset(struct work_struct *work)
 
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset starting\n");
 
-	ab->is_reset = true;
+	WRITE_ONCE(ab->is_reset, true);
 	atomic_set(&ab->recovery_count, 0);
 	reinit_completion(&ab->recovery_start);
 	atomic_set(&ab->recovery_start_count, 0);
@@ -2569,16 +2622,31 @@ static void ath11k_core_reset(struct work_struct *work)
 	reinit_completion(&ab->reconfigure_complete);
 	ath11k_core_post_reconfigure_recovery(ab);
 
-	ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
+	for (i = 0; i < ab->num_radios; i++) {
+		struct ath11k *ar = ab->pdevs[i].ar;
 
-	time_left = wait_for_completion_timeout(&ab->recovery_start,
-						ATH11K_RECOVER_START_TIMEOUT_HZ);
+		if (ar && ar->state == ATH11K_STATE_RESTARTING) {
+			has_restarting = true;
+			break;
+		}
+	}
+
+	if (has_restarting) {
+		ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
+		time_left = wait_for_completion_timeout(&ab->recovery_start,
+							ATH11K_RECOVER_START_TIMEOUT_HZ);
+	}
 
 	ath11k_hif_irq_disable(ab);
 	ath11k_hif_ce_irq_disable(ab);
 
 	ath11k_hif_power_down(ab, false);
-	ath11k_hif_power_up(ab);
+	ret = ath11k_hif_power_up(ab);
+	if (ret) {
+		ath11k_err(ab, "failed to power up hif during reset: %d\n", ret);
+		ath11k_core_abort_reset(ab);
+		return;
+	}
 
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
 }

@@ -541,6 +541,9 @@ static int ath11k_wow_set_hw_filter(struct ath11k *ar)
 	lockdep_assert_held(&ar->conf_mutex);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (!arvif->is_up)
+			continue;
+
 		bitmap = WMI_HW_DATA_FILTER_DROP_NON_ICMPV6_MC |
 			WMI_HW_DATA_FILTER_DROP_NON_ARP_BC;
 		ret = ath11k_wmi_hw_data_filter_cmd(ar, arvif->vdev_id,
@@ -564,6 +567,9 @@ static int ath11k_wow_clear_hw_filter(struct ath11k *ar)
 	lockdep_assert_held(&ar->conf_mutex);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (!arvif->is_up)
+			continue;
+
 		ret = ath11k_wmi_hw_data_filter_cmd(ar, arvif->vdev_id, 0, false);
 
 		if (ret) {
@@ -584,7 +590,7 @@ static int ath11k_wow_arp_ns_offload(struct ath11k *ar, bool enable)
 	lockdep_assert_held(&ar->conf_mutex);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
-		if (arvif->vdev_type != WMI_VDEV_TYPE_STA)
+		if (arvif->vdev_type != WMI_VDEV_TYPE_STA || !arvif->is_up)
 			continue;
 
 		ret = ath11k_wmi_arp_ns_offload(ar, arvif, enable);
@@ -665,6 +671,9 @@ static int ath11k_wow_set_keepalive(struct ath11k *ar,
 	lockdep_assert_held(&ar->conf_mutex);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (!arvif->is_up)
+			continue;
+
 		ret = ath11k_mac_vif_set_keepalive(arvif, method, interval);
 		if (ret)
 			return ret;
@@ -695,6 +704,11 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 	struct ath11k *ar = hw->priv;
 	int ret;
 
+	if (ath11k_core_reset_in_progress(ar->ab)) {
+		ath11k_warn(ar->ab, "deferring wow suspend while recovery is in progress\n");
+		return -EBUSY;
+	}
+
 	ret = ath11k_mac_wait_tx_complete(ar);
 	if (ret) {
 		ath11k_warn(ar->ab, "failed to wait tx complete: %d\n", ret);
@@ -702,6 +716,7 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 	}
 
 	mutex_lock(&ar->conf_mutex);
+	ar->wow.wow_suspended = false;
 
 	ret = ath11k_dp_rx_pktlog_stop(ar->ab, true);
 	if (ret) {
@@ -779,6 +794,7 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 		ar->wow.hif_suspended = true;
 	}
 
+	ar->wow.wow_suspended = true;
 	goto exit;
 
 wakeup:
@@ -788,6 +804,7 @@ cleanup:
 	ath11k_wow_cleanup(ar);
 
 exit:
+	ath11k_info(ar->ab, "wow-diag suspend: ret=%d state=%d\n", ret, ar->state);
 	mutex_unlock(&ar->conf_mutex);
 	/* Abort suspend on transient MHI busy instead of dropping STA link. */
 	if (ret == -EBUSY)
@@ -804,53 +821,114 @@ void ath11k_wow_op_set_wakeup(struct ieee80211_hw *hw, bool enabled)
 	mutex_unlock(&ar->conf_mutex);
 }
 
+static void ath11k_wow_dump_ce_diag(struct ath11k_base *ab, const char *tag)
+{
+	struct ath11k *ar = ath11k_ab_to_ar(ab, 0);
+	enum ath11k_htc_ep_id eid = ar && ar->wmi ? ar->wmi->eid : 0;
+	int credits = eid < ATH11K_HTC_EP_COUNT ? ab->htc.endpoint[eid].tx_credits : -1;
+	int i;
+
+	ath11k_info(ab, "wow-diag %s: wmi_eid=%d credits=%d dev_flags=0x%lx\n",
+		    tag, eid, credits, ab->dev_flags);
+	for (i = 0; i < min_t(int, ab->hw_params.ce_count, 5); i++) {
+		struct ath11k_ce_pipe *pipe = &ab->ce.ce_pipe[i];
+		struct hal_srng *srng;
+		u32 hp = 0, tp = 0;
+
+		if (pipe->src_ring) {
+			srng = &ab->hal.srng_list[pipe->src_ring->hal_ring_id];
+			hp = srng->u.src_ring.hp;
+			tp = srng->u.src_ring.tp_addr ?
+			     *(volatile u32 *)srng->u.src_ring.tp_addr : 0;
+			ath11k_info(ab, "wow-diag %s: CE%d(SRC) hp=%u tp=%u age=%ums\n",
+				    tag, i, hp, tp,
+				    jiffies_to_msecs(jiffies - pipe->timestamp));
+		}
+		if (pipe->dest_ring) {
+			srng = &ab->hal.srng_list[pipe->dest_ring->hal_ring_id];
+			tp = srng->u.dst_ring.tp;
+			hp = srng->u.dst_ring.hp_addr ?
+			     *(volatile u32 *)srng->u.dst_ring.hp_addr : 0;
+			ath11k_info(ab, "wow-diag %s: CE%d(DST) hp=%u tp=%u age=%ums\n",
+				    tag, i, hp, tp,
+				    jiffies_to_msecs(jiffies - pipe->timestamp));
+		}
+	}
+}
+
 int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 {
 	struct ath11k *ar = hw->priv;
+	struct ath11k_base *ab = ar->ab;
+	bool bus_awake = false;
+	bool irq_enabled = false;
 	int ret;
 
 	mutex_lock(&ar->conf_mutex);
+	ar->wow.wow_suspended = false;
 
 	/* Pair resume with the completed suspend, even if policy changed. */
 	if (ar->wow.hif_suspended) {
 		ar->wow.hif_suspended = false;
-		ret = ath11k_hif_resume(ar->ab);
+		ret = ath11k_hif_resume(ab);
 		if (ret) {
-			ath11k_warn(ar->ab, "failed to resume hif: %d\n", ret);
+			ath11k_warn(ab, "failed to resume hif: %d\n", ret);
 			goto exit;
 		}
 	}
 
-	ath11k_hif_ce_irq_enable(ar->ab);
-	ath11k_hif_irq_enable(ar->ab);
+	ath11k_hif_ce_irq_enable(ab);
+	ath11k_hif_irq_enable(ab);
+	irq_enabled = true;
 
-	ret = ath11k_dp_rx_pktlog_start(ar->ab);
+	/* Keep PCI MHI pinned in M0 across the entire WoW wakeup and offload
+	 * teardown sequence so the device cannot slip into M2 between
+	 * mhi_pm_resume_force() and subsequent WMI commands.
+	 */
+	if (ab->hif.bus == ATH11K_BUS_PCI && ab->pci.ops && ab->pci.ops->wakeup) {
+		ret = ab->pci.ops->wakeup(ab);
+		if (ret) {
+			ath11k_warn(ab, "failed to wake pci bus on wow resume: %d\n",
+				    ret);
+			goto exit;
+		}
+		bus_awake = true;
+	}
+
+	ath11k_wow_dump_ce_diag(ab, "before_wakeup");
+
+	ret = ath11k_dp_rx_pktlog_start(ab);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to start rx pktlog from wow: %d\n", ret);
+		ath11k_warn(ab, "failed to start rx pktlog from wow: %d\n", ret);
 		goto exit;
 	}
 
-	ret = ath11k_wow_wakeup(ar->ab);
+	ret = ath11k_wow_wakeup(ab);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to wakeup from wow: %d\n", ret);
+		ath11k_warn(ab, "failed to wakeup from wow: %d\n", ret);
+		ath11k_wow_dump_ce_diag(ab, "wakeup_timeout");
+		ath11k_ce_per_engine_service(ab, 1);
+		ath11k_ce_per_engine_service(ab, 2);
+		ath11k_info(ab, "wow-diag after manual CE1/CE2 poll: wakeup_done=%d\n",
+			    completion_done(&ab->wow.wakeup_completed));
 		goto exit;
 	}
 
 	ret = ath11k_wow_nlo_cleanup(ar);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to cleanup nlo: %d\n", ret);
+		ath11k_warn(ab, "failed to cleanup nlo: %d\n", ret);
 		goto exit;
 	}
 
 	ret = ath11k_wow_clear_hw_filter(ar);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to clear hw filter: %d\n", ret);
+		ath11k_warn(ab, "failed to clear hw filter: %d\n", ret);
 		goto exit;
 	}
 
 	ret = ath11k_wow_protocol_offload(ar, false);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to clear wow protocol offload events: %d\n",
+		ath11k_warn(ab, "failed to clear wow protocol offload events: %d\n",
 			    ret);
 		goto exit;
 	}
@@ -859,23 +937,43 @@ int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 				       WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
 				       WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
 	if (ret) {
-		ath11k_warn(ar->ab, "failed to disable wow keepalive: %d\n", ret);
+		ath11k_warn(ab, "failed to disable wow keepalive: %d\n", ret);
 		goto exit;
 	}
 
 exit:
+	if (bus_awake && ab->pci.ops && ab->pci.ops->release)
+		ab->pci.ops->release(ab);
+
 	if (ret) {
+		/* Re-balance CE/ext IRQ disable depth when ath11k_hif_resume()
+		 * fails before IRQs were re-enabled, so subsequent
+		 * ath11k_core_reset() disable calls stay balanced.
+		 */
+		if (!irq_enabled) {
+			ath11k_hif_ce_irq_enable(ab);
+			ath11k_hif_irq_enable(ab);
+		}
+
 		switch (ar->state) {
 		case ATH11K_STATE_ON:
+			/* Halt stale host state and defer full MHI power-down/up
+			 * recovery to PM_POST_SUSPEND so qrtr_mhi can re-probe
+			 * cleanly after dpm_resume() releases device locks.
+			 */
 			ar->state = ATH11K_STATE_RESTARTING;
-			ret = 1;
+			ath11k_core_halt(ar);
+			set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+			set_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
+			set_bit(ATH11K_FLAG_WOW_RESET_PENDING, &ab->dev_flags);
+			ret = -EIO;
 			break;
-		case ATH11K_STATE_OFF:
 		case ATH11K_STATE_RESTARTING:
+		case ATH11K_STATE_OFF:
 		case ATH11K_STATE_RESTARTED:
 		case ATH11K_STATE_WEDGED:
 		case ATH11K_STATE_FTM:
-			ath11k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
+			ath11k_warn(ab, "encountered unexpected device state %d on resume, cannot recover\n",
 				    ar->state);
 			ret = -EIO;
 			break;
@@ -883,6 +981,7 @@ exit:
 	}
 
 	mutex_unlock(&ar->conf_mutex);
+
 	return ret;
 }
 

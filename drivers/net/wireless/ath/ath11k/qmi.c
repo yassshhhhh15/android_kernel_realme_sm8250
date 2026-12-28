@@ -1740,24 +1740,41 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 	req.cal_done_valid = 1;
 	req.cal_done = ab->qmi.cal_done;
 
-	if (ab->hw_params.internal_sleep_clock) {
-		req.nm_modem_valid = 1;
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		int num_vectors;
+		u32 user_base_data, base_vector;
 
-		/* Notify firmware that this is non-qualcomm platform. */
-		req.nm_modem |= HOST_CSTATE_BIT;
-
-		/* Notify firmware about the sleep clock selection,
-		 * nm_modem_bit[1] is used for this purpose. Host driver on
-		 * non-qualcomm platforms should select internal sleep
-		 * clock.
+		/* SM8250 is a Qualcomm SoC supplying an external PMIC 32 kHz
+		 * sleep clock; do not advertise non-Qualcomm HOST_CSTATE_BIT,
+		 * internal sleep clock, or D3cold PME bits. Report the WAKE
+		 * MSI base data to match platform firmware expectations.
 		 */
-		req.nm_modem |= SLEEP_CLOCK_SELECT_INTERNAL_BIT;
+		if (!ath11k_get_user_msi_vector(ab, "WAKE", &num_vectors,
+						&user_base_data, &base_vector) &&
+		    user_base_data) {
+			req.wake_msi_valid = 1;
+			req.wake_msi = user_base_data;
+		}
+	} else {
+		if (ab->hw_params.internal_sleep_clock) {
+			req.nm_modem_valid = 1;
+
+			/* Notify firmware that this is non-qualcomm platform. */
+			req.nm_modem |= HOST_CSTATE_BIT;
+
+			/* Notify firmware about the sleep clock selection,
+			 * nm_modem_bit[1] is used for this purpose. Host driver on
+			 * non-qualcomm platforms should select internal sleep
+			 * clock.
+			 */
+			req.nm_modem |= SLEEP_CLOCK_SELECT_INTERNAL_BIT;
+		}
+
+		if (ab->hw_params.global_reset)
+			req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
+
+		req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
 	}
-
-	if (ab->hw_params.global_reset)
-		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
-
-	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
 

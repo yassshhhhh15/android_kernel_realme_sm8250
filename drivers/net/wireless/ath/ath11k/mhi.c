@@ -283,8 +283,17 @@ static void ath11k_mhi_op_status_cb(struct mhi_controller *mhi_cntrl,
 		}
 
 		spin_lock_bh(&ab->base_lock);
-		if (!(test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags)))
-			queue_work(ab->workqueue_aux, &ab->reset_work);
+		if (!test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags) &&
+		    !READ_ONCE(ab->is_reset)) {
+			if (READ_ONCE(ab_pci->pm_suspending)) {
+				set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+				set_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
+				set_bit(ATH11K_FLAG_WOW_RESET_PENDING,
+					&ab->dev_flags);
+			} else {
+				queue_work(ab->workqueue_aux, &ab->reset_work);
+			}
+		}
 		spin_unlock_bh(&ab->base_lock);
 
 		break;
@@ -512,7 +521,7 @@ int ath11k_mhi_resume(struct ath11k_pci *ab_pci)
 	return 0;
 }
 
-void ath11k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)
+int ath11k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)
 {
-	mhi_download_rddm_image(mhi_ctrl, in_panic);
+	return mhi_download_rddm_image(mhi_ctrl, in_panic);
 }

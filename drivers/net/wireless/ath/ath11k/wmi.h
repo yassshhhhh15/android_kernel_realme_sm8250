@@ -5841,6 +5841,13 @@ enum wmi_wow_interface_cfg {
 	WOW_IFACE_PAUSE_DISABLED
 };
 
+enum wmi_wow_enable_flags {
+	WMI_WOW_FLAG_IGNORE_PCIE_RESET          = 0x00000001,
+	WMI_WOW_FLAG_DO_HTC_WAKEUP              = 0x00000008,
+	WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP = 0x00000010,
+	WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW         = 0x00000020,
+};
+
 #define C2S(x) case x: return #x
 
 static inline const char *wow_wakeup_event(enum wmi_wow_wakeup_event ev)
