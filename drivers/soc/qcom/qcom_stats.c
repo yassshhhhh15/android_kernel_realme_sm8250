@@ -797,6 +797,7 @@ struct qcom_disp_rsc_diag {
 	struct device *dev;
 	struct platform_device *mdss_pdev;
 	struct device *gdsc_dev;
+	struct device *mmcx_dev;
 	void __iomem *drv_base;
 	size_t drv_size;
 	void __iomem *wrap_base;
@@ -844,6 +845,68 @@ static void disp_rsc_print_reg(struct seq_file *s, void __iomem *base,
 		seq_printf(s, "%-18s: 0x%08x\n", name, v);
 }
 
+static int disp_rsc_power_get(struct qcom_disp_rsc_diag *diag,
+			      bool with_mdss_clks, const char *tag)
+{
+	int ret;
+
+	if (diag->mmcx_dev) {
+		ret = pm_runtime_resume_and_get(diag->mmcx_dev);
+		if (ret) {
+			dev_warn(diag->dev, "disp_rsc: %s mmcx resume failed: %d\n",
+				 tag, ret);
+			return ret;
+		}
+	}
+
+	ret = pm_runtime_resume_and_get(diag->gdsc_dev);
+	if (ret) {
+		dev_warn(diag->dev, "disp_rsc: %s gdsc resume failed: %d\n",
+			 tag, ret);
+		goto err_mmcx;
+	}
+
+	if (with_mdss_clks) {
+		ret = clk_bulk_prepare_enable(diag->num_mdss_clks,
+					      diag->mdss_clks);
+		if (ret) {
+			dev_warn(diag->dev, "disp_rsc: %s mdss clk enable failed: %d\n",
+				 tag, ret);
+			goto err_gdsc;
+		}
+	}
+
+	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	if (ret) {
+		dev_warn(diag->dev, "disp_rsc: %s rscc clk enable failed: %d\n",
+			 tag, ret);
+		goto err_mdss_clks;
+	}
+
+	return 0;
+
+err_mdss_clks:
+	if (with_mdss_clks)
+		clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
+err_gdsc:
+	pm_runtime_put_sync(diag->gdsc_dev);
+err_mmcx:
+	if (diag->mmcx_dev)
+		pm_runtime_put_sync(diag->mmcx_dev);
+	return ret;
+}
+
+static void disp_rsc_power_put(struct qcom_disp_rsc_diag *diag,
+			       bool with_mdss_clks)
+{
+	clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+	if (with_mdss_clks)
+		clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
+	pm_runtime_put_sync(diag->gdsc_dev);
+	if (diag->mmcx_dev)
+		pm_runtime_put_sync(diag->mmcx_dev);
+}
+
 static int qcom_disp_rsc_diag_show(struct seq_file *s, void *unused)
 {
 	struct qcom_disp_rsc_diag *diag = s->private;
@@ -856,7 +919,7 @@ static int qcom_disp_rsc_diag_show(struct seq_file *s, void *unused)
 
 	mutex_lock(&diag->lock);
 
-	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	ret = disp_rsc_power_get(diag, false, "status");
 	if (ret) {
 		mutex_unlock(&diag->lock);
 		return ret;
@@ -957,7 +1020,7 @@ static int qcom_disp_rsc_diag_show(struct seq_file *s, void *unused)
 		}
 	}
 
-	clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+	disp_rsc_power_put(diag, false);
 	mutex_unlock(&diag->lock);
 
 	return 0;
@@ -1313,30 +1376,9 @@ static int disp_rsc_enter_mode2_locked(struct qcom_disp_rsc_diag *diag,
 	if (diag->in_mode2)
 		return 0;
 
-	ret = pm_runtime_resume_and_get(diag->gdsc_dev);
+	ret = disp_rsc_power_get(diag, true, tag);
 	if (ret) {
 		diag->last_rc = ret;
-		dev_warn(diag->dev, "disp_rsc_diag: %s gdsc_dev resume failed: %d\n",
-			 tag, ret);
-		return ret;
-	}
-
-	ret = clk_bulk_prepare_enable(diag->num_mdss_clks, diag->mdss_clks);
-	if (ret) {
-		pm_runtime_put_sync(diag->gdsc_dev);
-		diag->last_rc = ret;
-		dev_warn(diag->dev, "disp_rsc_diag: %s mdss clk enable failed: %d\n",
-			 tag, ret);
-		return ret;
-	}
-
-	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
-	if (ret) {
-		clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
-		pm_runtime_put_sync(diag->gdsc_dev);
-		diag->last_rc = ret;
-		dev_warn(diag->dev, "disp_rsc_diag: %s clk enable failed: %d\n",
-			 tag, ret);
 		return ret;
 	}
 
@@ -1348,9 +1390,7 @@ static int disp_rsc_enter_mode2_locked(struct qcom_disp_rsc_diag *diag,
 	if (!ret)
 		ret = disp_rsc_mode2_enter_raw(diag);
 
-	clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
-	clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
-	pm_runtime_put_sync(diag->gdsc_dev);
+	disp_rsc_power_put(diag, true);
 	diag->last_pwr_ctrl_post_put = 0;
 
 	if (!ret) {
@@ -1371,22 +1411,20 @@ static int disp_rsc_exit_mode2_locked(struct qcom_disp_rsc_diag *diag,
 {
 	int ret;
 
-	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	/* Always hold MMCX + MDSS_GDSC + RSCC clocks before touching RSCC MMIO. */
+	ret = disp_rsc_power_get(diag, false, tag);
 	if (!ret) {
 		ret = disp_rsc_mode2_exit_raw(diag);
-		clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
-	}
-	if (ret && !pm_runtime_resume_and_get(diag->gdsc_dev)) {
-		if (!clk_bulk_prepare_enable(diag->num_clks, diag->clks)) {
-			ret = disp_rsc_mode2_exit_raw(diag);
-			clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
-		}
-		pm_runtime_put_sync(diag->gdsc_dev);
+		disp_rsc_power_put(diag, false);
 	}
 
 	if (!ret) {
 		diag->in_mode2 = false;
 		diag->exit_cnt++;
+	} else {
+		dev_warn(diag->dev,
+			 "disp_rsc: %s mode2 exit failed: rc=%d pwr_post=0x%08x pc=0x%x\n",
+			 tag, ret, diag->last_pwr_ctrl_post_put, diag->last_seq_pc);
 	}
 	diag->last_rc = ret;
 	dev_dbg(diag->dev,
@@ -1434,10 +1472,10 @@ static ssize_t qcom_disp_rsc_mode2_write(struct file *file,
 
 	mutex_lock(&diag->lock);
 	if (!strcmp(cmd, "init")) {
-		ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+		ret = disp_rsc_power_get(diag, false, "manual_init");
 		if (!ret) {
 			ret = disp_rsc_hw_init_v3(diag);
-			clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+			disp_rsc_power_put(diag, false);
 		}
 		diag->last_rc = ret;
 	} else if (!strcmp(cmd, "enter")) {
@@ -1471,6 +1509,8 @@ static int qcom_disp_rsc_diag_suspend_late(struct device *dev)
 	struct qcom_disp_rsc_diag *diag = dev_get_drvdata(dev);
 
 	if (!diag || !READ_ONCE(diag->auto_s2idle))
+		return 0;
+	if (!pm_runtime_suspended(&diag->mdss_pdev->dev))
 		return 0;
 
 	mutex_lock(&diag->lock);
@@ -1564,6 +1604,27 @@ static int qcom_disp_rsc_diag_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_del_link, link);
 	if (ret)
 		return ret;
+
+	diag->mmcx_dev = dev_pm_domain_attach_by_name(&pdev->dev, "mmcx");
+	if (IS_ERR_OR_NULL(diag->mmcx_dev)) {
+		if (IS_ERR(diag->mmcx_dev) && PTR_ERR(diag->mmcx_dev) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		dev_warn(&pdev->dev, "disp_rsc: mmcx power domain unavailable (%ld)\n",
+			 diag->mmcx_dev ? PTR_ERR(diag->mmcx_dev) : -ENODEV);
+		diag->mmcx_dev = NULL;
+	} else {
+		ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_detach_gdsc,
+					       diag->mmcx_dev);
+		if (ret)
+			return ret;
+
+		link = device_link_add(&pdev->dev, diag->mmcx_dev, DL_FLAG_STATELESS);
+		if (!link)
+			return -ENODEV;
+		ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_del_link, link);
+		if (ret)
+			return ret;
+	}
 
 	link = device_link_add(&pdev->dev, &mdss_pdev->dev, DL_FLAG_STATELESS);
 	if (!link)
