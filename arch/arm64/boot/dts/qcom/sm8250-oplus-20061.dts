@@ -120,7 +120,7 @@
 			linux,cma-default;
 		};
 
-		adsp_region {
+		adsp_region: adsp_region {
 			compatible = "shared-dma-pool";
 			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
 			reusable;

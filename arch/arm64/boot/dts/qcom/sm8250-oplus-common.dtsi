@@ -7,6 +7,7 @@
  * Board DTS files override /reserved-memory, panel, touch, FP, and sensors.
  */
 
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/input/linux-event-codes.h>
@@ -502,6 +503,11 @@
 	status = "okay";
 
 	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_region>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+
 		apr {
 			q6mvm: service@9 {
 				compatible = "qcom,q6mvm";
@@ -1509,6 +1515,51 @@
 	};
 };
 
+&soc {
+	slimbam: dma-controller@3a84000 {
+		compatible = "qcom,bam-v1.7.0";
+		reg = <0 0x03a84000 0 0x2c000>;
+		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		qcom,controlled-remotely;
+		num-channels = <31>;
+		qcom,ee = <1>;
+		qcom,num-ees = <4>;
+		iommus = <&apps_smmu 0x1826 0x0>;
+		status = "okay";
+	};
+
+	slim_aud: slim@3ac0000 {
+		compatible = "qcom,slim-ngd-v2.1.0";
+		reg = <0 0x03ac0000 0 0x2c000>;
+		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+		dmas = <&slimbam 3>, <&slimbam 4>;
+		dma-names = "rx", "tx";
+		iommus = <&apps_smmu 0x1826 0x0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		ngd@1 {
+			reg = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			btfmslim_ifd: ifd@0,0 {
+				compatible = "slim217,220";
+				reg = <0 0>;
+			};
+
+			btfmslim_codec: qca6390@1,0 {
+				compatible = "slim217,220";
+				reg = <1 0>;
+				slim-ifc-dev = <&btfmslim_ifd>;
+				#sound-dai-cells = <1>;
+			};
+		};
+	};
+};
+
 &sound {
 	tert-mi2s-playback-dai-link {
 		link-name = "Tertiary MI2S Playback";
@@ -1517,6 +1568,32 @@
 		};
 		codec {
 			sound-dai = <&tfa98xx_34>, <&tfa98xx_35>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	slimbus7-rx-dai-link {
+		link-name = "Slimbus7 Playback";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_RX>;
+		};
+		codec {
+			sound-dai = <&btfmslim_codec 2>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	slimbus7-tx-dai-link {
+		link-name = "Slimbus7 Capture";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_TX>;
+		};
+		codec {
+			sound-dai = <&btfmslim_codec 1>;
 		};
 		platform {
 			sound-dai = <&q6routing>;
