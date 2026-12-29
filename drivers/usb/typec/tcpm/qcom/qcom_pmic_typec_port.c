@@ -180,6 +180,12 @@ struct pmic_typec_port {
 	bool				debouncing_cc;
 	struct delayed_work		cc_debounce_dwork;
 
+	u32				wake_irq_mask;
+	unsigned int			saved_misc;
+	unsigned int			saved_snk;
+	unsigned int			saved_src;
+	bool				saved_valid;
+
 	spinlock_t			lock;	/* Register atomicity */
 };
 
@@ -700,6 +706,87 @@ static void qcom_pmic_typec_port_stop(struct pmic_typec *tcpm)
 	disable_delayed_work_sync(&pmic_typec_port->cc_debounce_dwork);
 }
 
+static int qcom_pmic_typec_port_suspend(struct pmic_typec *tcpm)
+{
+	struct pmic_typec_port *port = tcpm->pmic_typec_port;
+	unsigned int misc = 0, snk = 0, src = 0;
+	int i, ret;
+
+	if (!port || !port->tcpm_port)
+		return 0;
+
+	ret = regmap_read(port->regmap, port->base + TYPEC_MISC_STATUS_REG, &misc);
+	if (!ret)
+		ret = regmap_read(port->regmap, port->base + TYPEC_SNK_STATUS_REG, &snk);
+	if (!ret)
+		ret = regmap_read(port->regmap, port->base + TYPEC_SRC_STATUS_REG, &src);
+	port->saved_misc = misc;
+	port->saved_snk = snk;
+	port->saved_src = src;
+	port->saved_valid = !ret;
+
+	port->wake_irq_mask = 0;
+	if (device_may_wakeup(port->dev)) {
+		for (i = 0; i < port->nr_irqs; i++) {
+			int virq = port->irq_data[i].virq;
+
+			if (virq != PMIC_TYPEC_VBUS_IRQ &&
+			    virq != PMIC_TYPEC_ATTACH_DETACH_IRQ)
+				continue;
+			if (!enable_irq_wake(port->irq_data[i].irq))
+				port->wake_irq_mask |= BIT(i);
+		}
+	}
+
+	return 0;
+}
+
+static int qcom_pmic_typec_port_resume(struct pmic_typec *tcpm)
+{
+	struct pmic_typec_port *port = tcpm->pmic_typec_port;
+	unsigned int misc = 0, snk = 0, src = 0;
+	bool vbus_changed, cc_changed, debouncing;
+	unsigned long flags;
+	int i, ret;
+
+	if (!port || !port->tcpm_port)
+		return 0;
+
+	for (i = 0; i < port->nr_irqs; i++) {
+		if (port->wake_irq_mask & BIT(i))
+			disable_irq_wake(port->irq_data[i].irq);
+	}
+	port->wake_irq_mask = 0;
+
+	ret = regmap_read(port->regmap, port->base + TYPEC_MISC_STATUS_REG, &misc);
+	if (!ret)
+		ret = regmap_read(port->regmap, port->base + TYPEC_SNK_STATUS_REG, &snk);
+	if (!ret)
+		ret = regmap_read(port->regmap, port->base + TYPEC_SRC_STATUS_REG, &src);
+	if (ret)
+		return 0;
+
+	vbus_changed = !port->saved_valid ||
+		       ((misc ^ port->saved_misc) & TYPEC_VBUS_DETECT);
+	cc_changed = !port->saved_valid ||
+		     ((misc ^ port->saved_misc) &
+		      (CC_ATTACHED | CC_ORIENTATION | SNK_SRC_MODE)) ||
+		     snk != port->saved_snk || src != port->saved_src;
+	port->saved_valid = false;
+
+	if (vbus_changed)
+		tcpm_vbus_change(port->tcpm_port);
+
+	spin_lock_irqsave(&port->lock, flags);
+	debouncing = port->debouncing_cc;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	if (cc_changed && !debouncing)
+		tcpm_cc_change(port->tcpm_port);
+
+	return 0;
+}
+
 int qcom_pmic_typec_port_probe(struct platform_device *pdev,
 			       struct pmic_typec *tcpm,
 			       const struct pmic_typec_port_resources *res,
@@ -771,6 +858,8 @@ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
 
 	tcpm->port_start = qcom_pmic_typec_port_start;
 	tcpm->port_stop = qcom_pmic_typec_port_stop;
+	tcpm->port_suspend = qcom_pmic_typec_port_suspend;
+	tcpm->port_resume = qcom_pmic_typec_port_resume;
 
 	return 0;
 }
