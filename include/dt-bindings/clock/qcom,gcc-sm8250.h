@@ -207,6 +207,9 @@
 #define GCC_VIDEO_AXI0_CLK					197
 #define GCC_VIDEO_AXI1_CLK					198
 #define GCC_VIDEO_XO_CLK					199
+#define GCC_PCIE_0_PIPE_CLK_SRC					200
+#define GCC_PCIE_1_PIPE_CLK_SRC					201
+#define GCC_PCIE_2_PIPE_CLK_SRC					202
 
 /* GCC resets */
 #define GCC_GPU_BCR						0
