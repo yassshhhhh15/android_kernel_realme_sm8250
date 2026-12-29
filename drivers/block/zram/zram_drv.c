@@ -835,6 +835,9 @@ static unsigned long zram_reserve_bdev_block(struct zram *zram)
 {
 	unsigned long blk_idx;
 
+	if (!zram->bitmap)
+		return INVALID_BDEV_BLOCK;
+
 	blk_idx = find_next_zero_bit(zram->bitmap, zram->nr_pages, 0);
 	if (blk_idx == zram->nr_pages)
 		return INVALID_BDEV_BLOCK;
@@ -847,6 +850,9 @@ static unsigned long zram_reserve_bdev_block(struct zram *zram)
 static void zram_release_bdev_block(struct zram *zram, unsigned long blk_idx)
 {
 	int was_set;
+
+	if (!zram->bitmap)
+		return;
 
 	was_set = test_and_clear_bit(blk_idx, zram->bitmap);
 	WARN_ON_ONCE(!was_set);
@@ -1614,7 +1620,12 @@ static ssize_t writeback_store(struct device *dev,
 	if (atomic_xchg(&zram->pp_in_progress, 1))
 		return -EAGAIN;
 
-	if (!zram->backing_dev) {
+	/*
+	 * HybridSwap binds zram->backing_dev with its own extent bitmap and
+	 * leaves the native writeback page bitmap NULL. Reject native
+	 * writeback unless a native bitmap is present.
+	 */
+	if (!zram->backing_dev || !zram->bitmap) {
 		ret = -ENODEV;
 		goto out;
 	}
@@ -3317,10 +3328,11 @@ static void zram_reset_device(struct zram *zram)
 	zram_destroy_comps(zram);
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	atomic_set(&zram->pp_in_progress, 0);
-	reset_bdev(zram);
 #ifdef CONFIG_HYBRIDSWAP_CORE
-	hybridswap_unbind(zram);
+	if (zram->backing_dev && !zram->bitmap)
+		hybridswap_unbind(zram);
 #endif
+	reset_bdev(zram);
 }
 
 static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,

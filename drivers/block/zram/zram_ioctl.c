@@ -254,7 +254,7 @@ static int zram_ioctl_process_writeback(struct zram *zram,
 	if (!init_done(zram))
 		return -EINVAL;
 
-	if (!zram->backing_dev)
+	if (!zram->backing_dev || !zram->bitmap)
 		return -ENODEV;
 
 	/* Do not permit concurrent post-processing actions. */
@@ -305,7 +305,7 @@ static int zram_ioctl_process_prefetch(struct zram *zram,
 	if (!init_done(zram))
 		return -EINVAL;
 
-	if (!zram->backing_dev)
+	if (!zram->backing_dev || !zram->bitmap)
 		return -ENODEV;
 
 	/*
