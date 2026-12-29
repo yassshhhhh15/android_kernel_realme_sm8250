@@ -3084,13 +3084,16 @@ static struct miscdevice sm8250_subsys_miscdevs[] = {
 
 static int __init sm8250_msm_subsys_init(void)
 {
-	static const char *const subsys_names[] = {
-		"adsp",
+	static const struct {
+		const char *name;
+		const char *compat;
+	} subsys_entries[] = {
+		{ "adsp", "qcom,sm8250-adsp-pas" },
 #if !IS_ENABLED(CONFIG_QCOM_ESOC)
-		"modem",
+		{ "modem", NULL },
 #endif
-		"slpi",
-		"cdsp",
+		{ "slpi", "qcom,sm8250-slpi-pas" },
+		{ "cdsp", "qcom,sm8250-cdsp-pas" },
 	};
 	struct kobject *boot_slpi_kobj;
 	int i, ret;
@@ -3102,20 +3105,34 @@ static int __init sm8250_msm_subsys_init(void)
 	if (ret)
 		return ret;
 
-	for (i = 0; i < ARRAY_SIZE(subsys_names); i++) {
+	for (i = 0; i < ARRAY_SIZE(subsys_entries); i++) {
 		struct sm8250_subsys_dev *sdev = kzalloc(sizeof(*sdev), GFP_KERNEL);
+		struct platform_device *parent_pdev = NULL;
+		struct device_node *np = NULL;
 		int id;
 
 		if (!sdev)
 			continue;
+		if (subsys_entries[i].compat) {
+			np = of_find_compatible_node(NULL, NULL,
+						     subsys_entries[i].compat);
+			if (np) {
+				parent_pdev = of_find_device_by_node(np);
+				of_node_put(np);
+			}
+		}
 		id = sm8250_msm_subsys_alloc_id();
-		sdev->subsys_name = subsys_names[i];
+		sdev->subsys_name = subsys_entries[i].name;
 		sdev->dev.bus = &sm8250_msm_subsys_bus;
 		sdev->dev.groups = sm8250_subsys_groups;
 		sdev->dev.release = sm8250_subsys_release;
+		if (parent_pdev)
+			sdev->dev.parent = &parent_pdev->dev;
 		dev_set_name(&sdev->dev, "subsys%d", id);
 		if (device_register(&sdev->dev))
 			put_device(&sdev->dev);
+		if (parent_pdev)
+			put_device(&parent_pdev->dev);
 	}
 
 	for (i = 0; i < ARRAY_SIZE(sm8250_subsys_miscdevs); i++) {
@@ -3129,7 +3146,7 @@ static int __init sm8250_msm_subsys_init(void)
 		pr_warn("sm8250_msm_subsys: failed to create boot_slpi/boot\n");
 
 	pr_info("sm8250_msm_subsys: registered /sys/bus/msm_subsys (%zu DSP entries)\n",
-		ARRAY_SIZE(subsys_names));
+		ARRAY_SIZE(subsys_entries));
 	return 0;
 }
 late_initcall(sm8250_msm_subsys_init);

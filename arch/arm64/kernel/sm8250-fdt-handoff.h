@@ -359,6 +359,18 @@ static int __init sm8250_prepare_fdt(void *dst, size_t capacity,
 		ret = sm8250_rename_node(dst, "/soc@0/usb@a6f8800/usb@a600000",
 					 "/soc@0/usb@a6f8800/dwc3@a600000");
 	if (!ret)
+		ret = sm8250_rename_node(dst, "/soc@0/pcie@1c00000",
+					 "/soc@0/qcom,pcie@1c00000");
+	if (!ret)
+		ret = sm8250_rename_node(dst, "/soc@0/remoteproc@5c00000",
+					 "/soc@0/qcom,ssc@5c00000");
+	if (!ret)
+		ret = sm8250_rename_node(dst, "/soc@0/remoteproc@8300000",
+					 "/soc@0/qcom,turing@8300000");
+	if (!ret)
+		ret = sm8250_rename_node(dst, "/soc@0/remoteproc@17300000",
+					 "/soc@0/qcom,lpass@17300000");
+	if (!ret)
 		ret = sm8250_rename_node(dst, "/soc@0", "/soc");
 	if (!ret)
 		ret = fdt_pack(dst);
