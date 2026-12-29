@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ccflags-y += -DCONFIG_OPLUS_FEATURE_STORAGE_IO_METRICS=1
+ccflags-y += -DCONFIG_OPLUS_FEATURE_STORAGE_IOLATENCY_STATS
+
+obj-m += oplus_bsp_storage_io_metrics.o
+oplus_bsp_storage_io_metrics-y := \
+	io_metrics_entry.o \
+	block_metrics.o \
+	ufs_metrics.o \
+	procfs.o \
+	abnormal_io.o
