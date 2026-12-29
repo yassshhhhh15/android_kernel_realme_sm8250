@@ -11,7 +11,7 @@
 #      / boot cmdline 'androidboot.vbmeta.device_state=unlocked' (any optional
 #      userspace BL-state spoofing should run after boot_completed=1).
 
-service sm8250_618_modules /vendor/bin/vendor_modprobe_618.sh -a -d /vendor/lib/modules/6.18 msm-vidc camera
+service sm8250_618_modules /vendor/bin/vendor_modprobe_618.sh -a -d /vendor/lib/modules/6.18 msm-vidc camera oplus_bsp_task_cpustats
     disabled
     oneshot
     seclabel u:r:vendor_modprobe:s0

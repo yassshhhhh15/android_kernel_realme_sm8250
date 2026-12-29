@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera
+.PHONY: all clean msm_vidc camera task_cpustats
 
 all:
 ifeq ($(OPLUS_FEATURE_MSM_VIDC),yes)
@@ -20,6 +20,9 @@ ifeq ($(OPLUS_FEATURE_MSM_VIDC),yes)
 endif
 ifeq ($(OPLUS_FEATURE_CAMERA),yes)
 	$(MAKE) camera
+endif
+ifeq ($(OPLUS_FEATURE_TASK_CPUSTATS),yes)
+	$(MAKE) task_cpustats
 endif
 
 msm_vidc:
@@ -39,6 +42,15 @@ camera:
 	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/camera" $(LLVM_FLAGS) -j$(JOBS) modules
 	@cp -f "$(OUT_MODS)/.build/camera/camera.ko" "$(OUT_MODS)/camera.ko"
 	@echo "Built: $(OUT_MODS)/camera.ko"
+
+task_cpustats:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/task_cpustats"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/task_cpustats" "$(OUT_MODS)/.build/task_cpustats"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/task_cpustats" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/task_cpustats/oplus_bsp_task_cpustats.ko" "$(OUT_MODS)/oplus_bsp_task_cpustats.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_task_cpustats.ko"
 
 clean:
 	@rm -rf "$(OUT_MODS)"

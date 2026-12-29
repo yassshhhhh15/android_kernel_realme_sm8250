@@ -17,6 +17,7 @@ compatible with ~/coloros_port/portkit/lib/vendor_kernel_gate.py:
       └── lib/modules/6.18/
           ├── msm-vidc.ko
           ├── camera.ko
+          ├── oplus_bsp_task_cpustats.ko
           └── modules.{alias,dep,load,options,softdep}
 
 Standalone (Python 3 standard library only). Uses abi.mode="vermagic"
@@ -67,7 +68,7 @@ BOARD_TO_DEVICE = {
 
 # Explicit default list prevents sweeping in stale Wi-Fi/cfg80211 .ko files
 # left over from pre-builtin builds in out/vendor-modules-618/.
-DEFAULT_618_MODULES = ("msm-vidc.ko", "camera.ko")
+DEFAULT_618_MODULES = ("msm-vidc.ko", "camera.ko", "oplus_bsp_task_cpustats.ko")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")

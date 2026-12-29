@@ -24,6 +24,7 @@ load_mod() {
 
 load_mod "$MODDIR/modules/msm-vidc.ko" "msm_vidc"
 load_mod "$MODDIR/modules/camera.ko" "camera"
+load_mod "$MODDIR/modules/oplus_bsp_task_cpustats.ko" "oplus_bsp_task_cpustats"
 
 for dev in /dev/video* /dev/media* /dev/v4l-subdev*; do
   [ -e "$dev" ] || continue

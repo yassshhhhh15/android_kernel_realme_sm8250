@@ -1,2 +1,3 @@
 msm-vidc.ko
 camera.ko
+oplus_bsp_task_cpustats.ko
