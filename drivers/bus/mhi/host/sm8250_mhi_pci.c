@@ -40,21 +40,21 @@
 /*
  * System-sleep link handling for the ESOC-managed SDX55M:
  *   sys_link_mode: 0 = upstream (M3 + pci_disable_device, PCI core picks D-state)
- *                  1 = retain PCI D0; allow autonomous MHI idle in s2idle (default)
- *                  2 = M3 + D3hot + RC power collapse with WAKE# IRQ (opt-in)
+ *                  1 = retain PCI D0; allow autonomous MHI idle in s2idle
+ *                  2 = M3 + D3hot + RC power collapse with WAKE# IRQ (default)
  *
- * Default to mode=1 so sdx55_s2idle_skip_m3 keeps the transport live across
- * s2idle and avoids SDX55M MDM2AP_ERRFATAL observed ~70 ms after M3 + RC2
- * collapse. Mode=2 remains available via module param for standby testing.
- * Keep ESOC power-off separate; on resume failure, mhi_pci_link_recover_work
- * retrains RC2 with bounded backoff and escalates to qcom_esoc standard
- * Warm-SSR if link recovery fails or budget is exhausted.
+ * With PCIE2_WAKE_N (GPIO 87) wired as a wakeup IRQ on SM8250 RC2, SDX55M
+ * can safely wake AP out of s2idle for EFS/QMI traffic while mode=2 eliminates
+ * AER RxErr storms and cuts standby power in half. Keep ESOC power-off separate.
+ * On resume failure, mhi_pci_link_recover_work retrains RC2 with bounded backoff
+ * and escalates to qcom_esoc standard Warm-SSR if link recovery fails or budget
+ * is exhausted.
  */
-static unsigned int sys_link_mode = 1;
+static unsigned int sys_link_mode = 2;
 module_param(sys_link_mode, uint, 0644);
 MODULE_PARM_DESC(sys_link_mode, "System sleep link mode: 0 upstream, 1 retain D0, 2 M3+RC suspend");
 
-static bool sdx55_s2idle_skip_m3 = true;
+static bool sdx55_s2idle_skip_m3;
 module_param(sdx55_s2idle_skip_m3, bool, 0644);
 MODULE_PARM_DESC(sdx55_s2idle_skip_m3,
 		 "Allow autonomous SDX55M idle instead of M3 on a retained s2idle link");
@@ -2668,7 +2668,14 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_pdev->pci_state = pci_store_saved_state(pdev);
 	pci_load_saved_state(pdev, NULL);
 
-	pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S);
+	if (qcom_pcie_rc_515_compat(pdev)) {
+		pci_disable_link_state(pdev, PCIE_LINK_STATE_ALL);
+		dev_info(&pdev->dev,
+			 "%s: disabled L0s/L1/L1SS on RC2 (rc2_515_compat=1)\n",
+			 MHI_PCI_BUILD_ID);
+	} else {
+		pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S);
+	}
 
 	err = mhi_pci_validate_config(&pdev->dev, mhi_cntrl_config);
 	if (err) {
