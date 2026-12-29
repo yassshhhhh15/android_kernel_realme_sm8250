@@ -76,6 +76,8 @@
 	{ mix_name, "SLIMBUS_4_TX", "SLIMBUS_4_TX" },		\
 	{ mix_name, "SLIMBUS_5_TX", "SLIMBUS_5_TX" },		\
 	{ mix_name, "SLIMBUS_6_TX", "SLIMBUS_6_TX" },		\
+	{ mix_name, "SLIMBUS_7_TX", "SLIMBUS_7_TX" },		\
+	{ mix_name, "SLIM_7_TX", "SLIMBUS_7_TX" },		\
 	{ mix_name, "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0"},	\
 	{ mix_name, "PRIMARY_TDM_TX_1", "PRIMARY_TDM_TX_1"},	\
 	{ mix_name, "PRIMARY_TDM_TX_2", "PRIMARY_TDM_TX_2"},	\
@@ -165,6 +167,12 @@
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_6_TX", SLIMBUS_6_TX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("SLIMBUS_7_TX", SLIMBUS_7_TX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("SLIM_7_TX", SLIMBUS_7_TX,			\
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_0", PRIMARY_TDM_TX_0,		\
@@ -565,6 +573,9 @@ static const struct snd_kcontrol_new slimbus_5_rx_mixer_controls[] = {
 static const struct snd_kcontrol_new slimbus_6_rx_mixer_controls[] = {
 	Q6ROUTING_RX_MIXERS(SLIMBUS_6_RX) };
 
+static const struct snd_kcontrol_new slimbus_7_rx_mixer_controls[] = {
+	Q6ROUTING_RX_MIXERS(SLIMBUS_7_RX) };
+
 static const struct snd_kcontrol_new pri_tdm_rx_0_mixer_controls[] = {
 	Q6ROUTING_RX_MIXERS(PRIMARY_TDM_RX_0) };
 
@@ -771,6 +782,9 @@ static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 	SND_SOC_DAPM_MIXER("SLIMBUS_6_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
 			   slimbus_6_rx_mixer_controls,
 			   ARRAY_SIZE(slimbus_6_rx_mixer_controls)),
+	SND_SOC_DAPM_MIXER("SLIMBUS_7_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
+			   slimbus_7_rx_mixer_controls,
+			   ARRAY_SIZE(slimbus_7_rx_mixer_controls)),
 	SND_SOC_DAPM_MIXER("PRI_MI2S_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
 			   primary_mi2s_rx_mixer_controls,
 			   ARRAY_SIZE(primary_mi2s_rx_mixer_controls)),
@@ -973,6 +987,7 @@ static const struct snd_soc_dapm_route intercon[] = {
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_4_RX Audio Mixer", "SLIMBUS_4_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_5_RX Audio Mixer", "SLIMBUS_5_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_6_RX Audio Mixer", "SLIMBUS_6_RX"),
+	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_7_RX Audio Mixer", "SLIMBUS_7_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("QUAT_MI2S_RX Audio Mixer", "QUAT_MI2S_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("QUIN_MI2S_RX Audio Mixer", "QUIN_MI2S_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("TERT_MI2S_RX Audio Mixer", "TERT_MI2S_RX"),
@@ -1056,6 +1071,34 @@ static const struct snd_soc_dapm_route intercon[] = {
 	{"MM_UL8", NULL, "MultiMedia8 Mixer"},
 };
 
+static unsigned int slim7_rx_adm_channels;
+
+static const char *const slim7_adm_ch_text[] = { "Zero", "One", "Two" };
+static const struct soc_enum slim7_adm_ch_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(slim7_adm_ch_text), slim7_adm_ch_text);
+
+static int slim7_rx_adm_ch_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = slim7_rx_adm_channels;
+	return 0;
+}
+
+static int slim7_rx_adm_ch_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(slim7_adm_ch_text))
+		slim7_rx_adm_channels = val;
+	return 0;
+}
+
+static const struct snd_kcontrol_new q6routing_adm_controls[] = {
+	SOC_ENUM_EXT("SLIM7_RX ADM Channels", slim7_adm_ch_enum,
+		     slim7_rx_adm_ch_get, slim7_rx_adm_ch_put),
+};
+
 static int routing_hw_params(struct snd_soc_component *component,
 			     struct snd_pcm_substream *substream,
 			     struct snd_pcm_hw_params *params)
@@ -1093,6 +1136,21 @@ static int routing_hw_params(struct snd_soc_component *component,
 		break;
 	}
 
+	if (be_id == SLIMBUS_7_RX) {
+		u16 adm_ch = 0, adm_bw = 0;
+		u32 adm_rate = 0;
+
+		if (slim7_rx_adm_channels)
+			session->channels = slim7_rx_adm_channels;
+		q6afe_get_slim7_rx_adm_params(&adm_ch, &adm_bw, &adm_rate);
+		if (adm_ch)
+			session->channels = adm_ch;
+		if (adm_bw)
+			session->bits_per_sample = (adm_bw == 32) ? 24 : adm_bw;
+		if (adm_rate)
+			session->sample_rate = adm_rate;
+	}
+
 	mutex_unlock(&data->lock);
 	return 0;
 }
@@ -1127,6 +1185,8 @@ static const struct snd_soc_component_driver msm_soc_routing_component = {
 	.probe = msm_routing_probe,
 	.name = DRV_NAME,
 	.hw_params = routing_hw_params,
+	.controls = q6routing_adm_controls,
+	.num_controls = ARRAY_SIZE(q6routing_adm_controls),
 	.dapm_widgets = msm_qdsp6_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(msm_qdsp6_widgets),
 	.dapm_routes = intercon,

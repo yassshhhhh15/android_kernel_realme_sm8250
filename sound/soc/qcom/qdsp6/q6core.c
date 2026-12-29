@@ -23,6 +23,16 @@
 #define AVCS_GET_VERSIONS_RSP   0x00012906
 #define AVCS_CMD_GET_FWK_VERSION	0x001292c
 #define AVCS_CMDRSP_GET_FWK_VERSION	0x001292d
+#define AVCS_CMD_LOAD_MODULES		0x00012989
+#define AVCS_CMD_UNLOAD_MODULES		0x0001298A
+#define AVCS_CMD_RSP_LOAD_MODULES	0x0001298B
+
+struct avcs_load_unload_modules_meminfo {
+	uint32_t data_payload_addr_lsw;
+	uint32_t data_payload_addr_msw;
+	uint32_t mem_map_handle;
+	uint32_t buffer_size;
+} __packed;
 
 struct avcs_svc_info {
 	uint32_t service_id;
@@ -64,6 +74,9 @@ struct q6core {
 	bool get_state_supported;
 	bool get_version_supported;
 	bool is_version_requested;
+	struct avcs_load_unload_modules_payload *mod_rsp;
+	bool mod_resp_received;
+	int mod_status;
 };
 
 static struct q6core *g_core;
@@ -94,7 +107,38 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 				core->get_state_supported = false;
 			core->resp_received = true;
 			break;
+		case AVCS_CMD_LOAD_MODULES:
+		case AVCS_CMD_UNLOAD_MODULES:
+			if (result->status) {
+				dev_err(&adev->dev,
+					"AVCS cmd 0x%x failed status 0x%x\n",
+					result->opcode, result->status);
+				core->mod_status = -EINVAL;
+			} else {
+				core->mod_status = 0;
+			}
+			core->mod_resp_received = true;
+			break;
 		}
+		break;
+	}
+	case AVCS_CMD_RSP_LOAD_MODULES: {
+		size_t expected;
+
+		if (!core->mod_rsp)
+			return -EINVAL;
+		expected = struct_size(core->mod_rsp, load_unload_info,
+				       core->mod_rsp->num_modules);
+		if (data->payload_size != expected) {
+			dev_err(&adev->dev,
+				"AVCS_CMD_RSP_LOAD_MODULES size %u != %zu\n",
+				data->payload_size, expected);
+			core->mod_status = -EINVAL;
+		} else {
+			memcpy(core->mod_rsp, data->payload, data->payload_size);
+			core->mod_status = 0;
+		}
+		core->mod_resp_received = true;
 		break;
 	}
 	case AVCS_CMDRSP_GET_FWK_VERSION: {
@@ -143,7 +187,7 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 		break;
 	}
 
-	if (core->resp_received)
+	if (core->resp_received || core->mod_resp_received)
 		wake_up(&core->wait);
 
 	return 0;
@@ -326,6 +370,79 @@ bool q6core_is_adsp_ready(void)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(q6core_is_adsp_ready);
+
+int q6core_avcs_load_unload_modules(
+		struct avcs_load_unload_modules_payload *payload, bool load)
+{
+	struct avcs_load_unload_modules_payload *rsp_payload = NULL;
+	struct avcs_load_unload_modules_meminfo *meminfo;
+	struct apr_pkt *pkt;
+	size_t payload_size, pkt_size;
+	void *p;
+	int ret;
+
+	if (!g_core || !payload || !payload->num_modules)
+		return -EINVAL;
+
+	payload_size = struct_size(payload, load_unload_info,
+				   payload->num_modules);
+	pkt_size = APR_HDR_SIZE + sizeof(*meminfo) + payload_size;
+
+	p = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	if (load) {
+		rsp_payload = kzalloc(payload_size, GFP_KERNEL);
+		if (!rsp_payload) {
+			kfree(p);
+			return -ENOMEM;
+		}
+		rsp_payload->num_modules = payload->num_modules;
+	}
+
+	pkt = p;
+	meminfo = p + APR_HDR_SIZE;
+	memcpy(p + APR_HDR_SIZE + sizeof(*meminfo), payload, payload_size);
+
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.opcode = load ? AVCS_CMD_LOAD_MODULES : AVCS_CMD_UNLOAD_MODULES;
+	meminfo->buffer_size = payload_size;
+
+	mutex_lock(&g_core->lock);
+	g_core->mod_rsp = rsp_payload;
+	g_core->mod_resp_received = false;
+	g_core->mod_status = 0;
+
+	ret = apr_send_pkt(g_core->adev, pkt);
+	if (ret < 0)
+		goto done;
+
+	ret = wait_event_timeout(g_core->wait, g_core->mod_resp_received,
+				 msecs_to_jiffies(1000));
+	if (!ret) {
+		dev_err(&g_core->adev->dev,
+			"AVCS %s modules timed out\n",
+			load ? "load" : "unload");
+		ret = -ETIMEDOUT;
+		goto done;
+	}
+
+	ret = g_core->mod_status;
+	if (!ret && load)
+		memcpy(payload, rsp_payload, payload_size);
+
+done:
+	g_core->mod_rsp = NULL;
+	mutex_unlock(&g_core->lock);
+	kfree(rsp_payload);
+	kfree(p);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6core_avcs_load_unload_modules);
 
 static int q6core_probe(struct apr_device *adev)
 {

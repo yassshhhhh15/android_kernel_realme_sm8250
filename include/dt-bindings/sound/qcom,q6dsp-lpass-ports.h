@@ -152,6 +152,9 @@
 #define LPI_MI2S_TX_4		146
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
+/* Keep RX even / TX odd to match q6slim_set_channel_map() parity convention */
+#define SLIMBUS_7_RX		150
+#define SLIMBUS_7_TX		151
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2

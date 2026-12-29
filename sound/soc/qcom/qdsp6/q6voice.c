@@ -937,11 +937,15 @@ static const struct snd_kcontrol_new tert_mi2s_rx_voice_mixer[] =
 	Q6VOICE_RX_MIXER_CONTROLS(TERTIARY_MI2S_RX);
 static const struct snd_kcontrol_new rx_cdc_dma_rx_0_voice_mixer[] =
 	Q6VOICE_RX_MIXER_CONTROLS(RX_CODEC_DMA_RX_0);
+static const struct snd_kcontrol_new slim_7_rx_voice_mixer[] =
+	Q6VOICE_RX_MIXER_CONTROLS(SLIMBUS_7_RX);
 
 static const struct snd_kcontrol_new mmode1_tx_voice_mixer[] = {
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_3_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(TX_CODEC_DMA_TX_3, Q6VOICE_PATH_MMODE1), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_4_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(TX_CODEC_DMA_TX_3, Q6VOICE_PATH_MMODE1), 1, 0,
+		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
+	SOC_SINGLE_EXT("SLIM_7_TX_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(SLIMBUS_7_TX, Q6VOICE_PATH_MMODE1), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 };
 
@@ -950,6 +954,8 @@ static const struct snd_kcontrol_new mmode2_tx_voice_mixer[] = {
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_4_MMode2", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(TX_CODEC_DMA_TX_3, Q6VOICE_PATH_MMODE2), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
+	SOC_SINGLE_EXT("SLIM_7_TX_MMode2", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(SLIMBUS_7_TX, Q6VOICE_PATH_MMODE2), 1, 0,
+		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 };
 
 static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
@@ -957,6 +963,8 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
 			   tert_mi2s_rx_voice_mixer, ARRAY_SIZE(tert_mi2s_rx_voice_mixer)),
 	SND_SOC_DAPM_MIXER("RX_CDC_DMA_RX_0_Voice Mixer", SND_SOC_NOPM, 0, 0,
 			   rx_cdc_dma_rx_0_voice_mixer, ARRAY_SIZE(rx_cdc_dma_rx_0_voice_mixer)),
+	SND_SOC_DAPM_MIXER("SLIM_7_RX_Voice Mixer", SND_SOC_NOPM, 0, 0,
+			   slim_7_rx_voice_mixer, ARRAY_SIZE(slim_7_rx_voice_mixer)),
 	SND_SOC_DAPM_MIXER("VoiceMMode1_Tx Mixer", SND_SOC_NOPM, 0, 0,
 			   mmode1_tx_voice_mixer, ARRAY_SIZE(mmode1_tx_voice_mixer)),
 	SND_SOC_DAPM_MIXER("VoiceMMode2_Tx Mixer", SND_SOC_NOPM, 0, 0,
@@ -973,13 +981,19 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
 	{"RX_CDC_DMA_RX_0_Voice Mixer", "VoiceMMode2", "VoiceMMode2 Playback"},
 	{"RX_CODEC_DMA_RX_0", NULL, "RX_CDC_DMA_RX_0_Voice Mixer"},
 
+	{"SLIM_7_RX_Voice Mixer", "VoiceMMode1", "VoiceMMode1 Playback"},
+	{"SLIM_7_RX_Voice Mixer", "VoiceMMode2", "VoiceMMode2 Playback"},
+	{"SLIMBUS_7_RX", NULL, "SLIM_7_RX_Voice Mixer"},
+
 	/* TX routes: BE -> Voice Tx Mixer -> FE */
 	{"VoiceMMode1_Tx Mixer", "TX_CDC_DMA_TX_3_MMode1", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode1_Tx Mixer", "TX_CDC_DMA_TX_4_MMode1", "TX_CODEC_DMA_TX_3"},
+	{"VoiceMMode1_Tx Mixer", "SLIM_7_TX_MMode1", "SLIMBUS_7_TX"},
 	{"VoiceMMode1 Capture", NULL, "VoiceMMode1_Tx Mixer"},
 
 	{"VoiceMMode2_Tx Mixer", "TX_CDC_DMA_TX_3_MMode2", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode2_Tx Mixer", "TX_CDC_DMA_TX_4_MMode2", "TX_CODEC_DMA_TX_3"},
+	{"VoiceMMode2_Tx Mixer", "SLIM_7_TX_MMode2", "SLIMBUS_7_TX"},
 	{"VoiceMMode2 Capture", NULL, "VoiceMMode2_Tx Mixer"},
 };
 

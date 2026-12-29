@@ -28,11 +28,43 @@
 #define AFE_PORT_CMD_DEVICE_START	0x000100E5
 #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
+#define AFE_PORT_CMD_SET_PARAM_V3	0x000100FA
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
 #define AFE_MODULE_TDM			0x0001028A
+#define AFE_MODULE_PORT			0x000102A6
+#define AFE_PARAM_ID_PORT_MEDIA_TYPE	0x000102A7
+#define AFE_PARAM_ID_RATE_MATCHED_PORT	0x000102BE
+#define AFE_API_VERSION_PORT_MEDIA_TYPE	0x1
+#define AFE_PORT_DATA_FORMAT_PCM	0x0
+#define AFE_MATCHED_PORT_ENABLE		0x1
+#define AFE_SB_DATA_FORMAT_GENERIC_COMPRESSED	0x3
+
+#define AFE_MODULE_ID_ENCODER				0x00013229
+#define AFE_MODULE_ID_PACKETIZER_COP			0x0001322A
+#define AFE_ENCODER_PARAM_ID_ENC_FMT_ID			0x0001322B
+#define AFE_ENCODER_PARAM_ID_ENC_CFG_BLK		0x0001322C
+#define AFE_ENCODER_PARAM_ID_PACKETIZER_ID		0x0001322E
+#define AFE_ENCODER_PARAM_ID_ENABLE_SCRAMBLING		0x0001323C
+#define AFE_ENCDEC_PARAM_ID_DEC_TO_ENC_COMMUNICATION	0x0001323D
+#define AFE_ENCODER_PARAM_ID_BIT_RATE_LEVEL_MAP		0x000132E1
+#define AFE_PARAM_ID_AAC_FRM_SIZE_CONTROL		0x000132EA
+#define AFE_PARAM_ID_APTX_SYNC_MODE			0x00013205
+#define AFE_ID_APTX_ADAPTIVE_ENC_INIT			0x00013324
+#define CAPI_V2_PARAM_ID_APTX_ENC_SWITCH_TO_MONO	0x0001332A
+#define CAPI_V2_PARAM_ID_APTX_AD_ENC_SWITCH_TO_MONO	0x00013354
+
+#define AFE_MODULE_ID_DECODER				0x00013231
+#define AVS_DECODER_PARAM_ID_DEC_MEDIA_FMT		0x00013232
+#define AFE_MODULE_ID_DEPACKETIZER_COP			0x00013233
+#define AFE_MODULE_ID_DEPACKETIZER_COP_V1		0x000132E9
+#define AFE_DECODER_PARAM_ID_DEC_FMT_ID			0x00013234
+#define AFE_DECODER_PARAM_ID_DEPACKETIZER_ID		0x00013235
+#define AFE_DECODER_PARAM_ID_CONGESTION_BUFFER_SIZE	0x000132EC
+#define AVS_DECODER_PARAM_ID_APTX_AD_SPEECH_ENC_INIT	0x0001332B
+#define AVS_DECODER_PARAM_ID_APTX_AD_SPEECH_DEC_INIT	0x0001334D
 
 #define AFE_PARAM_ID_CDC_SLIMBUS_SLAVE_CFG 0x00010235
 #define AFE_PARAM_ID_USB_AUDIO_DEV_PARAMS    0x000102A5
@@ -120,6 +152,10 @@
 #define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX      0x400c
 /* SLIMbus Tx port on channel 6. */
 #define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX      0x400d
+/* SLIMbus Rx port on channel 7. */
+#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX      0x400e
+/* SLIMbus Tx port on channel 7. */
+#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX      0x400f
 #define AFE_PORT_ID_PRIMARY_MI2S_RX         0x1000
 #define AFE_PORT_ID_PRIMARY_MI2S_TX         0x1001
 #define AFE_PORT_ID_SECONDARY_MI2S_RX       0x1002
@@ -634,10 +670,62 @@ struct afe_param_id_slot_mapping_cfg {
 	u16	ch_mapping[AFE_PORT_MAX_AUDIO_CHAN_CNT];
 } __packed;
 
+struct afe_port_cmd_set_param_v3 {
+	u16 port_id;
+	u16 reserved;
+	u32 payload_address_lsw;
+	u32 payload_address_msw;
+	u32 mem_map_handle;
+	u32 payload_size;
+} __packed;
+
+struct afe_port_param_data_v3 {
+	u32 module_id;
+	u16 instance_id;
+	u16 reserved;
+	u32 param_id;
+	u32 param_size;
+} __packed;
+
+struct afe_enc_cfg_blk_param {
+	u32 enc_cfg_blk_size;
+	union q6afe_enc_config_data enc_blk_config;
+};
+
+struct afe_enc_aptx_ad_speech_cfg_blk_param {
+	u32 enc_cfg_blk_size;
+	struct q6afe_custom_enc_cfg custom_cfg;
+};
+
+struct afe_port_media_type {
+	u32 minor_version;
+	u32 sample_rate;
+	u16 bit_width;
+	u16 num_channels;
+	u16 data_format;
+	u16 reserved;
+} __packed;
+
+struct afe_matched_port {
+	u32 minor_version;
+	u32 enable;
+} __packed;
+
+struct avs_dec_congestion_buffer_param {
+	u32 version;
+	u16 max_nr_buffers;
+	u16 pre_buffer_size;
+};
+
 struct q6afe_port {
 	wait_queue_head_t wait;
 	union afe_port_config port_cfg;
 	struct afe_param_id_slot_mapping_cfg *scfg;
+	struct q6afe_enc_config a2dp_enc_cfg;
+	struct q6afe_dec_config a2dp_dec_cfg;
+	u16 a2dp_in_channels;
+	u16 a2dp_in_bit_width;
+	struct avcs_load_unload_modules_payload *avcs_mod_payload;
 	struct aprv2_ibasic_rsp_result_t result;
 	int token;
 	int id;
@@ -688,6 +776,8 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SLIMBUS_5_RX, 1, 1},
 	[SLIMBUS_6_RX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX,
 				SLIMBUS_6_RX, 1, 1},
+	[SLIMBUS_7_RX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX,
+				SLIMBUS_7_RX, 1, 1},
 	[SLIMBUS_0_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_0_TX,
 				SLIMBUS_0_TX, 0, 1},
 	[SLIMBUS_1_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_1_TX,
@@ -702,6 +792,8 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SLIMBUS_5_TX, 0, 1},
 	[SLIMBUS_6_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX,
 				SLIMBUS_6_TX, 0, 1},
+	[SLIMBUS_7_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX,
+				SLIMBUS_7_TX, 0, 1},
 	[PRIMARY_MI2S_RX] = { AFE_PORT_ID_PRIMARY_MI2S_RX,
 				PRIMARY_MI2S_RX, 1, 1},
 	[PRIMARY_MI2S_TX] = { AFE_PORT_ID_PRIMARY_MI2S_TX,
@@ -942,6 +1034,7 @@ static void q6afe_port_free(struct kref *ref)
 	spin_lock_irqsave(&afe->port_list_lock, flags);
 	list_del(&port->node);
 	spin_unlock_irqrestore(&afe->port_list_lock, flags);
+	kfree(port->avcs_mod_payload);
 	kfree(port->scfg);
 	kfree(port);
 }
@@ -988,6 +1081,7 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 			wake_up(&afe->wait);
 			break;
 		case AFE_PORT_CMD_SET_PARAM_V2:
+		case AFE_PORT_CMD_SET_PARAM_V3:
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
 		case AFE_SVC_CMD_SET_PARAM:
@@ -1192,6 +1286,492 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
 	return ret;
 }
 
+static int q6afe_port_set_param_v3(struct q6afe_port *port, const void *data,
+				   u32 param_id, u32 module_id,
+				   u16 instance_id, u32 psize)
+{
+	struct afe_port_cmd_set_param_v3 *param;
+	struct afe_port_param_data_v3 *pdata;
+	struct q6afe *afe = port->afe;
+	struct apr_pkt *pkt;
+	u16 port_id = port->id;
+	int ret, pkt_size;
+	void *p, *pl;
+
+	pkt_size = APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata) + psize;
+	p = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	param = p + APR_HDR_SIZE;
+	pdata = p + APR_HDR_SIZE + sizeof(*param);
+	pl = p + APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata);
+	memcpy(pl, data, psize);
+
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.src_port = 0;
+	pkt->hdr.dest_port = 0;
+	pkt->hdr.token = port->token;
+	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V3;
+
+	param->port_id = port_id;
+	param->payload_size = sizeof(*pdata) + psize;
+	pdata->module_id = module_id;
+	pdata->instance_id = instance_id;
+	pdata->param_id = param_id;
+	pdata->param_size = psize;
+
+	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_SET_PARAM_V3);
+	if (ret)
+		dev_err(afe->dev,
+			"AFE set_param_v3 port 0x%x mod 0x%x param 0x%x failed %d\n",
+			port_id, module_id, param_id, ret);
+
+	kfree(pkt);
+	return ret;
+}
+
+static void q6afe_unload_avcs_modules(struct q6afe_port *port)
+{
+	if (!port || !port->avcs_mod_payload)
+		return;
+
+	q6core_avcs_load_unload_modules(port->avcs_mod_payload, false);
+	kfree(port->avcs_mod_payload);
+	port->avcs_mod_payload = NULL;
+}
+
+static int q6afe_load_avcs_modules(struct q6afe_port *port, bool is_enc,
+				   u32 format_id)
+{
+	struct q6core_svc_api_info ainfo = {0};
+	struct avcs_load_unload_modules_payload *payload;
+	u32 num_modules = 2;
+	int ret;
+
+	if (q6core_get_svc_api_info(APR_SVC_ADSP_CORE, &ainfo) == 0 &&
+	    ainfo.api_version < AVCS_API_VERSION_V5)
+		return 0;
+
+	q6afe_unload_avcs_modules(port);
+
+	if (!is_enc && (format_id == Q6AFE_CODEC_TYPE_LDAC ||
+			format_id == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE))
+		num_modules = 1;
+
+	payload = kzalloc(struct_size(payload, load_unload_info, num_modules),
+			  GFP_KERNEL);
+	if (!payload)
+		return -ENOMEM;
+
+	payload->num_modules = num_modules;
+	if (is_enc) {
+		payload->load_unload_info[0].module_type = AMDB_MODULE_TYPE_PACKETIZER;
+		payload->load_unload_info[0].id1 = AFE_MODULE_ID_PACKETIZER_COP;
+		payload->load_unload_info[1].module_type = AMDB_MODULE_TYPE_ENCODER;
+		payload->load_unload_info[1].id1 = format_id;
+	} else {
+		payload->load_unload_info[0].module_type = AMDB_MODULE_TYPE_DEPACKETIZER;
+		payload->load_unload_info[0].id1 =
+			(format_id == Q6AFE_CODEC_TYPE_LDAC) ?
+			AFE_MODULE_ID_DEPACKETIZER_COP :
+			AFE_MODULE_ID_DEPACKETIZER_COP_V1;
+		if (num_modules > 1) {
+			payload->load_unload_info[1].module_type = AMDB_MODULE_TYPE_DECODER;
+			payload->load_unload_info[1].id1 = format_id;
+		}
+	}
+
+	ret = q6core_avcs_load_unload_modules(payload, true);
+	if (ret < 0) {
+		dev_err(port->afe->dev,
+			"AVCS load modules failed for port 0x%x fmt 0x%x: %d\n",
+			port->id, format_id, ret);
+		kfree(payload);
+		return ret;
+	}
+
+	port->avcs_mod_payload = payload;
+	return 0;
+}
+
+static int q6afe_send_enc_config(struct q6afe_port *port)
+{
+	const struct q6afe_enc_config *ecfg = &port->a2dp_enc_cfg;
+	const union q6afe_enc_config_data *cfg = &ecfg->data;
+	u32 format = ecfg->format;
+	struct afe_enc_cfg_blk_param *enc_blk;
+	struct afe_port_media_type media_type = {0};
+	u32 pkt_id = AFE_MODULE_ID_PACKETIZER_COP;
+	u32 scrambler = ecfg->scrambler_mode;
+	u32 blk_param_size;
+	int ret;
+
+	switch (format) {
+	case Q6AFE_MEDIA_FMT_SBC:
+	case Q6AFE_MEDIA_FMT_AAC_V2:
+	case Q6AFE_MEDIA_FMT_APTX:
+	case Q6AFE_MEDIA_FMT_APTX_HD:
+	case Q6AFE_MEDIA_FMT_CELT:
+	case Q6AFE_MEDIA_FMT_LDAC:
+	case Q6AFE_MEDIA_FMT_APTX_ADAPTIVE:
+	case Q6AFE_MEDIA_FMT_APTX_AD_SPEECH:
+		break;
+	default:
+		return 0;
+	}
+
+	enc_blk = kzalloc(sizeof(*enc_blk), GFP_KERNEL);
+	if (!enc_blk)
+		return -ENOMEM;
+
+	ret = q6afe_port_set_param_v3(port, &format,
+				      AFE_ENCODER_PARAM_ID_ENC_FMT_ID,
+				      AFE_MODULE_ID_ENCODER, 0, sizeof(format));
+	if (ret)
+		goto out;
+
+	enc_blk->enc_blk_config = *cfg;
+	if (format == Q6AFE_MEDIA_FMT_LDAC) {
+		blk_param_size = sizeof(*enc_blk) - sizeof(struct q6afe_abr_enc_cfg);
+		enc_blk->enc_cfg_blk_size = sizeof(enc_blk->enc_blk_config) -
+					    sizeof(struct q6afe_abr_enc_cfg);
+	} else if (format == Q6AFE_MEDIA_FMT_AAC_V2) {
+		blk_param_size = sizeof(*enc_blk) -
+				 sizeof(struct q6afe_aac_frame_size_control);
+		enc_blk->enc_cfg_blk_size = sizeof(enc_blk->enc_blk_config) -
+					    sizeof(struct q6afe_aac_frame_size_control);
+	} else if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		blk_param_size = sizeof(struct afe_enc_aptx_ad_speech_cfg_blk_param);
+		enc_blk->enc_cfg_blk_size = sizeof(struct q6afe_custom_enc_cfg);
+	} else {
+		blk_param_size = sizeof(*enc_blk);
+		enc_blk->enc_cfg_blk_size = sizeof(enc_blk->enc_blk_config);
+	}
+
+	ret = q6afe_port_set_param_v3(port, enc_blk,
+				      AFE_ENCODER_PARAM_ID_ENC_CFG_BLK,
+				      AFE_MODULE_ID_ENCODER, 0, blk_param_size);
+	if (ret)
+		goto out;
+
+	if (format == Q6AFE_MEDIA_FMT_AAC_V2) {
+		if (cfg->aac_config.frame_ctl.ctl_value > 0) {
+			ret = q6afe_port_set_param_v3(port,
+						      &cfg->aac_config.frame_ctl,
+						      AFE_PARAM_ID_AAC_FRM_SIZE_CONTROL,
+						      AFE_MODULE_ID_ENCODER, 0,
+						      sizeof(cfg->aac_config.frame_ctl));
+			if (ret)
+				goto out;
+		}
+		if (cfg->aac_config.frame_ctl_v2.ctl_value > 0) {
+			ret = q6afe_port_set_param_v3(port,
+						      &cfg->aac_config.frame_ctl_v2,
+						      AFE_PARAM_ID_AAC_FRM_SIZE_CONTROL,
+						      AFE_MODULE_ID_ENCODER, 0,
+						      sizeof(cfg->aac_config.frame_ctl_v2));
+			if (ret)
+				goto out;
+		}
+	}
+
+	if (format == Q6AFE_MEDIA_FMT_APTX) {
+		u32 sync_mode = cfg->aptx_config.aptx_v2_cfg.sync_mode;
+
+		ret = q6afe_port_set_param_v3(port, &sync_mode,
+					      AFE_PARAM_ID_APTX_SYNC_MODE,
+					      AFE_MODULE_ID_ENCODER, 0,
+					      sizeof(sync_mode));
+		if (ret)
+			goto out;
+	}
+
+	if (format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE) {
+		ret = q6afe_port_set_param_v3(port, &cfg->aptx_ad_config.aptx_ad_cfg,
+					      AFE_ID_APTX_ADAPTIVE_ENC_INIT,
+					      AFE_MODULE_ID_ENCODER, 0,
+					      sizeof(cfg->aptx_ad_config.aptx_ad_cfg));
+		if (ret)
+			goto out;
+	}
+
+	if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		ret = q6afe_port_set_param_v3(port, &cfg->aptx_ad_speech_config.speech_mode,
+					      AVS_DECODER_PARAM_ID_APTX_AD_SPEECH_ENC_INIT,
+					      AFE_MODULE_ID_ENCODER, 0,
+					      sizeof(cfg->aptx_ad_speech_config.speech_mode));
+		if (ret)
+			goto out;
+	}
+
+	ret = q6afe_port_set_param_v3(port, &pkt_id,
+				      AFE_ENCODER_PARAM_ID_PACKETIZER_ID,
+				      AFE_MODULE_ID_ENCODER, 0, sizeof(pkt_id));
+	if (ret)
+		goto out;
+
+	if (format != Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		ret = q6afe_port_set_param_v3(port, &scrambler,
+					      AFE_ENCODER_PARAM_ID_ENABLE_SCRAMBLING,
+					      AFE_MODULE_ID_ENCODER, 0, sizeof(scrambler));
+		if (ret)
+			goto out;
+	}
+
+	if (format == Q6AFE_MEDIA_FMT_APTX) {
+		u32 mono_mode = ecfg->mono_mode;
+
+		q6afe_port_set_param_v3(port, &mono_mode,
+					CAPI_V2_PARAM_ID_APTX_ENC_SWITCH_TO_MONO,
+					AFE_MODULE_ID_ENCODER, 0, sizeof(mono_mode));
+	}
+
+	if ((format == Q6AFE_MEDIA_FMT_LDAC &&
+	     cfg->ldac_config.abr_config.is_abr_enabled) ||
+	    format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE ||
+	    format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		const struct q6afe_imc_dec_enc_info *imc;
+
+		if (format != Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+			const struct q6afe_quality_level_to_bitrate_info *map =
+				(format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE) ?
+				&cfg->aptx_ad_config.abr_cfg.mapping_info :
+				&cfg->ldac_config.abr_config.mapping_info;
+
+			ret = q6afe_port_set_param_v3(port, map,
+						      AFE_ENCODER_PARAM_ID_BIT_RATE_LEVEL_MAP,
+						      AFE_MODULE_ID_ENCODER, 0,
+						      sizeof(*map));
+			if (ret)
+				goto out;
+		}
+
+		if (format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE)
+			imc = &cfg->aptx_ad_config.abr_cfg.imc_info;
+		else if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH)
+			imc = &cfg->aptx_ad_speech_config.imc_info;
+		else
+			imc = &cfg->ldac_config.abr_config.imc_info;
+
+		ret = q6afe_port_set_param_v3(port, imc,
+					      AFE_ENCDEC_PARAM_ID_DEC_TO_ENC_COMMUNICATION,
+					      AFE_MODULE_ID_ENCODER, 0, sizeof(*imc));
+		if (ret)
+			goto out;
+	}
+
+	media_type.minor_version = AFE_API_VERSION_PORT_MEDIA_TYPE;
+	if (format == Q6AFE_MEDIA_FMT_LDAC)
+		media_type.sample_rate = cfg->ldac_config.custom_config.sample_rate;
+	else if (format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE)
+		media_type.sample_rate = cfg->aptx_ad_config.custom_cfg.sample_rate;
+	else if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH)
+		media_type.sample_rate = cfg->aptx_ad_speech_config.custom_cfg.sample_rate;
+	else
+		media_type.sample_rate = port->port_cfg.slim_cfg.sample_rate;
+
+	media_type.bit_width = port->a2dp_in_bit_width ?
+			       port->a2dp_in_bit_width :
+			       port->port_cfg.slim_cfg.bit_width;
+	media_type.num_channels = port->a2dp_in_channels ?
+				  port->a2dp_in_channels :
+				  port->port_cfg.slim_cfg.num_channels;
+	media_type.data_format = AFE_PORT_DATA_FORMAT_PCM;
+
+	ret = q6afe_port_set_param_v3(port, &media_type,
+				      AFE_PARAM_ID_PORT_MEDIA_TYPE,
+				      AFE_MODULE_PORT, 0, sizeof(media_type));
+	if (ret)
+		goto out;
+
+	if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		struct afe_matched_port mp = {
+			.minor_version = AFE_API_VERSION_PORT_MEDIA_TYPE,
+			.enable = AFE_MATCHED_PORT_ENABLE,
+		};
+
+		ret = q6afe_port_set_param_v3(port, &mp,
+					      AFE_PARAM_ID_RATE_MATCHED_PORT,
+					      AFE_MODULE_PORT, 0, sizeof(mp));
+	}
+
+out:
+	kfree(enc_blk);
+	return ret;
+}
+
+static int q6afe_send_dec_config(struct q6afe_port *port)
+{
+	const struct q6afe_dec_config *cfg = &port->a2dp_dec_cfg;
+	u32 format = cfg->format;
+	u32 depkt_id = (format == Q6AFE_CODEC_TYPE_LDAC) ?
+		       AFE_MODULE_ID_DEPACKETIZER_COP :
+		       AFE_MODULE_ID_DEPACKETIZER_COP_V1;
+	struct afe_port_media_type media_type = {0};
+	int ret;
+
+	ret = q6afe_port_set_param_v3(port, &depkt_id,
+				      AFE_DECODER_PARAM_ID_DEPACKETIZER_ID,
+				      AFE_MODULE_ID_DECODER, 0, sizeof(depkt_id));
+	if (ret)
+		return ret;
+
+	switch (format) {
+	case Q6AFE_MEDIA_FMT_SBC:
+	case Q6AFE_MEDIA_FMT_AAC_V2:
+	case Q6AFE_MEDIA_FMT_MP3: {
+		struct avs_dec_congestion_buffer_param buf_param = {0};
+
+		ret = q6afe_port_set_param_v3(port, &buf_param,
+					      AFE_DECODER_PARAM_ID_CONGESTION_BUFFER_SIZE,
+					      AFE_MODULE_ID_DECODER, 0,
+					      sizeof(buf_param));
+		if (ret)
+			return ret;
+		break;
+	}
+	default:
+		ret = q6afe_port_set_param_v3(port, &cfg->abr_dec_cfg.imc_info,
+					      AFE_ENCDEC_PARAM_ID_DEC_TO_ENC_COMMUNICATION,
+					      AFE_MODULE_ID_DECODER, 0,
+					      sizeof(cfg->abr_dec_cfg.imc_info));
+		if (ret)
+			return ret;
+		break;
+	}
+
+	media_type.minor_version = AFE_API_VERSION_PORT_MEDIA_TYPE;
+	switch (format) {
+	case Q6AFE_MEDIA_FMT_AAC_V2:
+		media_type.sample_rate = cfg->data.aac_config.sample_rate;
+		break;
+	case Q6AFE_MEDIA_FMT_SBC:
+		media_type.sample_rate = cfg->data.sbc_config.sample_rate;
+		break;
+	case Q6AFE_MEDIA_FMT_APTX_AD_SPEECH:
+		media_type.sample_rate = 32000;
+		break;
+	default:
+		media_type.sample_rate = port->port_cfg.slim_cfg.sample_rate;
+		break;
+	}
+	media_type.bit_width = port->a2dp_in_bit_width ?
+			       port->a2dp_in_bit_width :
+			       port->port_cfg.slim_cfg.bit_width;
+	media_type.num_channels = port->a2dp_in_channels ?
+				  port->a2dp_in_channels :
+				  port->port_cfg.slim_cfg.num_channels;
+	media_type.data_format = AFE_PORT_DATA_FORMAT_PCM;
+
+	ret = q6afe_port_set_param_v3(port, &media_type,
+				      AFE_PARAM_ID_PORT_MEDIA_TYPE,
+				      AFE_MODULE_PORT, 0, sizeof(media_type));
+	if (ret)
+		return ret;
+
+	if (format != Q6AFE_MEDIA_FMT_SBC && format != Q6AFE_MEDIA_FMT_AAC_V2 &&
+	    format != Q6AFE_MEDIA_FMT_APTX_ADAPTIVE &&
+	    format != Q6AFE_MEDIA_FMT_APTX_AD_SPEECH)
+		return 0;
+
+	if (format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE &&
+	    cfg->abr_dec_cfg.is_abr_enabled)
+		return 0;
+
+	if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		struct afe_matched_port mp = {
+			.minor_version = AFE_API_VERSION_PORT_MEDIA_TYPE,
+			.enable = AFE_MATCHED_PORT_ENABLE,
+		};
+
+		ret = q6afe_port_set_param_v3(port, &mp,
+					      AFE_PARAM_ID_RATE_MATCHED_PORT,
+					      AFE_MODULE_PORT, 0, sizeof(mp));
+		if (ret)
+			return ret;
+	}
+
+	ret = q6afe_port_set_param_v3(port, &format,
+				      AFE_DECODER_PARAM_ID_DEC_FMT_ID,
+				      AFE_MODULE_ID_DECODER, 0, sizeof(format));
+	if (ret)
+		return ret;
+
+	if (format == Q6AFE_MEDIA_FMT_AAC_V2 ||
+	    format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE) {
+		ret = q6afe_port_set_param_v3(port, &cfg->data,
+					      AVS_DECODER_PARAM_ID_DEC_MEDIA_FMT,
+					      AFE_MODULE_ID_DECODER, 0,
+					      sizeof(cfg->data));
+	} else if (format == Q6AFE_MEDIA_FMT_APTX_AD_SPEECH) {
+		ret = q6afe_port_set_param_v3(port,
+					      &cfg->data.aptx_ad_speech_config.speech_mode,
+					      AVS_DECODER_PARAM_ID_APTX_AD_SPEECH_DEC_INIT,
+					      AFE_MODULE_ID_DECODER, 0,
+					      sizeof(cfg->data.aptx_ad_speech_config.speech_mode));
+	}
+
+	return ret;
+}
+
+void q6afe_port_set_a2dp_enc_cfg(struct q6afe_port *port,
+				 const struct q6afe_enc_config *enc_cfg,
+				 u16 in_channels, u16 in_bit_width)
+{
+	if (!port)
+		return;
+
+	if (enc_cfg)
+		port->a2dp_enc_cfg = *enc_cfg;
+	else
+		memset(&port->a2dp_enc_cfg, 0, sizeof(port->a2dp_enc_cfg));
+	port->a2dp_in_channels = in_channels;
+	port->a2dp_in_bit_width = in_bit_width;
+}
+EXPORT_SYMBOL_GPL(q6afe_port_set_a2dp_enc_cfg);
+
+void q6afe_port_set_a2dp_dec_cfg(struct q6afe_port *port,
+				 const struct q6afe_dec_config *dec_cfg,
+				 u16 out_channels, u16 out_bit_width)
+{
+	if (!port)
+		return;
+
+	if (dec_cfg)
+		port->a2dp_dec_cfg = *dec_cfg;
+	else
+		memset(&port->a2dp_dec_cfg, 0, sizeof(port->a2dp_dec_cfg));
+	port->a2dp_in_channels = out_channels;
+	port->a2dp_in_bit_width = out_bit_width;
+}
+EXPORT_SYMBOL_GPL(q6afe_port_set_a2dp_dec_cfg);
+
+int q6afe_set_tws_channel_mode(struct q6afe_port *port, u32 format,
+			       u32 channel_mode)
+{
+	u32 param_id;
+
+	if (!port)
+		return -EINVAL;
+
+	if (format == Q6AFE_MEDIA_FMT_APTX)
+		param_id = CAPI_V2_PARAM_ID_APTX_ENC_SWITCH_TO_MONO;
+	else if (format == Q6AFE_MEDIA_FMT_APTX_ADAPTIVE)
+		param_id = CAPI_V2_PARAM_ID_APTX_AD_ENC_SWITCH_TO_MONO;
+	else
+		return -EINVAL;
+
+	return q6afe_port_set_param_v3(port, &channel_mode, param_id,
+				       AFE_MODULE_ID_ENCODER, 0,
+				       sizeof(channel_mode));
+}
+EXPORT_SYMBOL_GPL(q6afe_set_tws_channel_mode);
+
 static int q6afe_port_set_lpass_clock(struct q6afe_port *port,
 				 struct afe_clk_cfg *cfg)
 {
@@ -1350,6 +1930,8 @@ int q6afe_port_stop(struct q6afe_port *port)
 	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_DEVICE_STOP);
 	if (ret)
 		dev_err(afe->dev, "AFE close failed %d\n", ret);
+
+	q6afe_unload_avcs_modules(port);
 
 	kfree(pkt);
 	return ret;
@@ -1715,6 +2297,12 @@ int q6afe_port_start(struct q6afe_port *port)
 	int pkt_size;
 	void *p;
 
+	if (param_id == AFE_PARAM_ID_SLIMBUS_CONFIG &&
+	    (port->a2dp_enc_cfg.format != Q6AFE_MEDIA_FMT_NONE ||
+	     port->a2dp_dec_cfg.format != Q6AFE_MEDIA_FMT_NONE))
+		port->port_cfg.slim_cfg.data_format =
+			AFE_SB_DATA_FORMAT_GENERIC_COMPRESSED;
+
 	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
 				       sizeof(port->port_cfg));
@@ -1724,6 +2312,32 @@ int q6afe_port_start(struct q6afe_port *port)
 		return ret;
 	}
 
+	if (param_id == AFE_PARAM_ID_SLIMBUS_CONFIG) {
+		if (port->a2dp_enc_cfg.format != Q6AFE_MEDIA_FMT_NONE) {
+			ret = q6afe_load_avcs_modules(port, true,
+						      port->a2dp_enc_cfg.format);
+			if (ret)
+				return ret;
+
+			ret = q6afe_send_enc_config(port);
+			if (ret) {
+				q6afe_unload_avcs_modules(port);
+				return ret;
+			}
+		} else if (port->a2dp_dec_cfg.format != Q6AFE_MEDIA_FMT_NONE) {
+			ret = q6afe_load_avcs_modules(port, false,
+						      port->a2dp_dec_cfg.format);
+			if (ret)
+				return ret;
+
+			ret = q6afe_send_dec_config(port);
+			if (ret) {
+				q6afe_unload_avcs_modules(port);
+				return ret;
+			}
+		}
+	}
+
 	if (port->scfg) {
 		ret  = q6afe_port_set_param_v2(port, port->scfg,
 					AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG,
@@ -1731,14 +2345,17 @@ int q6afe_port_start(struct q6afe_port *port)
 		if (ret) {
 			dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
 			port_id, ret);
+			q6afe_unload_avcs_modules(port);
 			return ret;
 		}
 	}
 
 	pkt_size = APR_HDR_SIZE + sizeof(*start);
 	p = kzalloc(pkt_size, GFP_KERNEL);
-	if (!p)
+	if (!p) {
+		q6afe_unload_avcs_modules(port);
 		return -ENOMEM;
+	}
 
 	pkt = p;
 	start = p + APR_HDR_SIZE;
@@ -1755,9 +2372,11 @@ int q6afe_port_start(struct q6afe_port *port)
 	start->port_id = port_id;
 
 	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_DEVICE_START);
-	if (ret)
+	if (ret) {
 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
 			port_id, ret);
+		q6afe_unload_avcs_modules(port);
+	}
 
 	kfree(pkt);
 	return ret;
@@ -1807,6 +2426,7 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_4_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_5_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX:
+	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_0_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_1_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_2_RX:
@@ -1814,6 +2434,7 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_4_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_5_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX:
+	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX:
 		cfg_type = AFE_PARAM_ID_SLIMBUS_CONFIG;
 		break;
 

@@ -44,6 +44,17 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 	case USB_RX:
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
+	case SLIMBUS_7_RX: {
+		static const unsigned int rx_ch[2] = { 157, 158 };
+		static const unsigned int tx_ch[2] = { 159, 160 };
+		struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+
+		return snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
+						   tx_ch, ARRAY_SIZE(rx_ch),
+						   rx_ch);
+	}
+	case SLIMBUS_7_TX:
+		return 0;
 	default:
 		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
 	}
@@ -62,6 +73,8 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 
 extern bool q6voice_tx_active;
 static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
+static unsigned int sm8250_bt_rate_rx = 8000;
+static unsigned int sm8250_bt_rate_tx = 8000;
 
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
@@ -72,6 +85,15 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+
+	if (cpu_dai->id == SLIMBUS_7_RX || cpu_dai->id == SLIMBUS_7_TX) {
+		rate->min = rate->max = (cpu_dai->id == SLIMBUS_7_RX) ?
+					sm8250_bt_rate_rx : sm8250_bt_rate_tx;
+		channels->min = channels->max = 1;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+		return 0;
+	}
 
 	rate->min = rate->max = 48000;
 	if (cpu_dai->id == TX_CODEC_DMA_TX_3)
@@ -158,6 +180,21 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	unsigned int target_ch = params_channels(params);
 	unsigned int trimmed_mask = 0, trimmed_cnt = 0;
 	int i, bit;
+
+	if (cpu_dai->id == SLIMBUS_7_RX || cpu_dai->id == SLIMBUS_7_TX) {
+		unsigned int rx_ch[2] = { 0 }, tx_ch[2] = { 0 };
+		unsigned int rx_cnt = 0, tx_cnt = 0;
+		int ret;
+
+		codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+		ret = snd_soc_dai_get_channel_map(codec_dai, &tx_cnt, tx_ch,
+						  &rx_cnt, rx_ch);
+		if (ret)
+			return ret;
+
+		return snd_soc_dai_set_channel_map(cpu_dai, tx_cnt, tx_ch,
+						   rx_cnt, rx_ch);
+	}
 
 	if (cpu_dai->id == TX_CODEC_DMA_TX_3 || cpu_dai->id == VA_CODEC_DMA_TX_0) {
 		for_each_rtd_codec_dais(rtd, i, codec_dai) {
@@ -423,6 +460,99 @@ static int sm8250_tert_rate_put(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static const char *const sm8250_bt_rate_text[] = {
+	"KHZ_8", "KHZ_16", "KHZ_44P1", "KHZ_48", "KHZ_88P2", "KHZ_96"
+};
+
+static const struct soc_enum sm8250_bt_rate_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sm8250_bt_rate_text), sm8250_bt_rate_text);
+
+static unsigned int sm8250_bt_rate_to_idx(unsigned int rate)
+{
+	switch (rate) {
+	case 16000:
+		return 1;
+	case 44100:
+		return 2;
+	case 48000:
+		return 3;
+	case 88200:
+		return 4;
+	case 96000:
+		return 5;
+	case 8000:
+	default:
+		return 0;
+	}
+}
+
+static unsigned int sm8250_idx_to_bt_rate(unsigned int idx)
+{
+	switch (idx) {
+	case 1:
+		return 16000;
+	case 2:
+		return 44100;
+	case 3:
+		return 48000;
+	case 4:
+		return 88200;
+	case 5:
+		return 96000;
+	case 0:
+	default:
+		return 8000;
+	}
+}
+
+static int sm8250_bt_rate_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		sm8250_bt_rate_to_idx(sm8250_bt_rate_rx);
+	return 0;
+}
+
+static int sm8250_bt_rate_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int rate = sm8250_idx_to_bt_rate(ucontrol->value.enumerated.item[0]);
+
+	sm8250_bt_rate_rx = rate;
+	sm8250_bt_rate_tx = rate;
+	return 0;
+}
+
+static int sm8250_bt_rate_rx_get(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		sm8250_bt_rate_to_idx(sm8250_bt_rate_rx);
+	return 0;
+}
+
+static int sm8250_bt_rate_rx_put(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	sm8250_bt_rate_rx = sm8250_idx_to_bt_rate(ucontrol->value.enumerated.item[0]);
+	return 0;
+}
+
+static int sm8250_bt_rate_tx_get(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		sm8250_bt_rate_to_idx(sm8250_bt_rate_tx);
+	return 0;
+}
+
+static int sm8250_bt_rate_tx_put(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	sm8250_bt_rate_tx = sm8250_idx_to_bt_rate(ucontrol->value.enumerated.item[0]);
+	return 0;
+}
+
 static const struct snd_kcontrol_new sm8250_android_controls[] = {
 	{
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
@@ -433,6 +563,12 @@ static const struct snd_kcontrol_new sm8250_android_controls[] = {
 	},
 	SOC_SINGLE_EXT("Instance ID Support", SND_SOC_NOPM, 0, 1, 0,
 		       sm8250_instance_id_get, sm8250_instance_id_put),
+	SOC_ENUM_EXT("BT SampleRate", sm8250_bt_rate_enum,
+		     sm8250_bt_rate_get, sm8250_bt_rate_put),
+	SOC_ENUM_EXT("BT SampleRate RX", sm8250_bt_rate_enum,
+		     sm8250_bt_rate_rx_get, sm8250_bt_rate_rx_put),
+	SOC_ENUM_EXT("BT SampleRate TX", sm8250_bt_rate_enum,
+		     sm8250_bt_rate_tx_get, sm8250_bt_rate_tx_put),
 	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 Channels", sm8250_ch_enum,
 		     sm8250_tx3_ch_get, sm8250_tx3_ch_put),
 	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 Format", sm8250_fmt_enum,
