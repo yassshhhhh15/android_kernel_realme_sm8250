@@ -47,6 +47,9 @@ struct dpu_plane_state {
 	bool needs_dirtyfb;
 	u32 plane_cust;
 
+	bool csc_valid;
+	struct dpu_csc_cfg csc_cfg;
+
 	struct dpu_hw_fmt_layout layout;
 };
 

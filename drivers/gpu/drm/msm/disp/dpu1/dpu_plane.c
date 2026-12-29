@@ -91,6 +91,7 @@ struct dpu_plane {
 	const struct dpu_mdss_cfg *catalog;
 	struct drm_property *sde_alpha;
 	struct drm_property *sde_plane_cust;
+	struct drm_property *sde_csc_v1;
 };
 
 static const uint64_t supported_format_modifiers[] = {
@@ -1295,6 +1296,7 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
 
 static void dpu_plane_flush_csc(struct dpu_plane *pdpu, struct dpu_sw_pipe *pipe)
 {
+	struct dpu_plane_state *pstate = to_dpu_plane_state(pdpu->base.state);
 	const struct msm_format *format =
 		msm_framebuffer_format(pdpu->base.state->fb);
 	const struct dpu_csc_cfg *csc_ptr;
@@ -1302,7 +1304,10 @@ static void dpu_plane_flush_csc(struct dpu_plane *pdpu, struct dpu_sw_pipe *pipe
 	if (!pipe->sspp || !pipe->sspp->ops.setup_csc)
 		return;
 
-	csc_ptr = _dpu_plane_get_csc(pipe, format);
+	if (pstate->csc_valid && MSM_FORMAT_IS_YUV(format))
+		csc_ptr = &pstate->csc_cfg;
+	else
+		csc_ptr = _dpu_plane_get_csc(pipe, format);
 	if (!csc_ptr)
 		return;
 
@@ -1698,6 +1703,42 @@ static bool dpu_plane_format_mod_supported(struct drm_plane *plane,
 /* ColorOS libsdedrm uses the downstream 8-bit SDE plane alpha ABI (0..255). */
 #define SM8250_ALPHA_SCALE (DRM_BLEND_ALPHA_OPAQUE / U8_MAX)
 
+/* Downstream SM8250 SDM csc_v1 ABI for BT.709 / BT.2020 / HDR YUV->RGB */
+struct sm8250_sde_drm_csc_v1 {
+	__s64 ctm_coeff[DPU_CSC_MATRIX_COEFF_SIZE];
+	__u32 pre_bias[DPU_CSC_BIAS_SIZE];
+	__u32 post_bias[DPU_CSC_BIAS_SIZE];
+	__u32 pre_clamp[DPU_CSC_CLAMP_SIZE];
+	__u32 post_clamp[DPU_CSC_CLAMP_SIZE];
+};
+
+static int sm8250_plane_set_csc_v1(struct dpu_plane_state *pstate, u64 val)
+{
+	struct sm8250_sde_drm_csc_v1 csc_v1;
+	int i;
+
+	if (!val) {
+		pstate->csc_valid = false;
+		return 0;
+	}
+
+	if (copy_from_user(&csc_v1, u64_to_user_ptr(val), sizeof(csc_v1)))
+		return -EFAULT;
+
+	for (i = 0; i < DPU_CSC_MATRIX_COEFF_SIZE; i++)
+		pstate->csc_cfg.csc_mv[i] = (u32)(csc_v1.ctm_coeff[i] >> 16);
+	for (i = 0; i < DPU_CSC_BIAS_SIZE; i++) {
+		pstate->csc_cfg.csc_pre_bv[i] = csc_v1.pre_bias[i];
+		pstate->csc_cfg.csc_post_bv[i] = csc_v1.post_bias[i];
+	}
+	for (i = 0; i < DPU_CSC_CLAMP_SIZE; i++) {
+		pstate->csc_cfg.csc_pre_lv[i] = csc_v1.pre_clamp[i];
+		pstate->csc_cfg.csc_post_lv[i] = csc_v1.post_clamp[i];
+	}
+	pstate->csc_valid = true;
+	return 0;
+}
+
 static int dpu_plane_atomic_set_property(struct drm_plane *plane,
 					 struct drm_plane_state *state,
 					 struct drm_property *property, u64 val)
@@ -1716,6 +1757,8 @@ static int dpu_plane_atomic_set_property(struct drm_plane *plane,
 		to_dpu_plane_state(state)->plane_cust = (u32)val;
 		return 0;
 	}
+	if (property == pdpu->sde_csc_v1)
+		return sm8250_plane_set_csc_v1(to_dpu_plane_state(state), val);
 	return -EINVAL;
 }
 
@@ -1731,6 +1774,10 @@ static int dpu_plane_atomic_get_property(struct drm_plane *plane,
 	}
 	if (property == pdpu->sde_plane_cust) {
 		*val = to_dpu_plane_state(state)->plane_cust;
+		return 0;
+	}
+	if (property == pdpu->sde_csc_v1) {
+		*val = 0;
 		return 0;
 	}
 	return -EINVAL;
@@ -1882,6 +1929,16 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 
 	if (sm8250_dpu_add_plane_caps(plane, pipe_hw->cap))
 		DPU_ERROR("%s: failed to attach SDE plane caps\n", plane->name);
+
+	if (of_machine_is_compatible("qcom,sm8250") &&
+	    (pipe_hw->cap->features & (BIT(DPU_SSPP_CSC) | BIT(DPU_SSPP_CSC_10BIT)))) {
+		struct drm_property *prop =
+			drm_property_create_range(dev, 0, "csc_v1", 0, U64_MAX);
+		if (prop) {
+			to_dpu_plane(plane)->sde_csc_v1 = prop;
+			drm_object_attach_property(&plane->base, prop, 0);
+		}
+	}
 
 	DPU_DEBUG("%s created for pipe:%u id:%u\n", plane->name,
 					pipe, plane->base.id);
