@@ -27,6 +27,8 @@
 #include <linux/of_pci.h>
 #include <linux/pci.h>
 #include <linux/pci-ecam.h>
+#include <linux/pinctrl/consumer.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/qcom_pcie_rc.h>
@@ -117,6 +119,8 @@
 
 #define PCIE_AUX_CLK_FREQ_REG			0xb40
 #define PCIE_AUX_CLK_FREQ_19P2MHZ		19
+#define PCIE_AUX_CLK_FREQ_19P2MHZ_515		0x14
+#define PARF_SYS_CTRL_SM8250_515		0x365e
 
 /* PARF_PM_CTRL register fields */
 #define REQ_NOT_ENTR_L1				BIT(5)
@@ -310,6 +314,8 @@ struct qcom_pcie {
 	struct dentry *debugfs;
 	struct list_head ports;
 	struct mutex rc_lock;
+	int domain;
+	struct clk *phy_refgen_clk;
 	struct pci_saved_state *rp_state;
 	int rp_irq;
 	bool rp_irq_disabled;
@@ -321,11 +327,13 @@ struct qcom_pcie {
 	bool rp_resume_snap_logged;
 	bool rc_suspended;
 	bool rc_rpm_released;
+	bool rc_rpm_forced;
 	bool rc_icc_cpu_disabled;
 	bool drv_suspended;
 	u32 drv_clks_disabled_mask;
 	u32 drv_msi_disabled_mask;
 	unsigned long drv_suspend_cnt;
+	struct notifier_block genpd_nb;
 	bool suspended;
 	bool link_down_suspend;
 	bool use_pm_opp;
@@ -342,6 +350,42 @@ static void qcom_perst_assert(struct qcom_pcie *pcie, bool assert)
 		gpiod_set_value_cansleep(port->reset, val);
 
 	usleep_range(PERST_DELAY_US, PERST_DELAY_US + 500);
+}
+
+static bool rc2_515_compat = true;
+module_param(rc2_515_compat, bool, 0644);
+MODULE_PARM_DESC(rc2_515_compat,
+		 "Align SM8250 RC2 PARF/AUX/LTSSM/ASPM with 5.15 pci-msm (default Y)");
+
+static DEFINE_SPINLOCK(sm8250_rc_pm_lock);
+static u32 sm8250_rc_present_mask;
+static u32 sm8250_rc_late_mask;
+static u32 sm8250_rc_collapsed_mask;
+
+static bool qcom_pcie_is_sm8250(struct qcom_pcie *pcie)
+{
+	return pcie && pcie->pci && pcie->pci->dev &&
+	       of_device_is_compatible(pcie->pci->dev->of_node,
+				       "qcom,pcie-sm8250");
+}
+
+static bool qcom_pcie_is_sm8250_rc2_compat(struct qcom_pcie *pcie)
+{
+	return READ_ONCE(rc2_515_compat) && pcie && pcie->domain == 2 &&
+	       qcom_pcie_is_sm8250(pcie);
+}
+
+static void qcom_pcie_finish_forced_rpm_resume(struct qcom_pcie *pcie)
+{
+	if (pcie->rc_rpm_forced) {
+		pm_runtime_force_resume(pcie->pci->dev);
+		pcie->rc_rpm_forced = false;
+	}
+}
+
+static void qcom_pcie_put_clk(void *data)
+{
+	clk_put(data);
 }
 
 static void qcom_ep_reset_assert(struct qcom_pcie *pcie)
@@ -1063,6 +1107,13 @@ static int qcom_pcie_init_2_7_0(struct qcom_pcie *pcie)
 		return ret;
 	}
 
+	/* Deassert core BCR before enabling clocks if left asserted by rc_suspend */
+	ret = reset_control_deassert(res->rst);
+	if (ret) {
+		dev_err(dev, "pre-clock reset deassert failed (%d)\n", ret);
+		goto err_disable_regulators;
+	}
+
 	ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
 	if (ret < 0)
 		goto err_disable_regulators;
@@ -1094,10 +1145,13 @@ static int qcom_pcie_init_2_7_0(struct qcom_pcie *pcie)
 
 	qcom_pcie_configure_dbi_atu_base(pcie);
 
-	/* MAC PHY_POWERDOWN MUX DISABLE and enable AUX/Core sync for L1SS */
-	val = readl(pcie->parf + PARF_SYS_CTRL);
-	val &= ~(MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN | AUX_CLK_SYNC_DIS);
-	writel(val, pcie->parf + PARF_SYS_CTRL);
+	if (qcom_pcie_is_sm8250_rc2_compat(pcie)) {
+		writel(PARF_SYS_CTRL_SM8250_515, pcie->parf + PARF_SYS_CTRL);
+	} else {
+		val = readl(pcie->parf + PARF_SYS_CTRL);
+		val &= ~(MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN | AUX_CLK_SYNC_DIS);
+		writel(val, pcie->parf + PARF_SYS_CTRL);
+	}
 
 	val = readl(pcie->parf + PARF_MHI_CLOCK_RESET_CTRL);
 	val |= BYPASS;
@@ -1108,7 +1162,7 @@ static int qcom_pcie_init_2_7_0(struct qcom_pcie *pcie)
 	val &= ~REQ_NOT_ENTR_L1;
 	writel(val, pcie->parf + PARF_PM_CTRL);
 
-	pci->l1ss_support = true;
+	pci->l1ss_support = !qcom_pcie_is_sm8250_rc2_compat(pcie);
 
 	val = readl(pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
 	val |= EN;
@@ -1134,10 +1188,18 @@ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
 	qcom_pcie_clear_hpc(pcie->pci);
 
 	if (of_device_is_compatible(pcie->pci->dev->of_node, "qcom,pcie-sm8250")) {
+		bool compat = qcom_pcie_is_sm8250_rc2_compat(pcie);
+		u32 aux_clk = compat ? PCIE_AUX_CLK_FREQ_19P2MHZ_515 :
+				       PCIE_AUX_CLK_FREQ_19P2MHZ;
+
 		dw_pcie_dbi_ro_wr_en(pcie->pci);
-		dw_pcie_writel_dbi(pcie->pci, PCIE_AUX_CLK_FREQ_REG,
-				   PCIE_AUX_CLK_FREQ_19P2MHZ);
+		dw_pcie_writel_dbi(pcie->pci, PCIE_AUX_CLK_FREQ_REG, aux_clk);
 		dw_pcie_dbi_ro_wr_dis(pcie->pci);
+		if (pcie->domain == 2)
+			dev_dbg(pcie->pci->dev,
+				"RC2 init: 515_compat=%d sys_ctrl=0x%x aux_clk=0x%x l1ss=%d\n",
+				 compat, readl_relaxed(pcie->parf + PARF_SYS_CTRL),
+				 aux_clk, pcie->pci->l1ss_support);
 	}
 
 	return 0;
@@ -1159,6 +1221,11 @@ static void qcom_pcie_host_post_init_2_7_0(struct qcom_pcie *pcie)
 {
 	struct dw_pcie_rp *pp = &pcie->pci->pp;
 
+	if (qcom_pcie_is_sm8250_rc2_compat(pcie)) {
+		dev_dbg(pcie->pci->dev,
+			"RC2 host_post_init: skip L1/L1SS enable (515_compat=1)\n");
+		return;
+	}
 	pci_walk_bus(pp->bridge->bus, qcom_pcie_enable_aspm, NULL);
 }
 
@@ -2044,6 +2111,25 @@ static int qcom_pcie_setup_wake_irq(struct qcom_pcie *pcie)
 	return 0;
 }
 
+static int qcom_pcie_genpd_notify(struct notifier_block *nb,
+				  unsigned long action, void *data)
+{
+	struct qcom_pcie *pcie = container_of(nb, struct qcom_pcie, genpd_nb);
+
+	if (action != GENPD_NOTIFY_PRE_OFF)
+		return NOTIFY_OK;
+
+	/*
+	 * Reject GDSC power-off unless the controller has actually been
+	 * deinited (clocks/PHY gated). Collapsing GDSC while the link stays
+	 * up resets the core and causes an SError on DBI reads during resume.
+	 */
+	if (READ_ONCE(pcie->suspended) || READ_ONCE(pcie->rc_suspended))
+		return NOTIFY_OK;
+
+	return notifier_from_errno(-EBUSY);
+}
+
 static int qcom_pcie_probe(struct platform_device *pdev)
 {
 	const struct qcom_pcie_cfg *pcie_cfg;
@@ -2125,6 +2211,7 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 	pcie->pci = pci;
 
 	pcie->cfg = pcie_cfg;
+	pcie->domain = of_get_pci_domain_nr(dev->of_node);
 
 	pcie->parf = devm_platform_ioremap_resource_byname(pdev, "parf");
 	if (IS_ERR(pcie->parf)) {
@@ -2206,6 +2293,21 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 			goto err_pm_runtime_put;
 	}
 
+	if (pcie->domain == 2 &&
+	    of_device_is_compatible(dev->of_node, "qcom,pcie-sm8250")) {
+		struct device_node *phy_np = of_parse_phandle(dev->of_node, "phys", 0);
+
+		if (phy_np) {
+			struct clk *refgen = of_clk_get_by_name(phy_np, "refgen");
+
+			of_node_put(phy_np);
+			if (!IS_ERR(refgen)) {
+				pcie->phy_refgen_clk = refgen;
+				devm_add_action_or_reset(dev, qcom_pcie_put_clk, refgen);
+			}
+		}
+	}
+
 	platform_set_drvdata(pdev, pcie);
 
 	ret = dw_pcie_host_init(pp);
@@ -2222,6 +2324,21 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 
 	if (pcie->mhi)
 		qcom_pcie_init_debugfs(pcie);
+
+	pcie->genpd_nb.notifier_call = qcom_pcie_genpd_notify;
+	if (dev->pm_domain) {
+		ret = dev_pm_genpd_add_notifier(dev, &pcie->genpd_nb);
+		if (ret && ret != -EOPNOTSUPP)
+			dev_warn(dev, "genpd notifier registration failed: %d\n", ret);
+	}
+
+	if (qcom_pcie_is_sm8250(pcie) && pcie->domain >= 0 && pcie->domain < 32) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&sm8250_rc_pm_lock, flags);
+		sm8250_rc_present_mask |= BIT(pcie->domain);
+		spin_unlock_irqrestore(&sm8250_rc_pm_lock, flags);
+	}
 
 	return 0;
 
@@ -2339,7 +2456,7 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		WRITE_ONCE(pcie->pci->cfg_access_disabled, true);
 		smp_wmb();
 		qcom_pcie_host_deinit(&pcie->pci->pp);
-		pcie->suspended = true;
+		WRITE_ONCE(pcie->suspended, true);
 		pcie->link_down_suspend = false;
 	} else if (qcom_pcie_can_power_down_link(pcie)) {
 		struct dw_pcie *pci = pcie->pci;
@@ -2375,7 +2492,7 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 
 		qcom_pcie_phy_power_off(pcie);
 		pcie->cfg->ops->deinit(pcie);
-		pcie->suspended = true;
+		WRITE_ONCE(pcie->suspended, true);
 		pcie->link_down_suspend = true;
 	}
 
@@ -2461,10 +2578,11 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 			}
 			pcie->link_down_suspend = false;
 		}
-		pcie->suspended = false;
+		WRITE_ONCE(pcie->suspended, false);
 	}
 
-	qcom_pcie_icc_opp_update(pcie);
+	if (!READ_ONCE(pcie->pci->cfg_access_disabled))
+		qcom_pcie_icc_opp_update(pcie);
 
 	return 0;
 }
@@ -2512,7 +2630,61 @@ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x0302, qcom_fixup_class);
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
 
+static int qcom_pcie_suspend_late(struct device *dev)
+{
+	struct qcom_pcie *pcie = dev_get_drvdata(dev);
+	bool do_nudge = false;
+	unsigned long flags;
+
+	if (!pcie || !qcom_pcie_is_sm8250(pcie) ||
+	    pcie->domain < 0 || pcie->domain >= 32)
+		return 0;
+
+	spin_lock_irqsave(&sm8250_rc_pm_lock, flags);
+	sm8250_rc_late_mask |= BIT(pcie->domain);
+	if (sm8250_rc_present_mask &&
+	    (sm8250_rc_late_mask & sm8250_rc_present_mask) == sm8250_rc_present_mask) {
+		if (sm8250_rc_collapsed_mask) {
+			do_nudge = true;
+			sm8250_rc_collapsed_mask = 0;
+		}
+	}
+	spin_unlock_irqrestore(&sm8250_rc_pm_lock, flags);
+
+	if (do_nudge) {
+		int rc = qcom_fastrpc_adsp_nudge();
+
+		dev_dbg(dev, "SM8250 post-RC-collapse ADSP nudge rc=%d\n", rc);
+		msleep(15);
+	}
+
+	return 0;
+}
+
+static int qcom_pcie_resume_early(struct device *dev)
+{
+	struct qcom_pcie *pcie = dev_get_drvdata(dev);
+	unsigned long flags;
+
+	if (!pcie)
+		return 0;
+
+	if (qcom_pcie_is_sm8250(pcie) && pcie->domain >= 0 && pcie->domain < 32) {
+		spin_lock_irqsave(&sm8250_rc_pm_lock, flags);
+		sm8250_rc_late_mask &= ~BIT(pcie->domain);
+		sm8250_rc_collapsed_mask &= ~BIT(pcie->domain);
+		spin_unlock_irqrestore(&sm8250_rc_pm_lock, flags);
+	}
+
+	mutex_lock(&pcie->rc_lock);
+	qcom_pcie_finish_forced_rpm_resume(pcie);
+	mutex_unlock(&pcie->rc_lock);
+
+	return 0;
+}
+
 static const struct dev_pm_ops qcom_pcie_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_late, qcom_pcie_resume_early)
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
 };
 
@@ -2715,10 +2887,15 @@ int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 	 */
 	qcom_ep_reset_assert(pcie);
 
-	val = readl(pcie->parf + PARF_LTSSM);
-	val &= ~LTSSM_EN;
-	writel(val, pcie->parf + PARF_LTSSM);
-	wmb();
+	if (!qcom_pcie_is_sm8250_rc2_compat(pcie)) {
+		val = readl(pcie->parf + PARF_LTSSM);
+		val &= ~LTSSM_EN;
+		writel(val, pcie->parf + PARF_LTSSM);
+		wmb();
+	}
+
+	/* Switch CLKREQ# pin to GPIO pull-up sleep state (matches 5.15) */
+	pinctrl_pm_select_sleep_state(pci->dev);
 
 	/* Put PHY into test power-down before gating clocks (matches msm_pcie_disable) */
 	val = readl(pcie->parf + PARF_PHY_CTRL);
@@ -2730,6 +2907,10 @@ int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 	smp_wmb();
 
 	qcom_pcie_phy_power_off(pcie);
+	if (qcom_pcie_is_sm8250(pcie) &&
+	    pcie->cfg->ops->deinit == qcom_pcie_deinit_2_7_0 &&
+	    pcie->res.v2_7_0.rst)
+		reset_control_assert(pcie->res.v2_7_0.rst);
 	pcie->cfg->ops->deinit(pcie);
 
 	if (pcie->icc_mem)
@@ -2740,18 +2921,36 @@ int qcom_pcie_rc_suspend(struct pci_dev *ep_pdev, bool link_down)
 	}
 	if (pcie->use_pm_opp)
 		dev_pm_opp_set_opp(pci->dev, NULL);
+	/* Mark rc_suspended before releasing runtime PM so GENPD_NOTIFY_PRE_OFF allows collapse */
+	WRITE_ONCE(pcie->rc_suspended, true);
+	smp_wmb();
+
 	if (!pcie->rc_rpm_released) {
-		pm_runtime_put_sync(pci->dev);
+		if (pci->dev->power.is_prepared) {
+			pm_runtime_put_noidle(pci->dev);
+			pm_runtime_force_suspend(pci->dev);
+			pcie->rc_rpm_forced = true;
+		} else {
+			pm_runtime_put_sync(pci->dev);
+		}
 		pcie->rc_rpm_released = true;
+	}
+
+	if (qcom_pcie_is_sm8250(pcie) && pcie->domain >= 0 && pcie->domain < 32) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&sm8250_rc_pm_lock, flags);
+		sm8250_rc_collapsed_mask |= BIT(pcie->domain);
+		spin_unlock_irqrestore(&sm8250_rc_pm_lock, flags);
 	}
 
 	if (!link_down)
 		qcom_pcie_wake_irq_set(pcie, true);
-
-	WRITE_ONCE(pcie->rc_suspended, true);
-	dev_info(pci->dev, "RC%d suspended cleanly (link_down=%d rp_irq=%d wake_irq=%d)\n",
+	dev_info(pci->dev, "RC%d suspended cleanly (link_down=%d rp_irq=%d wake_irq=%d compat=%d forced=%d)\n",
 		 pci_domain_nr(ep_pdev->bus), link_down, pcie->rp_irq,
-		 pcie->wake_irq_wake_enabled ? pcie->wake_irq : 0);
+		 pcie->wake_irq_wake_enabled ? pcie->wake_irq : 0,
+		 qcom_pcie_is_sm8250_rc2_compat(pcie),
+		 pcie->rc_rpm_forced ? 1 : 0);
 	mutex_unlock(&pcie->rc_lock);
 	return 0;
 }
@@ -2776,6 +2975,7 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 		return 0;
 	}
 
+	qcom_pcie_finish_forced_rpm_resume(pcie);
 	if (pcie->rc_rpm_released) {
 		ret = pm_runtime_resume_and_get(pci->dev);
 		if (ret < 0) {
@@ -2806,6 +3006,8 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 		}
 	}
 
+	pinctrl_pm_select_default_state(pci->dev);
+
 	ret = qcom_pcie_host_init_common(&pci->pp, true);
 	if (ret) {
 		dev_err(pci->dev, "RC%d host init failed: %d\n",
@@ -2832,8 +3034,21 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 
 	ret = dw_pcie_wait_for_link(pci);
 	if (ret) {
-		dev_warn(pci->dev, "RC%d link train timeout (%d)\n",
-			 pci_domain_nr(ep_pdev->bus), ret);
+		u32 elbi_stts = pci->elbi_base ? readl_relaxed(pci->elbi_base + 0x08) : 0;
+		u32 aux_freq = dw_pcie_readl_dbi(pci, PCIE_AUX_CLK_FREQ_REG);
+		unsigned long refgen_hz = pcie->phy_refgen_clk ?
+					  clk_get_rate(pcie->phy_refgen_clk) : 0;
+
+		dev_warn(pci->dev,
+			 "RC%d link train timeout (%d) [compat=%d sys_ctrl=0x%08x pm_ctrl=0x%08x pm_stts=0x%08x phy_ctrl=0x%08x parf_ltssm=0x%08x dw_ltssm=0x%x elbi_stts=0x%08x aux_freq=0x%x refgen_hz=%lu]\n",
+			 pci_domain_nr(ep_pdev->bus), ret,
+			 qcom_pcie_is_sm8250_rc2_compat(pcie),
+			 readl_relaxed(pcie->parf + PARF_SYS_CTRL),
+			 readl_relaxed(pcie->parf + PARF_PM_CTRL),
+			 readl_relaxed(pcie->parf + PARF_PM_STTS),
+			 readl_relaxed(pcie->parf + PARF_PHY_CTRL),
+			 readl_relaxed(pcie->parf + PARF_LTSSM),
+			 dw_pcie_get_ltssm(pci), elbi_stts, aux_freq, refgen_hz);
 		goto err_deinit;
 	}
 
@@ -2882,9 +3097,14 @@ err_deinit:
 	val &= ~LTSSM_EN;
 	writel(val, pcie->parf + PARF_LTSSM);
 	wmb();
+	pinctrl_pm_select_sleep_state(pci->dev);
 	writel(readl(pcie->parf + PARF_PHY_CTRL) | PHY_TEST_PWR_DOWN,
 	       pcie->parf + PARF_PHY_CTRL);
 	qcom_pcie_phy_power_off(pcie);
+	if (qcom_pcie_is_sm8250(pcie) &&
+	    pcie->cfg->ops->deinit == qcom_pcie_deinit_2_7_0 &&
+	    pcie->res.v2_7_0.rst)
+		reset_control_assert(pcie->res.v2_7_0.rst);
 	pcie->cfg->ops->deinit(pcie);
 err_icc_put:
 	if (pcie->icc_mem)
@@ -2904,6 +3124,14 @@ err_rpm_put:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_pcie_rc_resume);
+
+bool qcom_pcie_rc_515_compat(struct pci_dev *ep_pdev)
+{
+	struct qcom_pcie *pcie = qcom_pcie_from_ep(ep_pdev);
+
+	return qcom_pcie_is_sm8250_rc2_compat(pcie);
+}
+EXPORT_SYMBOL_GPL(qcom_pcie_rc_515_compat);
 
 /*
  * Lightweight ADSP "pcie_drv" RPMSG client for SM8250 RC0 WoWLAN L1.2 hand-off.
@@ -2939,10 +3167,10 @@ struct qcom_pcie_drv_msg {
 	struct qcom_pcie_drv_tre pkt;
 } __packed;
 
-static bool rc0_drv_enable;
+static bool rc0_drv_enable = true;
 module_param(rc0_drv_enable, bool, 0644);
 MODULE_PARM_DESC(rc0_drv_enable,
-		 "Allow SM8250 RC0 ADSP pcie_drv hand-off during WoWLAN s2idle (default N)");
+		 "Allow SM8250 RC0 ADSP pcie_drv hand-off during WoWLAN s2idle (default Y)");
 
 static bool drv_diag;
 module_param(drv_diag, bool, 0644);
@@ -3073,7 +3301,14 @@ static int qcom_pcie_drv_send_cmd(struct device *dev, u32 dev_id, u32 cmd, u32 a
 
 static bool qcom_pcie_drv_clk_suppressible(const char *id)
 {
-	return id && (!strcmp(id, "tbu") || !strcmp(id, "ddrss_sf_tbu"));
+	/*
+	 * Keep "pipe" enabled during DRV hand-off so gcc_pcie_0_pipe_clk_src
+	 * (clk_regmap_phy_mux at 0x6b034) stays selected to the PHY source
+	 * instead of switching back to XO while the link remains live in L1.2.
+	 * Matches 5.15, which only switches pipe_clk_mux to XO on power-off.
+	 */
+	return id && (!strcmp(id, "tbu") || !strcmp(id, "ddrss_sf_tbu") ||
+		      !strcmp(id, "pipe"));
 }
 
 bool qcom_pcie_rc_has_wake_irq(struct pci_dev *ep_pdev)
@@ -3161,17 +3396,12 @@ int qcom_pcie_rc_drv_suspend(struct pci_dev *ep_pdev)
 	WRITE_ONCE(pci->cfg_access_disabled, true);
 	smp_wmb();
 
-	/* Gate unsuppressible RC clocks (pipe first, then remaining non-suppressible) */
+	/*
+	 * Gate non-suppressible RC clocks; "pipe" stays enabled via
+	 * qcom_pcie_drv_clk_suppressible() to hold the PHY mux off XO.
+	 */
 	pcie->drv_clks_disabled_mask = 0;
 	for (i = 0; i < res->num_clks && i < 32; i++) {
-		if (res->clks[i].id && !strcmp(res->clks[i].id, "pipe")) {
-			clk_disable_unprepare(res->clks[i].clk);
-			pcie->drv_clks_disabled_mask |= BIT(i);
-		}
-	}
-	for (i = 0; i < res->num_clks && i < 32; i++) {
-		if (pcie->drv_clks_disabled_mask & BIT(i))
-			continue;
 		if (!qcom_pcie_drv_clk_suppressible(res->clks[i].id)) {
 			clk_disable_unprepare(res->clks[i].clk);
 			pcie->drv_clks_disabled_mask |= BIT(i);
