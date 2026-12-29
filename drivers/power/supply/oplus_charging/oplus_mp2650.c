@@ -568,6 +568,7 @@ int oplus_mp2650_hw_init(void)
 	oplus_mp2650_set_fcc_ma(500);
 	oplus_mp2650_suspend_charger(false);
 	oplus_mp2650_enable_charging(!READ_ONCE(g_oplus_chg.limit_cutoff) &&
+				     !READ_ONCE(g_oplus_chg.plc_bypass_active) &&
 				     g_oplus_chg.mmi_charging_enable);
 	oplus_mp2650_kick_wdt();
 

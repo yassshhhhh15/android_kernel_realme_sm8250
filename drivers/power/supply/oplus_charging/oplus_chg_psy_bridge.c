@@ -86,6 +86,7 @@ struct oplus_psy_bridge {
 	int vmax_mv;
 	int ibus_ma;
 	int imax_ma;
+	int bypass_icl_ma;
 	u8 apsd_status;
 	u8 apsd_result;
 	u8 usbin_rt_sts;
@@ -128,6 +129,16 @@ void oplus_psy_bridge_kick_refresh(void)
 	guard(mutex)(&bridge_lock);
 	if (g_bridge)
 		mod_delayed_work(system_freezable_wq, &g_bridge->poll_work, 0);
+}
+
+int oplus_psy_bridge_bypass_icl_ma(void)
+{
+	guard(mutex)(&bridge_lock);
+	if (!g_bridge)
+		return 0;
+
+	guard(mutex)(&g_bridge->lock);
+	return g_bridge->bypass_icl_ma;
 }
 
 int oplus_psy_bridge_dump_summary(char *buf, size_t len)
@@ -205,7 +216,8 @@ static int compute_batt_status(struct oplus_psy_bridge *b,
 			return POWER_SUPPLY_STATUS_FULL;
 	}
 
-	if (!g_oplus_chg.mmi_charging_enable || READ_ONCE(g_oplus_chg.limit_cutoff))
+	if (!g_oplus_chg.mmi_charging_enable || READ_ONCE(g_oplus_chg.limit_cutoff) ||
+	    READ_ONCE(g_oplus_chg.plc_bypass_active))
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
 
 	/* During direct-charge SuperVOOC/VOOC, MP2650 is intentionally suspended */
@@ -226,6 +238,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	u8 apsd_sts = 0, apsd_res = 0, rt_sts;
 	int tcpm_online = 0, tcpm_utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
+	int tcpm_limit_ua = 0, bypass_icl_ma = 0;
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
 	bool mp_vin_pg = false, pmic_present;
 	bool present, online = false, pc_on = false, pending = false;
@@ -253,6 +266,10 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_NOW, &tcpm_vnow_uv);
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_MAX, &tcpm_vmax_uv);
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_MAX, &tcpm_imax_ua);
+		/* For PPS, CURRENT_MAX can exceed the negotiated operating current. */
+		if (tcpm_online > 0 && (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
+					tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS))
+			read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_NOW, &tcpm_limit_ua);
 		pd_usb = tcpm_source_usb_comm_capable(tcpm);
 		power_supply_put(tcpm);
 	}
@@ -395,12 +412,23 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		pc_on = false;
 	}
 
+	/* Never infer a PD contract from high VBUS or a latched VOOC rating. */
+	if (present && online && !pc_on && !hold && !g_oplus_chg.sv_active &&
+	    !g_oplus_chg.sv_ing) {
+		if (ptype == POWER_SUPPLY_TYPE_USB_PD && tcpm_limit_ua > 0 &&
+		    tcpm_imax_ua > 0)
+			bypass_icl_ma = min(tcpm_limit_ua, tcpm_imax_ua) / 1000;
+		else if (ptype == POWER_SUPPLY_TYPE_USB_DCP)
+			bypass_icl_ma = min(imax_ma, OPLUS_ICL_DCP_MA);
+	}
+
 	oplus_bms_get_cached_snapshot(&snap);
 
 	mutex_lock(&b->lock);
 	if (b->usb_present != present || b->usb_online != online ||
 	    b->usb_psy_type != ptype || b->usb_sub_type != utype ||
-	    b->pc_online != pc_on || (pc_on && b->imax_ma != imax_ma))
+	    b->pc_online != pc_on || (pc_on && b->imax_ma != imax_ma) ||
+	    b->bypass_icl_ma != bypass_icl_ma)
 		changed = true;
 
 	b->apsd_pending = pending;
@@ -414,6 +442,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	b->vmax_mv = present ? vmax_mv : 0;
 	b->ibus_ma = present ? mp_ibus_ma : 0;
 	b->imax_ma = imax_ma;
+	b->bypass_icl_ma = bypass_icl_ma;
 	b->apsd_status = apsd_sts;
 	b->apsd_result = apsd_res;
 	b->usbin_rt_sts = rt_sts;

@@ -9,6 +9,7 @@
 #include <linux/workqueue.h>
 
 #include "oplus_bms_api.h"
+#include "oplus_plc.h"
 
 /* OPLUS charger subtype enum (matches ColorOS 17 charger-V6 HAL) */
 enum oplus_charger_subtype {
@@ -54,6 +55,7 @@ enum oplus_charger_subtype {
 #define OPLUS_ICL_CDP_MA			1500
 #define OPLUS_ICL_DCP_MA			2000
 #define OPLUS_ICL_PD_9V_MA		2000
+#define OPLUS_ICL_BYPASS_MAX_MA		2500
 #define OPLUS_ICL_VOOC_5V_MA		3000
 
 #define OPLUS_VOOC_ALLOW_TEMP_MIN_DECI	0	/*  0.0 C */
@@ -115,6 +117,17 @@ struct oplus_fastchg_state {
 	int limit_caller;
 	int limit_samples;
 	u64 limit_sample_ns;
+
+	struct oplus_plc_request plc;
+	bool plc_bypass_active;
+	int plc_status;
+	unsigned long plc_last_feed;
+
+	/* V11 hints, independent of the enforced charge-limit tuple. */
+	int chg_path;
+	int rechg_soc;
+	bool rechg_enabled;
+	bool rechg_tuple;
 	int boot_completed;
 	int otg_switch;
 	bool otg_active;
@@ -164,6 +177,7 @@ void oplus_chg_sync_bms_state(void);
 /* PM8150B / TCPM / MP2650 PSY bridge helpers */
 bool oplus_psy_bridge_is_hw_present(void);
 void oplus_psy_bridge_kick_refresh(void);
+int oplus_psy_bridge_bypass_icl_ma(void);
 int oplus_psy_bridge_dump_summary(char *buf, size_t len);
 
 /* MP2650 API */

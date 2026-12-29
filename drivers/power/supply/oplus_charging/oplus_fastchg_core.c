@@ -6,6 +6,7 @@
 #include <linux/alarmtimer.h>
 #include <linux/atomic.h>
 #include <linux/device.h>
+#include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -34,11 +35,18 @@ int oplus_svooc_max_lvl = 12;
 module_param_named(svooc_max_lvl, oplus_svooc_max_lvl, int, 0644);
 MODULE_PARM_DESC(svooc_max_lvl, "Max RK826 current level index 1..12 (12=6.5A, default: 12)");
 
+static unsigned int plc_timeout_ms;
+module_param(plc_timeout_ms, uint, 0644);
+MODULE_PARM_DESC(plc_timeout_ms, "PLC request timeout in ms (0 disables timeout)");
+
 struct oplus_fastchg_state g_oplus_chg = {
+	.plc.soc = OPLUS_PLC_SOC_MIN,
+	.plc_status = OPLUS_PLC_STATUS_DISABLE,
 	.mmi_charging_enable = true,
 	.allow_i2c_reading = true,
 	.limit_soc = 100,
 	.recharge_soc = 95,
+	.rechg_soc = 95,
 };
 
 static struct class *oplus_chg_class;
@@ -253,7 +261,55 @@ void oplus_chg_eval_limit_locked(const struct oplus_chg_telemetry *t)
 	chg->limit_sample_ns = t->bms_ts_ns;
 }
 
+/* The compatibility battery supply may return defaults without a gauge. */
+static bool oplus_plc_sample_valid(const struct oplus_chg_telemetry *t)
+{
+	return t->valid && t->bms_ts_ns &&
+	       ktime_get_boottime_ns() - t->bms_ts_ns <=
+			2ULL * OPLUS_MONITOR_INTERVAL_MS * NSEC_PER_MSEC;
+}
+
+static void oplus_chg_eval_plc_locked(const struct oplus_chg_telemetry *t)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	unsigned int timeout = READ_ONCE(plc_timeout_ms);
+	bool online, expired;
+
+	lockdep_assert_held(&chg->lock);
+	online = !chg->otg_active && (t->usb_present || chg->sv_active ||
+				      chg->sv_transition_keep);
+	expired = timeout && time_after_eq(jiffies, chg->plc_last_feed +
+					    msecs_to_jiffies(timeout));
+	chg->plc_status = oplus_plc_status(&chg->plc, online, oplus_plc_sample_valid(t),
+					   t->soc, chg->plc_bypass_active, expired);
+	WRITE_ONCE(chg->plc_bypass_active, chg->plc_status == OPLUS_PLC_STATUS_ENABLE);
+}
+
 /* ---------------- JEITA / Thermal / 2S Safety Policy ---------------- */
+static int oplus_bypass_icl(const struct oplus_chg_telemetry *t, int target)
+{
+	int budget;
+
+	if (!oplus_plc_sample_valid(t) || !t->usb_online || t->pc_port_online ||
+	    g_oplus_chg.sv_active ||
+	    g_oplus_chg.sv_transition_keep ||
+	    (t->usb_type != POWER_SUPPLY_TYPE_USB_PD &&
+	     t->usb_type != POWER_SUPPLY_TYPE_USB_DCP))
+		return target;
+
+	budget = oplus_psy_bridge_bypass_icl_ma();
+	if (budget <= 0)
+		return target;
+
+	if (t->usb_type == POWER_SUPPLY_TYPE_USB_PD &&
+	    t->temp_deci >= OPLUS_TEMP_COOL_DECI &&
+	    t->temp_deci < OPLUS_TEMP_WARM_DECI &&
+	    g_oplus_chg.normal_cool_down <= 0 && g_oplus_chg.cool_down <= 0)
+		target = OPLUS_ICL_BYPASS_MAX_MA;
+
+	return min(target, budget);
+}
+
 static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 {
 	int target_vfloat = OPLUS_VFLOAT_NORMAL_MV;
@@ -306,7 +362,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	if (!g_oplus_chg.mmi_charging_enable)
 		allow_chg = false;
 
-	if (g_oplus_chg.limit_cutoff)
+	if (g_oplus_chg.limit_cutoff || g_oplus_chg.plc_bypass_active)
 		allow_chg = false;
 
 	g_oplus_chg.notify_code = notify;
@@ -382,11 +438,22 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		}
 	}
 
+	/* Only grant extra system headroom after CHG_EN is cleared. */
+	if (!allow_chg) {
+		if (oplus_mp2650_enable_charging(false)) {
+			oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
+			return;
+		}
+		if (!notify && g_oplus_chg.mmi_charging_enable &&
+		    (g_oplus_chg.plc_bypass_active || g_oplus_chg.limit_cutoff))
+			target_icl = oplus_bypass_icl(t, target_icl);
+	}
+
 	oplus_mp2650_set_vfloat_mv(target_vfloat);
-	oplus_mp2650_set_icl_ma(target_icl);
+	/* Do not resume pack charging with a stale bypass input limit. */
+	if (oplus_mp2650_set_icl_ma(target_icl))
+		return;
 	oplus_mp2650_set_fcc_ma(target_fcc);
-	if (!allow_chg)
-		oplus_mp2650_enable_charging(false);
 	oplus_mp2650_suspend_charger(false);
 	if (allow_chg)
 		oplus_mp2650_enable_charging(true);
@@ -395,8 +462,8 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
-	int prev_proto;
-	bool prev_cutoff;
+	int prev_proto, prev_plc;
+	bool prev_cutoff, plc_changed;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
 		return;
@@ -409,20 +476,23 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_chg_read_telemetry_ex(&t, false);
 	mutex_lock(&g_oplus_chg.lock);
 	prev_proto = g_oplus_chg.protocol_type;
+	prev_plc = g_oplus_chg.plc_status;
 	prev_cutoff = g_oplus_chg.limit_cutoff;
 	if (t.bms_ts_ns && t.bms_ts_ns < g_oplus_chg.telem.bms_ts_ns)
 		t = g_oplus_chg.telem;
 	oplus_chg_eval_limit_locked(&t);
+	oplus_chg_eval_plc_locked(&t);
 	g_oplus_chg.telem = t;
 	oplus_apply_mp2650_policy(&t);
+	plc_changed = prev_plc != g_oplus_chg.plc_status;
 	mutex_unlock(&g_oplus_chg.lock);
 
 	oplus_rk826_evaluate_switch(&t);
 	oplus_chg_sync_bms_state();
 
-	if (prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
+	if (plc_changed || prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
 		oplus_chg_notify_psy_changed();
-	if (prev_proto != g_oplus_chg.protocol_type)
+	if (plc_changed || prev_proto != g_oplus_chg.protocol_type)
 		oplus_chg_notify_hal_uevent();
 
 	if (!atomic_read(&oplus_unloading) && !atomic_read(&oplus_suspending))
@@ -443,10 +513,10 @@ static void oplus_arm_limit_alarm(void)
 	int seconds;
 
 	mutex_lock(&chg->lock);
-	if (chg->limit_enabled && chg->limit_soc < 100 &&
+	if (((chg->limit_enabled && chg->limit_soc < 100) || chg->plc.enabled) &&
 	    chg->telem.usb_present && !chg->otg_active) {
 		/* Poll less often while waiting for the pack to discharge. */
-		seconds = chg->limit_cutoff ? 120 : 20;
+		seconds = chg->limit_cutoff && !chg->plc.enabled ? 120 : 20;
 		alarm_start_relative(&limit_alarm, ktime_set(seconds, 0));
 	}
 	mutex_unlock(&chg->lock);
@@ -589,6 +659,132 @@ static ssize_t smartchg_soh_support_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(smartchg_soh_support);
 
+/*
+ * ColorOS charger V11 reads these UI fields independently of the
+ * writable charge-limit control.  Report only values present in the BMS
+ * cache instead of substituting a nominal battery health value.
+ */
+static ssize_t battery_ui_cc_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid ||
+	    snap.cycle_count < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.cycle_count);
+}
+static DEVICE_ATTR_RO(battery_ui_cc);
+
+static ssize_t battery_ui_soh_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid || snap.soh < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.soh);
+}
+static DEVICE_ATTR_RO(battery_ui_soh);
+
+static ssize_t battery_used_flag_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid ||
+	    snap.cycle_count < 0)
+		return -ENODATA;
+
+	/* The gauge exposes completed cycles, not replacement history. */
+	return sysfs_emit(buf, "%d\n", snap.cycle_count > 0);
+}
+static DEVICE_ATTR_RO(battery_used_flag);
+
+static ssize_t chg_path_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(g_oplus_chg.chg_path));
+}
+
+static ssize_t chg_path_store(struct device *dev,
+			      struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	char input[64];
+	char *value, *caller;
+	int parsed, callname;
+
+	if (!count || count >= sizeof(input) || memchr(buf, '\0', count))
+		return -EINVAL;
+
+	memcpy(input, buf, count);
+	input[count] = '\0';
+	value = strim(input);
+	if (!*value)
+		return -EINVAL;
+	if (!strncmp(value, "chgpath=", 8))
+		value += 8;
+	/* V11 appends callname directly, without a separator. */
+	caller = strstr(value, "callname=");
+	if (caller) {
+		*caller = '\0';
+		if (kstrtoint(caller + strlen("callname="), 10, &callname))
+			return -EINVAL;
+	}
+	if (kstrtoint(value, 10, &parsed))
+		return -EINVAL;
+
+	WRITE_ONCE(g_oplus_chg.chg_path, clamp(parsed, 0, 2));
+	return count;
+}
+static DEVICE_ATTR_RW(chg_path);
+
+static ssize_t rechg_soc_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+
+	guard(mutex)(&chg->lock);
+	if (chg->rechg_tuple)
+		return sysfs_emit(buf, "%d,%d\n", chg->rechg_enabled, chg->rechg_soc);
+	return sysfs_emit(buf, "%d\n", chg->rechg_soc);
+}
+
+static ssize_t rechg_soc_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	char input[32], *cursor, *first;
+	int enabled = 0, soc;
+
+	if (!count || count >= sizeof(input) || memchr(buf, 0, count))
+		return -EINVAL;
+	memcpy(input, buf, count);
+	input[count] = 0;
+	cursor = strim(input);
+	first = strsep(&cursor, ",");
+
+	/* Keep legacy percentage writes separate from V11 enable,threshold. */
+	if (cursor) {
+		if (kstrtoint(first, 10, &enabled) || (enabled != 0 && enabled != 1) ||
+		    kstrtoint(cursor, 10, &soc) || soc < 0 || soc > 100 ||
+		    (enabled && soc == 100))
+			return -EINVAL;
+	} else {
+		if (kstrtoint(first, 10, &soc))
+			return -EINVAL;
+		soc = clamp(soc, 0, 99);
+	}
+
+	guard(mutex)(&chg->lock);
+	chg->rechg_tuple = !!cursor;
+	chg->rechg_enabled = enabled;
+	chg->rechg_soc = soc;
+	return count;
+}
+static DEVICE_ATTR_RW(rechg_soc);
+
 static ssize_t battery_fcc_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
@@ -713,6 +909,11 @@ static struct attribute *oplus_battery_attrs[] = {
 	&dev_attr_normal_cool_down.attr,
 	&dev_attr_normal_current_now.attr,
 	&dev_attr_battery_type.attr,
+	&dev_attr_chg_path.attr,
+	&dev_attr_battery_ui_cc.attr,
+	&dev_attr_battery_ui_soh.attr,
+	&dev_attr_battery_used_flag.attr,
+	&dev_attr_rechg_soc.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(oplus_battery);
@@ -1009,9 +1210,45 @@ static DEVICE_ATTR_RO(chg_diag);
 static ssize_t plc_show(struct device *dev,
 			struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "0\n");
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+
+	guard(mutex)(&chg->lock);
+	return sysfs_emit(buf, "status=%d\nswitch=%d\nsoc=%d\ncallname=%d\nbuck=%d\n",
+			  chg->plc_status, chg->plc.enabled, chg->plc.soc,
+			  chg->plc.callname, chg->plc.buck);
 }
-static DEVICE_ATTR_RO(plc);
+
+static ssize_t plc_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	bool abort, changed;
+	int ret, previous;
+
+	mutex_lock(&chg->lock);
+	ret = oplus_plc_parse(&chg->plc, buf, count);
+	if (ret) {
+		mutex_unlock(&chg->lock);
+		return ret;
+	}
+	previous = chg->plc_status;
+	chg->plc_last_feed = jiffies;
+	oplus_chg_eval_plc_locked(&chg->telem);
+	abort = chg->plc_bypass_active;
+	changed = previous != chg->plc_status;
+	mutex_unlock(&chg->lock);
+
+	/* RK826 can take the coordinator lock while holding proto_lock. */
+	if (abort)
+		oplus_rk826_abort_fastchg("plc_bypass");
+	oplus_chg_kick_monitor_now();
+	if (changed) {
+		oplus_chg_notify_psy_changed();
+		oplus_chg_notify_hal_uevent();
+	}
+	return count;
+}
+static DEVICE_ATTR_RW(plc);
 
 static struct attribute *oplus_common_attrs[] = {
 	&dev_attr_adapter_power.attr,

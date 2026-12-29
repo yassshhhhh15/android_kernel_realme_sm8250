@@ -786,6 +786,13 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		return;
 	}
 
+	/* Do not advance an in-flight adapter handshake into fast charging. */
+	if (READ_ONCE(g_oplus_chg.plc_bypass_active)) {
+		rk826_exit_fastchg_locked(rk, "plc_bypass", false, false, false, false);
+		mutex_unlock(&rk->proto_lock);
+		return;
+	}
+
 	usleep_range(2000, 2200);
 	if (gpio_get_value(rk->data_gpio) != 1) {
 		mutex_unlock(&rk->proto_lock);
@@ -826,6 +833,14 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		pending_exit = true;
 		exit_reason = "bad_header";
 		skip_reply = true;
+		goto out;
+	}
+
+	/* A request can arrive while the adapter bits are being clocked in. */
+	if (READ_ONCE(g_oplus_chg.plc_bypass_active)) {
+		rk826_hw_disengage_locked(rk);
+		pending_exit = true;
+		exit_reason = "plc_bypass";
 		goto out;
 	}
 
@@ -902,6 +917,13 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 			oplus_chg_eval_limit_locked(&t);
 			mutex_unlock(&g_oplus_chg.lock);
 		}
+		/* The gauge refresh may have raced a PLC request. */
+		if (READ_ONCE(g_oplus_chg.plc_bypass_active)) {
+			rk826_hw_disengage_locked(rk);
+			pending_exit = true;
+			exit_reason = "plc_bypass";
+			goto out;
+		}
 		oplus_mp2650_kick_wdt();
 
 		/*
@@ -925,6 +947,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		safety_trip = !t.valid || !g_oplus_chg.mmi_charging_enable ||
 			      !oplus_enable_svooc || !oplus_enable_mp2650_ctrl ||
 			      g_oplus_chg.otg_active ||
+			      READ_ONCE(g_oplus_chg.plc_bypass_active) ||
 			      READ_ONCE(g_oplus_chg.limit_cutoff) ||
 			      t.temp_deci < rk->low_temp || t.temp_deci >= rk->high_temp ||
 			      t.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV ||
@@ -946,6 +969,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 					 (t.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV ||
 					  (t.cells_valid && t.vcell_max_mv >= OPLUS_VCELL_HARD_OVP_MV));
 			exit_keep = g_oplus_chg.mmi_charging_enable &&
+				    !READ_ONCE(g_oplus_chg.plc_bypass_active) &&
 				    !READ_ONCE(g_oplus_chg.limit_cutoff);
 			exit_delay_350ms = true;
 			ret_info = 0x03;
@@ -1094,6 +1118,7 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 
 	if (g_oplus_chg.otg_active || !oplus_enable_svooc ||
 	    !oplus_enable_mp2650_ctrl || !g_oplus_chg.mmi_charging_enable ||
+	    READ_ONCE(g_oplus_chg.plc_bypass_active) ||
 	    READ_ONCE(g_oplus_chg.limit_cutoff)) {
 		if (g_oplus_chg.sv_active || g_oplus_chg.sv_transition_keep ||
 		    rk->switch_mode == OPLUS_SWITCH_VOOC_MODE)
