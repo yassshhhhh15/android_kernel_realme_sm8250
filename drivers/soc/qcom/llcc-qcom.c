@@ -4367,6 +4367,40 @@ static int qcom_llcc_cfg_program(struct platform_device *pdev,
 				return ret;
 		}
 	} else {
+		/*
+		 * Clear global SCID bitmask registers before programming slices
+		 * so unconfigured SCIDs do not retain bootloader/reset 1-bits
+		 * (e.g., LLCC_TRP_SCID_DIS_CAP_ALLOC=0xffffffff and
+		 * LLCC_TRP_PCB_ACT=0xffffdfff on SM8250).
+		 */
+		if (!cfg->skip_llcc_cfg) {
+			ret = regmap_write(drv_data->bcast_regmap,
+					   LLCC_TRP_SCID_DIS_CAP_ALLOC, 0);
+			if (ret)
+				return ret;
+
+			if (drv_data->version < LLCC_VERSION_4_1_0_0) {
+				ret = regmap_write(drv_data->bcast_regmap,
+						   LLCC_TRP_PCB_ACT, 0);
+				if (ret)
+					return ret;
+			}
+		}
+
+		if (drv_data->version >= LLCC_VERSION_2_0_0_0) {
+			ret = regmap_write(drv_data->bcast_regmap,
+					   LLCC_TRP_WRSC_EN, 0);
+			if (ret)
+				return ret;
+		}
+
+		if (drv_data->version >= LLCC_VERSION_2_1_0_0) {
+			ret = regmap_write(drv_data->bcast_regmap,
+					   LLCC_TRP_WRSC_CACHEABLE_EN, 0);
+			if (ret)
+				return ret;
+		}
+
 		for (i = 0; i < sz; i++) {
 			ret = _qcom_llcc_cfg_program(&llcc_table[i], cfg);
 			if (ret)
