@@ -25,6 +25,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <uapi/misc/fastrpc.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/qcom_pcie_rc.h>
 
 #define ADSP_DOMAIN_ID (0)
 #define MDSP_DOMAIN_ID (1)
@@ -3179,6 +3180,112 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
 	return qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
 				  cctx->vmperms, cctx->vmcount);
 }
+
+/*
+ * Lightweight synchronous ADSP wake/re-sleep nudge for SM8250 s2idle.
+ * Sends a single FASTRPC_RMID_INIT_RELEASE RPC with a bounded 200 ms timeout
+ * and releases all local session/context references cleanly.
+ */
+int qcom_fastrpc_adsp_nudge(void)
+{
+	struct fastrpc_channel_ctx *cctx;
+	struct fastrpc_user *fl;
+	struct fastrpc_invoke_ctx *ctx;
+	struct fastrpc_invoke_args args[1];
+	unsigned long flags;
+	int client_id, err = 0;
+	u32 sc;
+
+	mutex_lock(&sm8250_cctx_lock);
+	cctx = sm8250_fastrpc_cctx[ADSP_DOMAIN_ID];
+	if (cctx)
+		fastrpc_channel_ctx_get(cctx);
+	mutex_unlock(&sm8250_cctx_lock);
+
+	if (!cctx)
+		return -ENODEV;
+	if (!READ_ONCE(cctx->rpdev)) {
+		fastrpc_channel_ctx_put(cctx);
+		return -EPIPE;
+	}
+
+	fl = kzalloc(sizeof(*fl), GFP_KERNEL);
+	if (!fl) {
+		fastrpc_channel_ctx_put(cctx);
+		return -ENOMEM;
+	}
+
+	spin_lock_init(&fl->lock);
+	mutex_init(&fl->mutex);
+	INIT_LIST_HEAD(&fl->pending);
+	INIT_LIST_HEAD(&fl->interrupted);
+	INIT_LIST_HEAD(&fl->maps);
+	INIT_LIST_HEAD(&fl->mmaps);
+	INIT_LIST_HEAD(&fl->user);
+	fl->cctx = cctx;
+	fl->is_secure_dev = false;
+
+	fl->sctx = fastrpc_session_alloc(fl);
+	if (!fl->sctx) {
+		mutex_destroy(&fl->mutex);
+		kfree(fl);
+		fastrpc_channel_ctx_put(cctx);
+		return -EBUSY;
+	}
+
+	spin_lock_irqsave(&cctx->lock, flags);
+	list_add_tail(&fl->user, &cctx->users);
+	spin_unlock_irqrestore(&cctx->lock, flags);
+	kref_init(&fl->refcount);
+
+	client_id = fl->client_id;
+	memset(args, 0, sizeof(args));
+	args[0].ptr = (u64)(uintptr_t)&client_id;
+	args[0].length = sizeof(client_id);
+	args[0].fd = -1;
+	sc = FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0);
+
+	ctx = fastrpc_context_alloc(fl, true, sc, args);
+	if (IS_ERR(ctx)) {
+		err = PTR_ERR(ctx);
+		goto out_user;
+	}
+
+	err = fastrpc_get_args(true, ctx);
+	if (err)
+		goto out_ctx;
+
+	dma_wmb();
+	err = fastrpc_invoke_send(fl->sctx, ctx, true, FASTRPC_INIT_HANDLE);
+	if (err)
+		goto out_ctx;
+
+	if (!wait_for_completion_timeout(&ctx->work, msecs_to_jiffies(200))) {
+		spin_lock(&fl->lock);
+		ctx->args = NULL;
+		spin_unlock(&fl->lock);
+		err = -ETIMEDOUT;
+		goto out_user;
+	}
+
+	dma_rmb();
+	err = fastrpc_put_args(ctx, true);
+
+out_ctx:
+	spin_lock(&fl->lock);
+	list_del_init(&ctx->node);
+	spin_unlock(&fl->lock);
+	fastrpc_context_put(ctx);
+
+out_user:
+	spin_lock_irqsave(&cctx->lock, flags);
+	list_del(&fl->user);
+	spin_unlock_irqrestore(&cctx->lock, flags);
+	fastrpc_session_free(cctx, fl->sctx);
+	fastrpc_user_put(fl);
+	return err;
+}
+EXPORT_SYMBOL_GPL(qcom_fastrpc_adsp_nudge);
 
 static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 {

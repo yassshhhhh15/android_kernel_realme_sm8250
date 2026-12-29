@@ -66,4 +66,13 @@ static inline int qcom_qmp_pcie_drv_resume(struct phy *phy)
 }
 #endif
 
+#if IS_ENABLED(CONFIG_QCOM_FASTRPC)
+int qcom_fastrpc_adsp_nudge(void);
+#else
+static inline int qcom_fastrpc_adsp_nudge(void)
+{
+	return -ENODEV;
+}
+#endif
+
 #endif /* _LINUX_QCOM_PCIE_RC_H */
