@@ -1286,6 +1286,7 @@
 };
 
 &uart6 {
+	/delete-property/ power-domains;
 	/delete-property/ interrupts;
 	interrupts-extended = <&intc GIC_SPI 607 IRQ_TYPE_LEVEL_HIGH>,
 			      <&tlmm 19 IRQ_TYPE_EDGE_FALLING>;
@@ -1735,6 +1736,37 @@
 };
 
 &soc {
+	/*
+	 * Disable unused CoreSight AMBA primecell nodes on SM8250 so
+	 * amba_read_periphid() does not toggle AOSS QMP qdss clock 25x at boot
+	 * (matching working 5.15 DT where QDSS never votes on qmp_aop).
+	 */
+	stm@6002000 { status = "disabled"; };
+	tpda@6004000 { status = "disabled"; };
+	funnel@6005000 { status = "disabled"; };
+	funnel@6041000 { status = "disabled"; };
+	funnel@6042000 { status = "disabled"; };
+	funnel@6045000 { status = "disabled"; };
+	replicator@6046000 { status = "disabled"; };
+	etr@6048000 { status = "disabled"; };
+	tpdm@684c000 { status = "disabled"; };
+	funnel@6b04000 { status = "disabled"; };
+	etf@6b05000 { status = "disabled"; };
+	replicator@6b06000 { status = "disabled"; };
+	tpdm@6c08000 { status = "disabled"; };
+	funnel@6c0b000 { status = "disabled"; };
+	funnel@6c2d000 { status = "disabled"; };
+	etm@7040000 { status = "disabled"; };
+	etm@7140000 { status = "disabled"; };
+	etm@7240000 { status = "disabled"; };
+	etm@7340000 { status = "disabled"; };
+	etm@7440000 { status = "disabled"; };
+	etm@7540000 { status = "disabled"; };
+	etm@7640000 { status = "disabled"; };
+	etm@7740000 { status = "disabled"; };
+	funnel@7800000 { status = "disabled"; };
+	funnel@7810000 { status = "disabled"; };
+
 	smp2p_sleepstate: qcom,smp2p-sleepstate {
 		compatible = "qcom,smp2p-sleepstate";
 		qcom,smem-states = <&sleepstate_smp2p_out 0>;
@@ -1748,6 +1780,26 @@
 		reg = <0x0 0x0b221200 0x0 0x60>;
 	};
 
+	disp_rsc_diag: disp-rsc-diag@af20000 {
+		compatible = "qcom,sm8250-disp-rsc-diag";
+		reg = <0x0 0x0af20000 0x0 0x3c50>,
+		      <0x0 0x0af30000 0x0 0x3fd4>;
+		reg-names = "drv", "wrapper";
+		qcom,mdss = <&mdss>;
+		power-domains = <&dispcc MDSS_GDSC>,
+				<&rpmhpd RPMHPD_MMCX>;
+		power-domain-names = "mdss", "mmcx";
+		clocks = <&dispcc DISP_CC_MDSS_NON_GDSC_AHB_CLK>,
+			 <&dispcc DISP_CC_MDSS_RSCC_AHB_CLK>,
+			 <&dispcc DISP_CC_MDSS_RSCC_VSYNC_CLK>,
+			 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+			 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+			 <&gcc GCC_DISP_HF_AXI_CLK>,
+			 <&gcc GCC_DISP_SF_AXI_CLK>;
+		clock-names = "gdsc_clk", "iface_clk", "vsync_clk",
+			      "mdss_ahb", "mdss_mdp", "disp_hf_axi",
+			      "disp_sf_axi";
+	};
 };
 
 #include "sm8250-oplus-thermal.dtsi"

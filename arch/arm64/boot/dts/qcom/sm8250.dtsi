@@ -2209,8 +2209,9 @@
 			perst-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
 			wake-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
 
-			pinctrl-names = "default";
+			pinctrl-names = "default", "sleep";
 			pinctrl-0 = <&pcie0_default_state>;
+			pinctrl-1 = <&pcie0_sleep_state>;
 			dma-coherent;
 
 			status = "disabled";
@@ -2463,8 +2464,9 @@
 			perst-gpios = <&tlmm 85 GPIO_ACTIVE_LOW>;
 			wake-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
 
-			pinctrl-names = "default";
+			pinctrl-names = "default", "sleep";
 			pinctrl-0 = <&pcie2_default_state>;
+			pinctrl-1 = <&pcie2_sleep_state>;
 			dma-coherent;
 
 			status = "disabled";
@@ -5830,6 +5832,29 @@
 				};
 			};
 
+			pcie0_sleep_state: pcie0-sleep-state {
+				perst-pins {
+					pins = "gpio79";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-down;
+				};
+
+				clkreq-pins {
+					pins = "gpio80";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+
+				wake-pins {
+					pins = "gpio81";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+			};
+
 			pcie1_default_state: pcie1-default-state {
 				perst-pins {
 					pins = "gpio82";
@@ -5864,6 +5889,29 @@
 				clkreq-pins {
 					pins = "gpio86";
 					function = "pci_e2";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+
+				wake-pins {
+					pins = "gpio87";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+			};
+
+			pcie2_sleep_state: pcie2-sleep-state {
+				perst-pins {
+					pins = "gpio85";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-down;
+				};
+
+				clkreq-pins {
+					pins = "gpio86";
+					function = "gpio";
 					drive-strength = <2>;
 					bias-pull-up;
 				};
