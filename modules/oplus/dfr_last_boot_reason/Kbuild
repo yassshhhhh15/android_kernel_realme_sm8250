@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS last boot reason observer (oplus_bsp_dfr_last_boot_reason.ko)
+
+obj-m := oplus_bsp_dfr_last_boot_reason.o
+oplus_bsp_dfr_last_boot_reason-y := last_boot_reason.o

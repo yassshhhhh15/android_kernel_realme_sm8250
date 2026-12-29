@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS Log Core (OLC) for SM8250 Linux 6.18.
+# Exports olc_raise_exception and olc_genl_family.
+
+ccflags-y += -I$(src)/include
+
+obj-m := oplus_bsp_dft_olc.o
+oplus_bsp_dft_olc-y := olc_main.o

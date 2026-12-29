@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS kernel feedback driver (oplus_bsp_dft_kernel_fb.ko)
+
+ccflags-y += -I$(src)/include
+
+obj-m := oplus_bsp_dft_kernel_fb.o
+oplus_bsp_dft_kernel_fb-y := kernel_fb.o

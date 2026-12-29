@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS userspace backtrace observer (oplus_bsp_dfr_ubt.ko)
+
+ccflags-y += -I$(src)/include
+
+obj-m := oplus_bsp_dfr_ubt.o

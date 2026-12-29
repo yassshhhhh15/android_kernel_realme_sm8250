@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS multimedia kevent feedback modules for SM8250 Linux 6.18.
+# Builds oplus_mm_kevent.ko (genl transport) and oplus_mm_kevent_fb.ko (reporting API).
+
+ccflags-y += -I$(src)/include -DCONFIG_OPLUS_FEATURE_MM_FEEDBACK=1
+
+obj-m += oplus_mm_kevent.o
+obj-m += oplus_mm_kevent_fb.o

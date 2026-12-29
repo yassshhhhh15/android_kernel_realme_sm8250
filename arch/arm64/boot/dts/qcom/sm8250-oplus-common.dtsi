@@ -2017,6 +2017,15 @@
 		};
 	};
 
+	oplus_secure_common: oplus-secure-common {
+		compatible = "oplus,secure_common";
+		oplus,sec_reg_num = <0x007805e8>;
+		oplus,sec_en_anti_reg = <0x007801f4>;
+		oplus,sec_override1_reg = <0x007860c0>;
+		oplus,override1_en_value = <0x1>;
+		oplus,secureboot_compatible = <0x1>;
+	};
+
 	disp_rsc_diag: disp-rsc-diag@af20000 {
 		compatible = "qcom,sm8250-disp-rsc-diag";
 		reg = <0x0 0x0af20000 0x0 0x3c50>,

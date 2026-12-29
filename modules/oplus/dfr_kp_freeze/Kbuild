@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS key process freeze observer (oplus_bsp_dfr_kp_freeze_detect.ko)
+
+ccflags-y += -I$(src)
+
+obj-m := oplus_bsp_dfr_kp_freeze_detect.o
+oplus_bsp_dfr_kp_freeze_detect-y := kp_freeze_detect.o

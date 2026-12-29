@@ -14,7 +14,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats storage_io_metrics storage_file_record storage_log storage_obs
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs secure_common storage_io_metrics storage_file_record storage_log storage_obs
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -35,6 +35,24 @@ ifeq ($(OPLUS_FEATURE_CAMERA),yes)
 endif
 ifeq ($(OPLUS_FEATURE_TASK_CPUSTATS),yes)
 	$(MAKE) task_cpustats
+endif
+ifeq ($(OPLUS_FEATURE_MIDAS),yes)
+	$(MAKE) midas
+endif
+ifeq ($(OPLUS_FEATURE_DFT_FEEDBACK),yes)
+	$(MAKE) dft_feedback
+endif
+ifeq ($(OPLUS_FEATURE_DFR_DIAG),yes)
+	$(MAKE) dfr_diag
+endif
+ifeq ($(OPLUS_FEATURE_DFR_OBS),yes)
+	$(MAKE) dfr_obs
+endif
+ifeq ($(OPLUS_FEATURE_RPMH_SYNC_OBS),yes)
+	$(MAKE) rpmh_sync_obs
+endif
+ifeq ($(OPLUS_FEATURE_SECURE_COMMON),yes)
+	$(MAKE) secure_common
 endif
 ifeq ($(OPLUS_FEATURE_STORAGE_OBS),yes)
 	$(MAKE) storage_obs
@@ -66,6 +84,78 @@ task_cpustats:
 	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/task_cpustats" $(LLVM_FLAGS) -j$(JOBS) modules
 	@cp -f "$(OUT_MODS)/.build/task_cpustats/oplus_bsp_task_cpustats.ko" "$(OUT_MODS)/oplus_bsp_task_cpustats.ko"
 	@echo "Built: $(OUT_MODS)/oplus_bsp_task_cpustats.ko"
+
+midas:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/midas"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/midas" "$(OUT_MODS)/.build/midas"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/midas" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/midas/oplus_bsp_midas.ko" "$(OUT_MODS)/oplus_bsp_midas.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_midas.ko"
+
+dft_olc:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/dft_olc"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/dft_olc" "$(OUT_MODS)/.build/dft_olc"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/dft_olc" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/dft_olc/oplus_bsp_dft_olc.ko" "$(OUT_MODS)/oplus_bsp_dft_olc.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_dft_olc.ko"
+
+dft_kernel_fb:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/dft_kernel_fb"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/dft_kernel_fb" "$(OUT_MODS)/.build/dft_kernel_fb"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/dft_kernel_fb" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/dft_kernel_fb/oplus_bsp_dft_kernel_fb.ko" "$(OUT_MODS)/oplus_bsp_dft_kernel_fb.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_dft_kernel_fb.ko"
+
+mm_kevent:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/mm_kevent"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/mm_kevent" "$(OUT_MODS)/.build/mm_kevent"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/mm_kevent" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/mm_kevent/oplus_mm_kevent.ko" "$(OUT_MODS)/oplus_mm_kevent.ko"
+	@cp -f "$(OUT_MODS)/.build/mm_kevent/oplus_mm_kevent_fb.ko" "$(OUT_MODS)/oplus_mm_kevent_fb.ko"
+	@echo "Built: $(OUT_MODS)/oplus_mm_kevent.ko $(OUT_MODS)/oplus_mm_kevent_fb.ko"
+
+dft_feedback: dft_olc dft_kernel_fb mm_kevent
+
+dfr_fdleak:
+	$(call build_oplus_mod,dfr_fdleak,oplus_bsp_dfr_fdleak_check.ko)
+
+dfr_wq_record:
+	$(call build_oplus_mod,dfr_wq_record,oplus_bsp_dfr_workqueue_record.ko)
+
+dfr_diag: dfr_fdleak dfr_wq_record
+
+dfr_escape:
+	$(call build_oplus_mod,dfr_escape,oplus_bsp_dfr_escape_mode.ko)
+
+dfr_last_boot_reason:
+	$(call build_oplus_mod,dfr_last_boot_reason,oplus_bsp_dfr_last_boot_reason.ko)
+
+dfr_ubt:
+	$(call build_oplus_mod,dfr_ubt,oplus_bsp_dfr_ubt.ko)
+
+dfr_kp_freeze:
+	$(call build_oplus_mod,dfr_kp_freeze,oplus_bsp_dfr_kp_freeze_detect.ko)
+
+dfr_obs: dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze
+
+rpmh_statics:
+	$(call build_oplus_mod,rpmh_statics,oplus_rpmh_statics.ko)
+
+sync_fence:
+	$(call build_oplus_mod,sync_fence,oplus_sync_fence.ko)
+
+rpmh_sync_obs: rpmh_statics sync_fence
+
+secure_common:
+	$(call build_oplus_mod,secure_common,oplus_secure_common.ko)
 
 storage_io_metrics:
 	$(call build_oplus_mod,storage_io_metrics,oplus_bsp_storage_io_metrics.ko)

@@ -379,6 +379,20 @@ def _generate_modprobe_script() -> bytes:
 
 def _generate_init_rc(mod_names: list[str]) -> bytes:
     # mod_names are module stems without .ko (e.g. msm-vidc camera)
+    if "oplus_bsp_midas" in mod_names:
+        # ODM assigns device ownership on post-fs-data. Publish both nodes
+        # during post-fs without moving the camera or video drivers earlier.
+        early = (
+            "service sm8250_618_midas /vendor/bin/vendor_modprobe_618.sh "
+            f"-a -d /vendor/{MODULE_SUBDIR} oplus_bsp_midas\n"
+            "    disabled\n"
+            "    oneshot\n"
+            "    seclabel u:r:vendor_modprobe:s0\n\n"
+            "on post-fs\n"
+            "    exec_start sm8250_618_midas\n\n"
+        ).encode("utf-8")
+        late = [name for name in mod_names if name != "oplus_bsp_midas"]
+        return early + (_generate_init_rc(late) if late else b"")
     mod_args = " ".join(mod_names)
     return (
         "# Native SM8250 Linux 6.18 vendor orchestration (zero KSU dependency).\n"

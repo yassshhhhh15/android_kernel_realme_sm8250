@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS userspace sync fence character device module for SM8250 Linux 6.18.
+
+ccflags-y += -I$(src)
+
+obj-m := oplus_sync_fence.o

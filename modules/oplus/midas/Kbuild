@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += oplus_bsp_midas.o
+oplus_bsp_midas-y := midas_module.o midas_dev.o midas_ioctl.o binder_stats_dev.o
+ccflags-y += -I$(srctree)
