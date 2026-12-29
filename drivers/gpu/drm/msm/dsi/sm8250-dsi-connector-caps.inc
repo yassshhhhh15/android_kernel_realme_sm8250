@@ -138,7 +138,7 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 	{
 		static const u32 default_hdr_props[11] = {
 			1, 0x3d13, 0x4042, 0x84d0, 0x3e80, 0x33c2, 0x86c4, 0x1d4c, 0xbb8,
-			0x5265c0, 0xfa0,
+			0x5265c0, 0x7d0,
 		};
 		ret = sm8250_dsi_add_blob(connector, "hdr_properties",
 					  (const char *)default_hdr_props,
