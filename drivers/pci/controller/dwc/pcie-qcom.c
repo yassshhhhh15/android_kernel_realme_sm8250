@@ -21,6 +21,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/limits.h>
 #include <linux/init.h>
 #include <linux/of.h>
@@ -325,6 +326,8 @@ struct qcom_pcie {
 	bool wake_irq_wake_enabled;
 	atomic_long_t wake_irq_cnt;
 	bool rp_resume_snap_logged;
+	ktime_t perst_assert_time;
+	bool perst_asserted;
 	bool rc_suspended;
 	bool rc_rpm_released;
 	bool rc_rpm_forced;
@@ -391,6 +394,10 @@ static void qcom_pcie_put_clk(void *data)
 static void qcom_ep_reset_assert(struct qcom_pcie *pcie)
 {
 	qcom_perst_assert(pcie, true);
+	if (!pcie->perst_asserted) {
+		pcie->perst_assert_time = ktime_get_boottime();
+		pcie->perst_asserted = true;
+	}
 }
 
 static void qcom_ep_reset_deassert(struct qcom_pcie *pcie)
@@ -398,17 +405,31 @@ static void qcom_ep_reset_deassert(struct qcom_pcie *pcie)
 	/* Ensure that PERST has been asserted for at least 100 ms */
 	msleep(PCIE_T_PVPERL_MS);
 	qcom_perst_assert(pcie, false);
+	pcie->perst_asserted = false;
 }
 
 static void qcom_ep_reset_deassert_fast(struct qcom_pcie *pcie)
 {
 	/*
-	 * During system resume PERST# has already remained asserted across
-	 * suspend while endpoint rails stayed up; 10 ms satisfies T_PERST-CLK
-	 * (100 us) with wide margin without burning 100 ms per RC.
+	 * During normal deep sleep PERST# has already remained asserted well
+	 * past T_PVPERL (100 ms), so 10 ms satisfies T_PERST-CLK without
+	 * burning 100 ms per RC. If suspend aborted early, pad the remainder
+	 * of T_PVPERL using boottime so endpoints finish reset before LTSSM.
 	 */
-	usleep_range(10000, 12000);
+	if (pcie->perst_asserted) {
+		s64 elapsed_ms = ktime_ms_delta(ktime_get_boottime(),
+						pcie->perst_assert_time);
+
+		if (elapsed_ms < PCIE_T_PVPERL_MS)
+			msleep(PCIE_T_PVPERL_MS -
+			       (unsigned int)max_t(s64, elapsed_ms, 0));
+		else
+			usleep_range(10000, 12000);
+	} else {
+		usleep_range(10000, 12000);
+	}
 	qcom_perst_assert(pcie, false);
+	pcie->perst_asserted = false;
 }
 
 static void qcom_pci_config_ecam(struct dw_pcie_rp *pp)
@@ -3081,6 +3102,14 @@ int qcom_pcie_rc_resume(struct pci_dev *ep_pdev)
 		}
 	}
 
+	if (qcom_pcie_is_sm8250(pcie) && pcie->domain >= 0 && pcie->domain < 32) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&sm8250_rc_pm_lock, flags);
+		sm8250_rc_collapsed_mask &= ~BIT(pcie->domain);
+		spin_unlock_irqrestore(&sm8250_rc_pm_lock, flags);
+	}
+
 	qcom_pcie_icc_opp_update(pcie);
 	qcom_pcie_wake_irq_set(pcie, true);
 	WRITE_ONCE(pcie->rc_suspended, false);
@@ -3093,10 +3122,13 @@ err_deinit:
 	WRITE_ONCE(pci->cfg_access_disabled, true);
 	smp_wmb();
 	qcom_ep_reset_assert(pcie);
-	val = readl(pcie->parf + PARF_LTSSM);
-	val &= ~LTSSM_EN;
-	writel(val, pcie->parf + PARF_LTSSM);
-	wmb();
+	if (!qcom_pcie_is_sm8250_rc2_compat(pcie)) {
+		val = readl(pcie->parf + PARF_LTSSM);
+		val &= ~LTSSM_EN;
+		writel(val, pcie->parf + PARF_LTSSM);
+		/* Ensure LTSSM disable completes before sleep pinctrl. */
+		wmb();
+	}
 	pinctrl_pm_select_sleep_state(pci->dev);
 	writel(readl(pcie->parf + PARF_PHY_CTRL) | PHY_TEST_PWR_DOWN,
 	       pcie->parf + PARF_PHY_CTRL);
@@ -3117,7 +3149,13 @@ err_icc_put:
 		dev_pm_opp_set_opp(pci->dev, NULL);
 err_rpm_put:
 	if (!pcie->rc_rpm_released) {
-		pm_runtime_put_sync(pci->dev);
+		if (pci->dev->power.is_prepared) {
+			pm_runtime_put_noidle(pci->dev);
+			pm_runtime_force_suspend(pci->dev);
+			pcie->rc_rpm_forced = true;
+		} else {
+			pm_runtime_put_sync(pci->dev);
+		}
 		pcie->rc_rpm_released = true;
 	}
 	mutex_unlock(&pcie->rc_lock);

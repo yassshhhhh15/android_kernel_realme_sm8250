@@ -1132,6 +1132,7 @@ struct mhi_pci_device {
 	struct esoc_client_hook esoc_hook;
 	bool esoc_hook_registered;
 	bool s2idle_retained; /* protected by pm_mutex */
+	int sys_resume_early_err; /* protected by pm_mutex */
 	unsigned long status;
 	struct work_struct link_recover_work;
 	struct work_struct deadman_report_work;
@@ -3083,41 +3084,78 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 	 * Cache PCI config space locally. When mhi_pci_pm_domain is attached,
 	 * clear PCI core's state_saved so no core helper attempts config
 	 * restore while RC2 is powered down (BUG-008).
+	 * Defer D3hot + RC2 power collapse to .suspend_late() so early
+	 * dpm_suspend() aborts never bounce RC2 across <100 ms windows.
 	 */
+	mhi_pdev->sys_resume_early_err = 0;
 	pci_save_state(pdev);
 	kfree(mhi_pdev->sys_pci_state);
 	mhi_pdev->sys_pci_state = pci_store_saved_state(pdev);
 	if (dev->pm_domain == &mhi_pci_pm_domain)
 		pci_load_saved_state(pdev, NULL);
 
-	if (mhi_pci_effective_sys_link_mode(pdev) >= 2) {
-		pci_set_power_state(pdev, PCI_D3hot);
-		err = qcom_pcie_rc_suspend(pdev, false);
-		if (err) {
-			int rerr;
+	mutex_unlock(&mhi_pdev->pm_mutex);
+	return 0;
+}
 
-			dev_err(dev,
-				"%s: sys RC%d suspend failed: %d; rolling back D0/M0\n",
-				MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus), err);
-			pci_set_power_state(pdev, PCI_D0);
-			rerr = mhi_pm_resume(mhi_cntrl);
-			clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
-			if (rerr) {
-				dev_err(dev,
-					"%s: rollback M0 resume failed: %d; scheduling link recovery\n",
-					MHI_PCI_BUILD_ID, rerr);
-				mutex_unlock(&mhi_pdev->pm_mutex);
-				queue_work(system_long_wq, &mhi_pdev->link_recover_work);
-				return -EBUSY;
-			}
-			mod_timer(&mhi_pdev->health_check_timer,
-				  jiffies + HEALTH_CHECK_PERIOD);
-			mutex_unlock(&mhi_pdev->pm_mutex);
-			return -EBUSY;
-		}
-		set_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+static int mhi_pci_esoc_sys_suspend_late(struct device *dev)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+	int err;
+
+	mutex_lock(&mhi_pdev->pm_mutex);
+	if (!test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status) ||
+	    mhi_pdev->s2idle_retained ||
+	    test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
+	    mhi_pci_modem_hw_crashed(mhi_pdev) ||
+	    mhi_pci_effective_sys_link_mode(pdev) < 2) {
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return 0;
 	}
 
+	if (pm_wakeup_pending()) {
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return -EBUSY;
+	}
+
+	pci_set_power_state(pdev, PCI_D3hot);
+	err = qcom_pcie_rc_suspend(pdev, false);
+	if (err) {
+		dev_err(dev,
+			"%s: sys_late RC%d suspend failed: %d; returning to D0 for resume\n",
+			MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus), err);
+		pci_set_power_state(pdev, PCI_D0);
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return -EBUSY;
+	}
+	set_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+	mutex_unlock(&mhi_pdev->pm_mutex);
+	return 0;
+}
+
+static int mhi_pci_esoc_sys_resume_early(struct device *dev)
+{
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+	int err = 0;
+
+	mutex_lock(&mhi_pdev->pm_mutex);
+	mhi_pdev->sys_resume_early_err = 0;
+	if (!test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status) ||
+	    mhi_pdev->s2idle_retained) {
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return 0;
+	}
+	if (mhi_pci_modem_hw_crashed(mhi_pdev)) {
+		clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+		mutex_unlock(&mhi_pdev->pm_mutex);
+		return 0;
+	}
+	if (test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
+	    to_pci_dev(dev)->current_state != PCI_D0) {
+		err = mhi_pci_resume_link_and_audit(mhi_pdev, false, true);
+		mhi_pdev->sys_resume_early_err = err;
+	}
 	mutex_unlock(&mhi_pdev->pm_mutex);
 	return 0;
 }
@@ -3138,6 +3176,8 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 
 	retained = mhi_pdev->s2idle_retained;
 	mhi_pdev->s2idle_retained = false;
+	err = mhi_pdev->sys_resume_early_err;
+	mhi_pdev->sys_resume_early_err = 0;
 	if (mhi_pci_modem_hw_crashed(mhi_pdev)) {
 		dev_warn(dev,
 			 "%s: sys resume skipped: modem hw crashed (esoc_mdm_crashed=%d)\n",
@@ -3153,6 +3193,8 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 	/* A retained endpoint never lost its config. Do not replay an old
 	 * boot snapshot (including MSI state) over a live M3 controller.
 	 */
+	if (err)
+		goto recover;
 	if (test_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status) ||
 	    to_pci_dev(dev)->current_state != PCI_D0)
 		err = mhi_pci_resume_link_and_audit(mhi_pdev, false, true);
@@ -3213,6 +3255,24 @@ static int  __maybe_unused mhi_pci_suspend(struct device *dev)
 	return ret;
 }
 
+static int __maybe_unused mhi_pci_suspend_late(struct device *dev)
+{
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+
+	if (mhi_pdev->esoc_hook_registered && sys_link_mode)
+		return mhi_pci_esoc_sys_suspend_late(dev);
+	return 0;
+}
+
+static int __maybe_unused mhi_pci_resume_early(struct device *dev)
+{
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+
+	if (mhi_pdev->esoc_hook_registered && sys_link_mode)
+		return mhi_pci_esoc_sys_resume_early(dev);
+	return 0;
+}
+
 static int __maybe_unused mhi_pci_resume(struct device *dev)
 {
 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
@@ -3264,6 +3324,8 @@ static const struct dev_pm_ops mhi_pci_pm_ops = {
 #ifdef CONFIG_PM_SLEEP
 	.suspend = mhi_pci_suspend,
 	.resume = mhi_pci_resume,
+	.suspend_late = mhi_pci_suspend_late,
+	.resume_early = mhi_pci_resume_early,
 	.freeze = mhi_pci_freeze,
 	.thaw = mhi_pci_restore,
 	.poweroff = mhi_pci_freeze,
@@ -3304,6 +3366,8 @@ static struct dev_pm_domain mhi_pci_pm_domain = {
 #ifdef CONFIG_PM_SLEEP
 		.suspend = mhi_pci_suspend,
 		.resume = mhi_pci_resume,
+		.suspend_late = mhi_pci_suspend_late,
+		.resume_early = mhi_pci_resume_early,
 		.freeze = mhi_pci_freeze,
 		.thaw = mhi_pci_restore,
 		.poweroff = mhi_pci_freeze,
