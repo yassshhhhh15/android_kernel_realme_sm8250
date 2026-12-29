@@ -1,0 +1,102 @@
+name: Build Aurora 6.18
+
+on:
+  # Only the build with BakaSU runs on every push
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      LLVM_VERSION: 23
+      RUST_VERSION: 1.91.1
+      BINDGEN_VERSION: 0.72.1
+      # The pahole of Ubuntu stops at 4096 per-CPU variables
+      PAHOLE_COMMIT: 52e071dbb1b6
+
+    steps:
+    - name: Free disk space
+      run: |
+        # Nothing has to wait for this
+        sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc > /dev/null 2>&1 &
+
+    - name: Checkout kernel source
+      uses: actions/checkout@v4
+
+    - name: Restore caches
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cache/ccache
+          ~/.cache/bindgen
+        key: build-6.18-aurora-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: build-6.18-
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache cpio flex kmod \
+          cmake libdw-dev libelf-dev zlib1g-dev libssl-dev python3 zip
+        curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+        sudo bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION" all
+        rustup toolchain install "$RUST_VERSION" --profile minimal --component rust-src,rustfmt
+        rustup default "$RUST_VERSION"
+        BINDGEN_DIR="$HOME/.cache/bindgen/$BINDGEN_VERSION"
+        if [ ! -x "$BINDGEN_DIR/bin/bindgen" ]; then
+          cargo install --locked bindgen-cli --version "$BINDGEN_VERSION" --root "$BINDGEN_DIR"
+        fi
+        echo "$BINDGEN_DIR/bin" >> "$GITHUB_PATH"
+        echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
+        echo "LIBCLANG_PATH=/usr/lib/llvm-$LLVM_VERSION/lib" >> "$GITHUB_ENV"
+
+    - name: Install pahole
+      run: |
+        PAHOLE_DIR="$HOME/.cache/bindgen/pahole-$PAHOLE_COMMIT"
+        if [ ! -x "$PAHOLE_DIR/bin/pahole" ]; then
+          git clone https://github.com/acmel/dwarves.git "$RUNNER_TEMP/dwarves"
+          git -C "$RUNNER_TEMP/dwarves" checkout -q "$PAHOLE_COMMIT"
+          git -C "$RUNNER_TEMP/dwarves" submodule update --init
+          cmake -S "$RUNNER_TEMP/dwarves" -B "$RUNNER_TEMP/dwarves/build" \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PAHOLE_DIR"
+          make -C "$RUNNER_TEMP/dwarves/build" -j"$(nproc)" install
+        fi
+        echo "$PAHOLE_DIR/bin" >> "$GITHUB_PATH"
+        "$PAHOLE_DIR/bin/pahole" --version
+
+    - name: Build kernel
+      id: build
+      run: |
+        # Run clang through ccache. The toolchain is installed anew every time,
+        # so identify it by its version instead of its mtime.
+        CCACHE_COMPILERCHECK="string:$(clang --version | head -n1)"
+        export CCACHE_COMPILERCHECK CCACHE_DIR="$HOME/.cache/ccache" CCACHE_MAXSIZE=1500M
+        mkdir -p "$RUNNER_TEMP/ccache-bin"
+        ln -sf "$(command -v ccache)" "$RUNNER_TEMP/ccache-bin/clang"
+        ln -sf "$(command -v ccache)" "$RUNNER_TEMP/ccache-bin/clang++"
+        export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+        ccache -z
+        trap 'ccache -s' EXIT
+        boards/spartan/build.sh
+
+    # Also after an error, so that the next build only compiles the rest
+    - name: Save caches
+      if: always() && steps.build.outcome != 'skipped'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cache/ccache
+          ~/.cache/bindgen
+        key: build-6.18-aurora-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Package kernel
+      run: |
+        git clone --depth=1 -b cos17-6.18-gki https://github.com/yassshhhhh15/AnyKernel3.git anykernel
+        cp out/spartan/arch/arm64/boot/Image anykernel/
+        cd anykernel
+        zip -r9 "Aurora-COS17-6.18-$(date +%Y%m%d-%H%M).zip" * -x README.md
+
+    - name: Upload flashable zip
+      uses: actions/upload-artifact@v4
+      with:
+        name: Aurora-COS17-6.18
+        path: anykernel/*.zip
