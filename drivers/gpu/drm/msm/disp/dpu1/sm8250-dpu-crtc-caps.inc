@@ -3,6 +3,8 @@
  * ColorOS SDM / libsdedrm CRTC capabilities and sync properties for SM8250.
  */
 
+#include <linux/soc/qcom/ubwc.h>
+
 static void sm8250_dpu_put_crtc_caps(struct drm_device *dev, void *data)
 {
 	drm_property_blob_put(data);
@@ -42,10 +44,11 @@ static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 	const struct dpu_mdss_cfg *catalog = kms->catalog;
 	const struct dpu_caps *caps = catalog->caps;
 	const struct dpu_perf_cfg *perf = catalog->perf;
+	const struct qcom_ubwc_cfg_data *mdss = kms->mdss;
 	struct drm_device *dev = crtc->dev;
 	struct drm_property_blob *blob;
 	struct drm_property *property;
-	char data[1024];
+	char data[1536];
 	int i, len, ret;
 
 	if (!of_machine_is_compatible("qcom,sm8250"))
@@ -62,13 +65,14 @@ static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 			"macrotile_prefill_lines=%u\nyuv_nv12_prefill_lines=%u\n"
 			"linear_prefill_lines=%u\ndownscaling_prefill_lines=%u\n"
 			"core_ib_ff=6.0\ncore_clk_ff=1.0\n"
-			"comp_ratio_rt=NV12/5/1/1.23 AB24/5/1/1.23 XB24/5/1/1.23\n"
-			"comp_ratio_nrt=NV12/5/1/1.25 AB24/5/1/1.25 XB24/5/1/1.25\n"
+			"comp_ratio_rt=NV12/5/1/1.23 AB24/5/1/1.23 XB24/5/1/1.23 AB30/5/1/1.23 XB30/5/1/1.23\n"
+			"comp_ratio_nrt=NV12/5/1/1.25 AB24/5/1/1.25 XB24/5/1/1.25 AB30/5/1/1.25 XB30/5/1/1.25\n"
 			"dest_scale_prefill_lines=2\namortizable_threshold=25\n"
 			"num_mnoc_ports=2\naxi_bus_width=32\n"
 			"smart_dma_rev=smart_dma_v2p5\n"
 			/* Oplus reports SDE_MAX_DIM_LAYERS - 1 */
-			"dim_layer_v1_max_layers=6\n",
+			"dim_layer_v1_max_layers=6\n"
+			"sec_ui_blendstage=%u\n",
 			readl_relaxed(kms->mmio), caps->max_mixer_width,
 			caps->max_mixer_blendstages, caps->has_src_split,
 			(u64)perf->max_bw_low * 1000, (u64)perf->max_bw_high * 1000,
@@ -77,7 +81,17 @@ static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 			perf->min_prefill_lines, perf->undersized_prefill_lines,
 			perf->xtra_prefill_lines, perf->macrotile_prefill_lines,
 			perf->yuv_nv12_prefill_lines, perf->linear_prefill_lines,
-			perf->downscaling_prefill_lines);
+			perf->downscaling_prefill_lines,
+			caps->max_mixer_blendstages);
+	if (mdss && mdss->ubwc_enc_version) {
+		len += scnprintf(data + len, sizeof(data) - len,
+				 "UBWC version=%u\nUBWC macrotile_mode=%u\n"
+				 "UBWC highest banking bit=%u\nUBWC swizzle=%u\n"
+				 "DDR version=%s\n",
+				 mdss->ubwc_enc_version, mdss->macrotile_mode,
+				 mdss->highest_bank_bit, mdss->ubwc_swizzle,
+				 mdss->highest_bank_bit == 15 ? "DDR4" : "DDR5");
+	}
 
 	blob = drm_property_create_blob(dev, len, data);
 	if (IS_ERR(blob))

@@ -41,6 +41,7 @@ static int sm8250_dpu_add_plane_caps(struct drm_plane *plane,
 		return -ENOMEM;
 
 	len = scnprintf(caps, size,
+			"scaler_step_ver=12288\n"
 			"max_linewidth=%u\nmax_upscale=%u\nmax_downscale=%u\n"
 			"max_horizontal_deci=0\nmax_vertical_deci=0\npipe_idx=%d\n",
 			catalog->caps->max_linewidth, upscale, downscale, pipe_index);
