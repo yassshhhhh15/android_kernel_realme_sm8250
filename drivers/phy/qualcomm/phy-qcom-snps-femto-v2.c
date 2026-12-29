@@ -134,6 +134,7 @@ struct qcom_snps_hsphy {
 	struct regulator_bulk_data vregs[SNPS_HS_NUM_VREGS];
 
 	bool phy_initialized;
+	bool clks_suspended;
 	enum phy_mode mode;
 	struct phy_override_seq update_seq_cfg[NUM_HSPHY_TUNING_PARAMS];
 };
@@ -196,12 +197,26 @@ static int qcom_snps_hsphy_suspend(struct qcom_snps_hsphy *hsphy)
 					   0, USB2_AUTO_RESUME);
 	}
 
+	if (!hsphy->clks_suspended) {
+		clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
+		hsphy->clks_suspended = true;
+	}
+
 	return 0;
 }
 
 static int qcom_snps_hsphy_resume(struct qcom_snps_hsphy *hsphy)
 {
+	int ret;
+
 	dev_dbg(&hsphy->phy->dev, "Resume QCOM SNPS PHY, mode\n");
+
+	if (hsphy->clks_suspended) {
+		ret = clk_bulk_prepare_enable(hsphy->num_clks, hsphy->clks);
+		if (ret)
+			return ret;
+		hsphy->clks_suspended = false;
+	}
 
 	return 0;
 }
@@ -481,7 +496,9 @@ static int qcom_snps_hsphy_exit(struct phy *phy)
 	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
 
 	reset_control_assert(hsphy->phy_reset);
-	clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
+	if (!hsphy->clks_suspended)
+		clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
+	hsphy->clks_suspended = false;
 	regulator_bulk_disable(ARRAY_SIZE(hsphy->vregs), hsphy->vregs);
 	hsphy->phy_initialized = false;
 
@@ -510,6 +527,8 @@ MODULE_DEVICE_TABLE(of, qcom_snps_hsphy_of_match_table);
 static const struct dev_pm_ops qcom_snps_hsphy_pm_ops = {
 	SET_RUNTIME_PM_OPS(qcom_snps_hsphy_runtime_suspend,
 			   qcom_snps_hsphy_runtime_resume, NULL)
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				     pm_runtime_force_resume)
 };
 
 static void qcom_snps_hsphy_override_param_update_val(
