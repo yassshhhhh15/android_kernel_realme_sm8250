@@ -1474,18 +1474,23 @@ static int qcom_pcie_post_init_2_9_0(struct qcom_pcie *pcie)
 	return 0;
 }
 
-static bool qcom_pcie_link_up(struct dw_pcie *pci)
+static bool qcom_pcie_link_up_raw(struct dw_pcie *pci)
 {
 	u16 offset;
 	u16 val;
-
-	if (READ_ONCE(pci->cfg_access_disabled))
-		return false;
 
 	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
 	val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
 
 	return val & PCI_EXP_LNKSTA_DLLLA;
+}
+
+static bool qcom_pcie_link_up(struct dw_pcie *pci)
+{
+	if (READ_ONCE(pci->cfg_access_disabled))
+		return false;
+
+	return qcom_pcie_link_up_raw(pci);
 }
 
 static void qcom_pcie_phy_power_off(struct qcom_pcie *pcie)
@@ -3569,11 +3574,14 @@ int qcom_pcie_rc_drv_resume(struct pci_dev *ep_pdev)
 	writel_relaxed(val, pcie->parf + PARF_CLKREQ_OVERRIDE);
 	wmb();
 
-	/* Confirm link is active before reopening DBI/MSI or endpoint BAR0. */
+	/*
+	 * Confirm link is active via raw DBI before clearing
+	 * cfg_access_disabled and reopening MSI or endpoint BAR0.
+	 */
 	{
 		bool link_up = false;
 
-		ret = read_poll_timeout(dw_pcie_link_up, link_up, link_up,
+		ret = read_poll_timeout(qcom_pcie_link_up_raw, link_up, link_up,
 					500, 50000, false, pci);
 		if (ret) {
 			dev_err(pci->dev,

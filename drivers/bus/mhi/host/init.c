@@ -261,11 +261,18 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl)
 	struct mhi_event *mhi_event;
 	struct mhi_ring *ring;
 
+	if (!mhi_ctxt)
+		return;
+
 	mhi_cmd = mhi_cntrl->mhi_cmd;
 	for (i = 0; i < NR_OF_CMD_RINGS; i++, mhi_cmd++) {
 		ring = &mhi_cmd->ring;
-		dma_free_coherent(mhi_cntrl->cntrl_dev, ring->alloc_size,
-				  ring->pre_aligned, ring->dma_handle);
+		if (ring->pre_aligned)
+			dma_free_coherent(mhi_cntrl->cntrl_dev, ring->alloc_size,
+					  ring->pre_aligned, ring->dma_handle);
+		ring->pre_aligned = NULL;
+		ring->dma_handle = 0;
+		ring->alloc_size = 0;
 		ring->base = NULL;
 		ring->iommu_base = 0;
 	}
@@ -280,8 +287,12 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl)
 			continue;
 
 		ring = &mhi_event->ring;
-		dma_free_coherent(mhi_cntrl->cntrl_dev, ring->alloc_size,
-				  ring->pre_aligned, ring->dma_handle);
+		if (ring->pre_aligned)
+			dma_free_coherent(mhi_cntrl->cntrl_dev, ring->alloc_size,
+					  ring->pre_aligned, ring->dma_handle);
+		ring->pre_aligned = NULL;
+		ring->dma_handle = 0;
+		ring->alloc_size = 0;
 		ring->base = NULL;
 		ring->iommu_base = 0;
 	}

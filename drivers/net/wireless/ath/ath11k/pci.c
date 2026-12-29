@@ -1055,6 +1055,18 @@ static int ath11k_pci_power_up(struct ath11k_base *ab)
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
 
+	if (READ_ONCE(ab_pci->drv_suspended)) {
+		ret = qcom_pcie_rc_drv_resume(ab_pci->pdev);
+		if (ret) {
+			ath11k_err(ab, "cannot power up: RC0 DRV resume failed: %d\n",
+				   ret);
+			return ret;
+		}
+		WRITE_ONCE(ab_pci->drv_suspended, false);
+		clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+		qcom_pcie_rc_drv_enable_irqs(ab_pci->pdev);
+	}
+
 	ab_pci->register_window = 0;
 	clear_bit(ATH11K_FLAG_DEVICE_INIT_DONE, &ab->dev_flags);
 	ath11k_pci_sw_reset(ab_pci->ab, true);
@@ -1752,6 +1764,9 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 		return 0;
 
 	if (READ_ONCE(ab_pci->deferred_resume))
+		return 0;
+
+	if (test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags))
 		return 0;
 
 	if (ath11k_core_reset_in_progress(ab)) {
