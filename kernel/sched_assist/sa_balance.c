@@ -113,9 +113,13 @@ static bool lb_can_use_cpu(struct task_struct *p, int src_cpu, int dst_cpu)
 	if (!dst_cls && lb_cluster(src_cpu) && !lb_small_task(p))
 		return false;
 
-	/* Heavy tasks belong on the biggest CPUs while an app is launched */
+	/*
+	 * Heavy tasks belong on the biggest CPUs while an app is launched. That
+	 * can be a single CPU, so a task that waits there may use any CPU that
+	 * is not a small one.
+	 */
 	if (sched_assist_scene(SA_LAUNCH) && (p->ux_state & SA_TYPE_HEAVY) &&
-	    dst_cls != ux_sched_cputopo.cls_nr - 1)
+	    !dst_cls)
 		return false;
 
 #ifdef CONFIG_OPLUS_FEATURE_FRAME_BOOST
@@ -366,11 +370,6 @@ bool oplus_lb_newidle(struct rq *this_rq)
 
 	for (n = 0; n < nr; n++) {
 		int i = lb_walk_cluster(cls, n);
-
-		/* Leave the biggest CPUs alone while an app is launched */
-		if (i > cls && i == ux_sched_cputopo.cls_nr - 1 &&
-		    sched_assist_scene(SA_LAUNCH))
-			continue;
 
 		for_each_cpu(cpu, &ux_sched_cputopo.sched_cls[i].cpus) {
 			struct rq *src_rq = cpu_rq(cpu);

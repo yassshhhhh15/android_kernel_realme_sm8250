@@ -1681,7 +1681,12 @@ void set_ux_task_to_prefer_cpu(struct task_struct *task, int *orig_target_cpu)
 	if (unlikely(cls_nr <= 0))
 		return;
 
-	if (is_ux_task_prefer_cpu(task, *orig_target_cpu))
+	/*
+	 * The biggest cluster can be a single CPU. Do not wait there for an RT
+	 * task to finish, even if this is where a heavy task belongs.
+	 */
+	if (is_ux_task_prefer_cpu(task, *orig_target_cpu) &&
+	    !rt_rq_is_runnable(&cpu_rq(*orig_target_cpu)->rt))
 		return;
 retry:
 	for_each_cpu(cpu, &ux_cputopo.sched_cls[cls_nr].cpus) {
