@@ -2832,4 +2832,11 @@ config SND_SOC_TFA98XX_V6
 	  Support for dual NXP TFA9874/TFA98xx-v6 SmartPA amplifiers used
 	  on SM8250 OPLUS / OnePlus devices over TERT_MI2S.
 
+config SND_SOC_QCOM_BTFM_SLIM
+	tristate "Qualcomm BTFM SLIMbus A2DP/SCO codec driver"
+	depends on SLIMBUS
+	help
+	  Support for Qualcomm WCN399x/QCA6390/WCN6855 Bluetooth/FM SLIMbus
+	  slave codec for A2DP hardware offload and BT SCO audio.
+
 endmenu

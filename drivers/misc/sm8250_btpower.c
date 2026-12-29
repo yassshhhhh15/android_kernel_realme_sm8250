@@ -12,6 +12,7 @@
 #include <linux/platform_device.h>
 #include <linux/pwrseq/consumer.h>
 #include <linux/rfkill.h>
+#include <linux/sm8250_btpower.h>
 #include <linux/uaccess.h>
 
 #define BT_CMD_SLIM_TEST		0xbfac
@@ -30,6 +31,7 @@
 
 struct sm8250_btpower_ctx {
 	struct device *dev;
+	struct device *slim_dev;
 	struct pwrseq_desc *pwrseq;
 	struct gpio_desc *swctrl_gpio;
 	struct rfkill *rfkill;
@@ -43,6 +45,25 @@ struct sm8250_btpower_ctx {
 };
 
 static struct sm8250_btpower_ctx *g_btpower;
+static struct device *g_btpower_slim_dev;
+
+int btpower_register_slimdev(struct device *dev)
+{
+	if (!dev)
+		return -EINVAL;
+
+	g_btpower_slim_dev = dev;
+	if (g_btpower)
+		g_btpower->slim_dev = dev;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(btpower_register_slimdev);
+
+int btpower_get_chipset_version(void)
+{
+	return g_btpower ? (int)g_btpower->soc_id : 0;
+}
+EXPORT_SYMBOL_GPL(btpower_get_chipset_version);
 
 static int sm8250_btpower_apply(struct sm8250_btpower_ctx *ctx, int mode)
 {
@@ -215,6 +236,7 @@ static int sm8250_btpower_probe(struct platform_device *pdev)
 	}
 
 	g_btpower = ctx;
+	ctx->slim_dev = g_btpower_slim_dev;
 	platform_set_drvdata(pdev, ctx);
 	dev_info(&pdev->dev, "sm8250_btpower: registered /dev/btpower\n");
 	return 0;
