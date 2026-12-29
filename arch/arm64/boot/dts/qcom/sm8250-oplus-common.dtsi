@@ -2026,6 +2026,12 @@
 		oplus,secureboot_compatible = <0x1>;
 	};
 
+	sensor_fb: sensor_fb {
+		compatible = "oplus,sensor-feedback";
+		master-id = <3>;
+		smem-id = <608>;
+	};
+
 	disp_rsc_diag: disp-rsc-diag@af20000 {
 		compatible = "qcom,sm8250-disp-rsc-diag";
 		reg = <0x0 0x0af20000 0x0 0x3c50>,

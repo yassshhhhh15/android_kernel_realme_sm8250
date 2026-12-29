@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS combination key monitor (oplus_bsp_dfr_combkey_monitor.ko)
+
+OPLUS_KSRC ?= $(srctree)
+
+ccflags-y += -I$(src)
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dfr_keyevent_handler/include
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dfr_theia/include
+
+ifeq ($(OPLUS_HAS_DFT_FEEDBACK),1)
+ccflags-y += -DCONFIG_OPLUS_FEATURE_FEEDBACK
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dft_kernel_fb/include
+endif
+
+obj-m := oplus_bsp_dfr_combkey_monitor.o
+oplus_bsp_dfr_combkey_monitor-y := combkey_monitor.o

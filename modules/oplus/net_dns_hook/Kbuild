@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += oplus_network_dns_hook.o
+oplus_network_dns_hook-y := oplus_dns_hook.o

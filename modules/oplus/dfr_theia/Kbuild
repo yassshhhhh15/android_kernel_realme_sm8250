@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS Theia screen/powerkey monitor (oplus_bsp_dfr_theia.ko)
+
+ccflags-y += -I$(src) -I$(src)/include
+
+obj-m := oplus_bsp_dfr_theia.o
+oplus_bsp_dfr_theia-y := \
+	black_screen_check.o \
+	bright_screen_check.o \
+	theia_kevent_kernel.o \
+	powerkey_monitor.o \
+	theia_send_event.o

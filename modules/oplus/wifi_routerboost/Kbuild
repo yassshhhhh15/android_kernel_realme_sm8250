@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS RouterBoost read-only game stream observability module for SM8250 6.18.
+
+obj-m += oplus_connectivity_routerboost.o
+oplus_connectivity_routerboost-y := oplus_routerboost.o oplus_routerboost_game_monitor.o

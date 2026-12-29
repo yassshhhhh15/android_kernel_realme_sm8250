@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += oplus_network_game_first.o
+oplus_network_game_first-y := oplus_game_first.o

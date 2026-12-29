@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += oplus_network_stats_calc.o
+oplus_network_stats_calc-y := oplus_stats_calc.o

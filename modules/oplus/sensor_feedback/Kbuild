@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS sensor feedback driver (oplus_sensor_feedback.ko)
+
+OPLUS_KSRC ?= $(srctree)
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dft_kernel_fb/include
+
+obj-m := oplus_sensor_feedback.o
+oplus_sensor_feedback-y := sensor_feedback.o

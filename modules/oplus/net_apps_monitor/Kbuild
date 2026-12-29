@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += oplus_network_app_monitor.o
+oplus_network_app_monitor-y := oplus_apps_monitor.o oplus_apps_power_monitor.o

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS sensor error trace driver (oplus_trace_sensor_err.ko)
+
+OPLUS_KSRC ?= $(srctree)
+ccflags-y += -I$(src) -I$(OPLUS_KSRC)/modules/oplus/sensor_feedback
+
+obj-m := oplus_trace_sensor_err.o

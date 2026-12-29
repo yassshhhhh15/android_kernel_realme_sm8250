@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS hung task enhance observer (oplus_bsp_dfr_hung_task_enhance.ko)
+
+OPLUS_KSRC ?= $(srctree)
+
+ccflags-y += -I$(src)
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dfr_theia/include
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dfr_ubt/include
+
+obj-m := oplus_bsp_dfr_hung_task_enhance.o
+oplus_bsp_dfr_hung_task_enhance-y := hung_task_enhance.o

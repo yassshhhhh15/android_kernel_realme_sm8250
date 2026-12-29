@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS Locking Strategy DLKM (oplus_locking_strategy.ko)
+
+ccflags-y += -I$(src)
+
+obj-m += oplus_locking_strategy.o
+oplus_locking_strategy-y := locking_main.o \
+			    sysfs.o \
+			    oplus_locking.o \
+			    oplus_lock_boost.o \
+			    shared_mem_channel.o \
+			    locks/mutex.o \
+			    locks/rwsem.o \
+			    locks/futex.o

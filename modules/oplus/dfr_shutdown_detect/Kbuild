@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS shutdown detect monitor (oplus_bsp_dfr_shutdown_detect.ko)
+
+OPLUS_KSRC ?= $(srctree)
+
+ccflags-y += -I$(OPLUS_KSRC)/modules/oplus/dfr_ubt/include
+
+obj-m := oplus_bsp_dfr_shutdown_detect.o
+oplus_bsp_dfr_shutdown_detect-y := shutdown_detect.o

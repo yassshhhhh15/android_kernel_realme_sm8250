@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS Connectivity SLA (Smart Link Aggregation) module for SM8250 Linux 6.18.
+
+obj-m += oplus_connectivity_sla.o

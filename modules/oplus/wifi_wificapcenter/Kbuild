@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS Wi-Fi Capability Center module with 6.18 cfg80211/ath11k adapter.
+
+obj-m += oplus_wificapcenter.o
+oplus_wificapcenter-y := wificapcenter.o
