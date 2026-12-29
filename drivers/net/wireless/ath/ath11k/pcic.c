@@ -189,8 +189,15 @@ void ath11k_pcic_write32(struct ath11k_base *ab, u32 offset, u32 value)
 	 */
 	wakeup_required = test_bit(ATH11K_FLAG_DEVICE_INIT_DONE, &ab->dev_flags) &&
 			  offset >= ATH11K_PCI_ACCESS_ALWAYS_OFF;
-	if (wakeup_required && ab->pci.ops->wakeup)
+	if (wakeup_required && ab->pci.ops->wakeup) {
 		ret = ab->pci.ops->wakeup(ab);
+		if (ret) {
+			dev_warn_ratelimited(ab->dev,
+					     "skip BAR0 write 0x%x: wakeup failed (%d)\n",
+					     offset, ret);
+			return;
+		}
+	}
 
 	__ath11k_pcic_write32(ab, offset, value);
 
@@ -229,8 +236,15 @@ u32 ath11k_pcic_read32(struct ath11k_base *ab, u32 offset)
 	 */
 	wakeup_required = test_bit(ATH11K_FLAG_DEVICE_INIT_DONE, &ab->dev_flags) &&
 			  offset >= ATH11K_PCI_ACCESS_ALWAYS_OFF;
-	if (wakeup_required && ab->pci.ops->wakeup)
+	if (wakeup_required && ab->pci.ops->wakeup) {
 		ret = ab->pci.ops->wakeup(ab);
+		if (ret) {
+			dev_warn_ratelimited(ab->dev,
+					     "skip BAR0 read 0x%x: wakeup failed (%d)\n",
+					     offset, ret);
+			return 0xffffffffU;
+		}
+	}
 
 	val = __ath11k_pcic_read32(ab, offset);
 
@@ -262,6 +276,12 @@ int ath11k_pcic_read(struct ath11k_base *ab, void *buf, u32 start, u32 end)
 	if (wakeup_required && ab->pci.ops->wakeup) {
 		ret = ab->pci.ops->wakeup(ab);
 		if (ret) {
+			if (ret == -EHOSTDOWN ||
+			    test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)) {
+				if (end >= start)
+					memset(buf, 0xff, (end - start) + 4);
+				return -EIO;
+			}
 			ath11k_warn(ab,
 				    "wakeup failed, data may be invalid: %d",
 				    ret);
@@ -278,7 +298,7 @@ int ath11k_pcic_read(struct ath11k_base *ab, void *buf, u32 start, u32 end)
 	for (i = start; i < end + 1; i += 4)
 		*data++ = __ath11k_pcic_read32(ab, i);
 
-	if (wakeup_required && ab->pci.ops->release)
+	if (wakeup_required && !ret && ab->pci.ops->release)
 		ab->pci.ops->release(ab);
 
 	return 0;

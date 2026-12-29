@@ -867,6 +867,12 @@ int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 	mutex_lock(&ar->conf_mutex);
 	ar->wow.wow_suspended = false;
 
+	if (test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)) {
+		ath11k_err(ab, "wow resume aborted: RC0 still gated after resume_early\n");
+		ret = -EHOSTDOWN;
+		goto exit;
+	}
+
 	/* Pair resume with the completed suspend, even if policy changed. */
 	if (ar->wow.hif_suspended) {
 		ar->wow.hif_suspended = false;

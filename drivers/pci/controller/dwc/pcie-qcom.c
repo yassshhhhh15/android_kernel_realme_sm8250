@@ -3407,17 +3407,7 @@ int qcom_pcie_rc_drv_suspend(struct pci_dev *ep_pdev)
 		pcie->rp_irq_disabled = true;
 	}
 
-	ret = qcom_pcie_drv_send_cmd(pci->dev, 0, QCOM_PCIE_DRV_CMD_ENABLE,
-				     QCOM_PCIE_DRV_L1SS_TIMEOUT_MS);
-	if (ret) {
-		if (pcie->rp_irq_disabled && pcie->rp_irq > 0) {
-			enable_irq(pcie->rp_irq);
-			pcie->rp_irq_disabled = false;
-		}
-		mutex_unlock(&pcie->rc_lock);
-		return ret;
-	}
-
+	/* Quiesce MSI handlers before handing RC0 L1.2 control to ADSP DRV. */
 	pcie->drv_msi_disabled_mask = 0;
 	if (pp->has_msi_ctrl) {
 		num_ctrls = min_t(unsigned int,
@@ -3429,6 +3419,23 @@ int qcom_pcie_rc_drv_suspend(struct pci_dev *ep_pdev)
 				pcie->drv_msi_disabled_mask |= BIT(ctrl);
 			}
 		}
+	}
+
+	ret = qcom_pcie_drv_send_cmd(pci->dev, 0, QCOM_PCIE_DRV_CMD_ENABLE,
+				     QCOM_PCIE_DRV_L1SS_TIMEOUT_MS);
+	if (ret) {
+		for (ctrl = 0; ctrl < MAX_MSI_CTRLS; ctrl++) {
+			if ((pcie->drv_msi_disabled_mask & BIT(ctrl)) &&
+			    pp->msi_irq[ctrl] > 0)
+				enable_irq(pp->msi_irq[ctrl]);
+		}
+		pcie->drv_msi_disabled_mask = 0;
+		if (pcie->rp_irq_disabled && pcie->rp_irq > 0) {
+			enable_irq(pcie->rp_irq);
+			pcie->rp_irq_disabled = false;
+		}
+		mutex_unlock(&pcie->rc_lock);
+		return ret;
 	}
 
 	WRITE_ONCE(pci->cfg_access_disabled, true);
@@ -3561,6 +3568,22 @@ int qcom_pcie_rc_drv_resume(struct pci_dev *ep_pdev)
 	val &= ~(PARF_CLKREQ_IN_ENABLE | PARF_CLKREQ_IN_VALUE);
 	writel_relaxed(val, pcie->parf + PARF_CLKREQ_OVERRIDE);
 	wmb();
+
+	/* Confirm link is active before reopening DBI/MSI or endpoint BAR0. */
+	{
+		bool link_up = false;
+
+		ret = read_poll_timeout(dw_pcie_link_up, link_up, link_up,
+					500, 50000, false, pci);
+		if (ret) {
+			dev_err(pci->dev,
+				"RC0 DRV resume link inactive after CLKREQ ungate (cmd_ret=%d pm_stts=0x%08x clkreq_ovr=0x%x)\n",
+				cmd_ret,
+				readl_relaxed(pcie->parf + PARF_PM_STTS),
+				readl_relaxed(pcie->parf + PARF_CLKREQ_OVERRIDE));
+			goto err_clks;
+		}
+	}
 
 	WRITE_ONCE(pci->cfg_access_disabled, false);
 	smp_wmb();

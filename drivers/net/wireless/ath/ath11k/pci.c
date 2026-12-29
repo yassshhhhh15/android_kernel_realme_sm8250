@@ -105,6 +105,7 @@ ath11k_pci_window_write32(struct ath11k_base *ab, u32 offset, u32 value)
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	u32 window_start;
 
+	guard(rcu)();
 	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
 		return;
 
@@ -127,6 +128,7 @@ static u32 ath11k_pci_window_read32(struct ath11k_base *ab, u32 offset)
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	u32 window_start, val;
 
+	guard(rcu)();
 	if (unlikely(test_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags)))
 		return 0xffffffffU;
 
@@ -1805,7 +1807,8 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 		}
 	} else if ((ab->actual_pm_policy == ATH11K_PM_WOW ||
 		    (ar && ar->state == ATH11K_STATE_ON && ar->wow.wow_suspended)) &&
-		   qcom_pcie_rc_drv_ready(ab_pci->pdev)) {
+		   qcom_pcie_rc_drv_ready(ab_pci->pdev) &&
+		   !pm_wakeup_pending()) {
 		ret = mhi_pm_wait_m2(ab_pci->mhi_ctrl, 300);
 		if (ret) {
 			ath11k_info(ab,
@@ -1816,12 +1819,18 @@ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
 		} else {
 			set_bit(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
 			synchronize_rcu();
-			ret = qcom_pcie_rc_drv_suspend(ab_pci->pdev);
-			if (!ret) {
-				WRITE_ONCE(ab_pci->drv_suspended, true);
-			} else {
-				ath11k_warn(ab, "qcom_pcie_rc_drv_suspend failed (%d), keeping RC0 active\n", ret);
+			if (pm_wakeup_pending() || mhi_pm_wait_m2(ab_pci->mhi_ctrl, 0)) {
 				clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+			} else {
+				ret = qcom_pcie_rc_drv_suspend(ab_pci->pdev);
+				if (!ret) {
+					WRITE_ONCE(ab_pci->drv_suspended, true);
+				} else {
+					ath11k_warn(ab,
+						    "qcom_pcie_rc_drv_suspend failed (%d), keeping RC0 active\n",
+						    ret);
+					clear_bit_unlock(ATH11K_FLAG_RC_SUSPENDED, &ab->dev_flags);
+				}
 			}
 		}
 	}
