@@ -12,6 +12,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/input/ft3658u.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -403,6 +404,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
+	ft3658u_panel_notify(true);
 	return 0;
 }
 
@@ -412,6 +414,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
 
+	ft3658u_panel_notify(false);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_OFF);
 
 	mutex_lock(&ctx->lock);

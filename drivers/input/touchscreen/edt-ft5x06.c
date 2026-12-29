@@ -20,6 +20,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/input.h>
+#include <linux/input/ft3658u.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
 #include <linux/irq.h>
@@ -146,7 +147,15 @@ struct edt_ft5x06_ts_data {
 	enum edt_ver version;
 	unsigned int crc_errors;
 	unsigned int header_errors;
+	struct work_struct resume_work;
+	bool irq_disabled;
+	bool pm_suspended;
+	bool panel_off;
+	bool sleeping;
 };
+
+static DEFINE_MUTEX(ft3658u_lock);
+static struct edt_ft5x06_ts_data *ft3658u_tsdata;
 
 struct edt_i2c_chip_data {
 	int  max_support_points;
@@ -303,40 +312,103 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	int i, type, x, y, id;
 	int error;
 
-	memset(rdbuf, 0, sizeof(rdbuf));
-	error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
-				 tsdata->tdata_len);
+	memset(rdbuf, 0xff, sizeof(rdbuf));
+	if (tsdata->tdata_cmd == 0x01) {
+		error = regmap_bulk_read(tsdata->regmap, 0x01, rdbuf, 21);
+		if (!error && rdbuf[0] == 0xff && rdbuf[1] == 0xff &&
+		    rdbuf[2] == 0xff)
+			/* Firmware abnormal; ignore and let next read recover. */
+			goto out;
+		if (!error && tsdata->tdata_len > 21 && rdbuf[20] != 0xff)
+			regmap_bulk_read(tsdata->regmap, 22, rdbuf + 21,
+					 tsdata->tdata_len - 21);
+	} else {
+		error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
+					 tsdata->tdata_len);
+	}
 	if (error) {
 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
 				    error);
 		goto out;
 	}
 
-	for (i = 0; i < tsdata->max_support_points; i++) {
-		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
+	if (tsdata->tdata_cmd == 0x01) {
+		int npts = rdbuf[1] & 0x0f;
+		u16 active_mask = 0;
 
-		type = buf[0] >> 6;
-		/* ignore Reserved events */
-		if (type == TOUCH_EVENT_RESERVED)
-			continue;
+		/* Ignore FT3658U power-on/reset dummy frame (00 0a ... 09 7b). */
+		if (rdbuf[1] == 0x0a && rdbuf[6] == 0x09 && rdbuf[7] == 0x7b) {
+			for (i = 0; i < tsdata->max_support_points; i++) {
+				input_mt_slot(tsdata->input, i);
+				input_mt_report_slot_state(tsdata->input,
+							   MT_TOOL_FINGER, false);
+			}
+			input_mt_report_pointer_emulation(tsdata->input, true);
+			input_sync(tsdata->input);
+			goto out;
+		}
 
-		/* M06 sometimes sends bogus coordinates in TOUCH_DOWN */
-		if (tsdata->version == EDT_M06 && type == TOUCH_EVENT_DOWN)
-			continue;
+		if (npts > tsdata->max_support_points)
+			goto out;
 
-		x = get_unaligned_be16(buf) & 0x0fff;
-		y = get_unaligned_be16(buf + 2) & 0x0fff;
-		/* The FT5x26 send the y coordinate first */
-		if (tsdata->version == EV_FT)
-			swap(x, y);
+		for (i = 0; i < tsdata->max_support_points; i++) {
+			u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
 
-		id = (buf[2] >> 4) & 0x0f;
+			id = (buf[2] >> 4) & 0x0f;
+			if (id == 0x0f || id >= tsdata->max_support_points)
+				break;
 
-		input_mt_slot(tsdata->input, id);
-		if (input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER,
-					       type != TOUCH_EVENT_UP))
-			touchscreen_report_pos(tsdata->input, &tsdata->prop,
-					       x, y, true);
+			type = buf[0] >> 6;
+			if (type == TOUCH_EVENT_RESERVED)
+				continue;
+
+			x = get_unaligned_be16(buf) & 0x0fff;
+			y = get_unaligned_be16(buf + 2) & 0x0fff;
+
+			if (type != TOUCH_EVENT_UP) {
+				active_mask |= BIT(id);
+				input_mt_slot(tsdata->input, id);
+				input_mt_report_slot_state(tsdata->input,
+							   MT_TOOL_FINGER, true);
+				touchscreen_report_pos(tsdata->input, &tsdata->prop,
+						       x, y, true);
+			}
+		}
+
+		for (i = 0; i < tsdata->max_support_points; i++) {
+			if (!(active_mask & BIT(i))) {
+				input_mt_slot(tsdata->input, i);
+				input_mt_report_slot_state(tsdata->input,
+							   MT_TOOL_FINGER, false);
+			}
+		}
+	} else {
+		for (i = 0; i < tsdata->max_support_points; i++) {
+			u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
+
+			type = buf[0] >> 6;
+			/* ignore Reserved events */
+			if (type == TOUCH_EVENT_RESERVED)
+				continue;
+
+			/* M06 sometimes sends bogus coordinates in TOUCH_DOWN */
+			if (tsdata->version == EDT_M06 && type == TOUCH_EVENT_DOWN)
+				continue;
+
+			x = get_unaligned_be16(buf) & 0x0fff;
+			y = get_unaligned_be16(buf + 2) & 0x0fff;
+			/* The FT5x26 send the y coordinate first */
+			if (tsdata->version == EV_FT)
+				swap(x, y);
+
+			id = (buf[2] >> 4) & 0x0f;
+
+			input_mt_slot(tsdata->input, id);
+			if (input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER,
+						       type != TOUCH_EVENT_UP))
+				touchscreen_report_pos(tsdata->input, &tsdata->prop,
+						       x, y, true);
+		}
 	}
 
 	input_mt_report_pointer_emulation(tsdata->input, true);
@@ -866,6 +938,26 @@ static int edt_ft5x06_ts_identify(struct i2c_client *client,
 	 * to have garbage in there
 	 */
 	memset(rdbuf, 0, sizeof(rdbuf));
+	{
+		unsigned int chip_id = 0xff;
+
+		/*
+		 * FT3658U (chip id 0x56) enters factory mode (0x40) on 0xBB
+		 * bulk reads; identify it directly from 0xA6/0xA8 instead.
+		 */
+		if (!regmap_read(tsdata->regmap, 0xA3, &chip_id) &&
+		    chip_id == 0x56) {
+			tsdata->version = GENERIC_FT;
+			regmap_bulk_read(tsdata->regmap, 0xA6, rdbuf, 1);
+			snprintf(fw_version, EDT_NAME_LEN, "0x%02x", rdbuf[0]);
+			regmap_bulk_read(tsdata->regmap, 0xA8, rdbuf, 1);
+			snprintf(model_name, EDT_NAME_LEN, "ft3658u (%02x)",
+				 rdbuf[0]);
+			regmap_write(tsdata->regmap, 0x00, 0x00);
+			msleep(20);
+			return 0;
+		}
+	}
 	error = regmap_bulk_read(tsdata->regmap, 0xBB, rdbuf, EDT_NAME_LEN - 1);
 	if (error)
 		return error;
@@ -1055,6 +1147,12 @@ static void edt_ft5x06_ts_set_tdata_parameters(struct edt_ft5x06_ts_data *tsdata
 		tsdata->tdata_offset = 5;
 		tsdata->point_len = 4;
 		crclen = 1;
+	} else if (tsdata->version == GENERIC_FT &&
+		   !strncmp(tsdata->name, "ft3658u", 7)) {
+		tsdata->tdata_cmd = 0x01;
+		tsdata->tdata_offset = 2;
+		tsdata->point_len = 6;
+		crclen = 0;
 	} else {
 		tsdata->tdata_cmd = 0x0;
 		tsdata->tdata_offset = 3;
@@ -1135,6 +1233,123 @@ static void edt_ft5x06_disable_regulators(void *arg)
 	regulator_disable(data->vcc);
 	regulator_disable(data->iovcc);
 }
+
+static void edt_ft5x06_ft3658u_release_all(struct edt_ft5x06_ts_data *tsdata)
+{
+	int i;
+
+	for (i = 0; i < tsdata->max_support_points; i++) {
+		input_mt_slot(tsdata->input, i);
+		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, false);
+	}
+	input_mt_report_pointer_emulation(tsdata->input, true);
+	input_sync(tsdata->input);
+}
+
+static void edt_ft5x06_ft3658u_irq_set(struct edt_ft5x06_ts_data *tsdata,
+				       bool enable)
+{
+	if (!enable && !tsdata->irq_disabled) {
+		disable_irq(tsdata->client->irq);
+		tsdata->irq_disabled = true;
+	} else if (enable && tsdata->irq_disabled) {
+		enable_irq(tsdata->client->irq);
+		tsdata->irq_disabled = false;
+	}
+}
+
+static void edt_ft5x06_ft3658u_sleep(struct edt_ft5x06_ts_data *tsdata)
+{
+	mutex_lock(&tsdata->mutex);
+	if (tsdata->sleeping) {
+		mutex_unlock(&tsdata->mutex);
+		return;
+	}
+
+	edt_ft5x06_ft3658u_irq_set(tsdata, false);
+	edt_ft5x06_ft3658u_release_all(tsdata);
+
+	if (tsdata->reset_gpio)
+		regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE,
+			     PMOD_REGISTER_HIBERNATE);
+
+	tsdata->sleeping = true;
+	mutex_unlock(&tsdata->mutex);
+}
+
+static void edt_ft5x06_ft3658u_wake(struct edt_ft5x06_ts_data *tsdata)
+{
+	unsigned int mode = 0;
+	u8 dummy[21];
+	int retry;
+
+	mutex_lock(&tsdata->mutex);
+	if (!tsdata->sleeping || tsdata->pm_suspended || tsdata->panel_off) {
+		mutex_unlock(&tsdata->mutex);
+		return;
+	}
+
+	if (tsdata->reset_gpio) {
+		gpiod_set_value_cansleep(tsdata->reset_gpio, 1);
+		msleep(5);
+		gpiod_set_value_cansleep(tsdata->reset_gpio, 0);
+		msleep(300);
+	}
+
+	regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE, 0x00);
+
+	/* FT3658U FW 0x2c can reset into factory mode (0x40); kick back to 0x00. */
+	for (retry = 0; retry < 10; retry++) {
+		if (regmap_read(tsdata->regmap, 0x00, &mode) || mode == 0x00)
+			break;
+		regmap_write(tsdata->regmap, 0x00, 0x00);
+		msleep(30);
+	}
+
+	/* Flush any power-on dummy frame so level-low INT releases cleanly. */
+	regmap_bulk_read(tsdata->regmap, 0x01, dummy, sizeof(dummy));
+	edt_ft5x06_ft3658u_release_all(tsdata);
+
+	tsdata->sleeping = false;
+	edt_ft5x06_ft3658u_irq_set(tsdata, true);
+	mutex_unlock(&tsdata->mutex);
+}
+
+static void ft3658u_resume_work(struct work_struct *work)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(work, struct edt_ft5x06_ts_data, resume_work);
+
+	edt_ft5x06_ft3658u_wake(tsdata);
+}
+
+void ft3658u_panel_notify(bool on)
+{
+	struct edt_ft5x06_ts_data *tsdata;
+
+	mutex_lock(&ft3658u_lock);
+	tsdata = ft3658u_tsdata;
+	if (!tsdata) {
+		mutex_unlock(&ft3658u_lock);
+		return;
+	}
+
+	if (!on) {
+		mutex_lock(&tsdata->mutex);
+		tsdata->panel_off = true;
+		mutex_unlock(&tsdata->mutex);
+		cancel_work_sync(&tsdata->resume_work);
+		edt_ft5x06_ft3658u_sleep(tsdata);
+	} else {
+		mutex_lock(&tsdata->mutex);
+		tsdata->panel_off = false;
+		if (!tsdata->pm_suspended)
+			schedule_work(&tsdata->resume_work);
+		mutex_unlock(&tsdata->mutex);
+	}
+	mutex_unlock(&ft3658u_lock);
+}
+EXPORT_SYMBOL_GPL(ft3658u_panel_notify);
 
 static int edt_ft5x06_ts_probe(struct i2c_client *client)
 {
@@ -1289,6 +1504,19 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	edt_ft5x06_ts_get_defaults(&client->dev, tsdata);
 	edt_ft5x06_ts_get_parameters(tsdata);
 
+	/* Ensure FT3658U/FocalTech exits factory mode (0x40) into work mode (0x00). */
+	if (tsdata->version == GENERIC_FT) {
+		unsigned int mode = 0;
+		int retry;
+
+		for (retry = 0; retry < 10; retry++) {
+			if (regmap_read(tsdata->regmap, 0x00, &mode) || mode == 0x00)
+				break;
+			regmap_write(tsdata->regmap, 0x00, 0x00);
+			msleep(30);
+		}
+	}
+
 	if (tsdata->reg_addr.reg_report_rate != NO_REGISTER &&
 	    !device_property_read_u32(&client->dev,
 				      "report-rate-hz", &report_rate)) {
@@ -1331,6 +1559,10 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 		return error;
 	}
 
+	error = input_register_device(input);
+	if (error)
+		return error;
+
 	irq_flags = irq_get_trigger_type(client->irq);
 	if (irq_flags == IRQF_TRIGGER_NONE)
 		irq_flags = IRQF_TRIGGER_FALLING;
@@ -1344,11 +1576,14 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 		return error;
 	}
 
-	error = input_register_device(input);
-	if (error)
-		return error;
-
 	edt_ft5x06_ts_prepare_debugfs(tsdata);
+
+	INIT_WORK(&tsdata->resume_work, ft3658u_resume_work);
+	if (tsdata->tdata_cmd == 0x01) {
+		mutex_lock(&ft3658u_lock);
+		ft3658u_tsdata = tsdata;
+		mutex_unlock(&ft3658u_lock);
+	}
 
 	dev_dbg(&client->dev,
 		"EDT FT5x06 initialized: IRQ %d, WAKE pin %d, Reset pin %d.\n",
@@ -1363,6 +1598,13 @@ static void edt_ft5x06_ts_remove(struct i2c_client *client)
 {
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 
+	if (tsdata->tdata_cmd == 0x01) {
+		mutex_lock(&ft3658u_lock);
+		if (ft3658u_tsdata == tsdata)
+			ft3658u_tsdata = NULL;
+		cancel_work_sync(&tsdata->resume_work);
+		mutex_unlock(&ft3658u_lock);
+	}
 	edt_ft5x06_ts_teardown_debugfs(tsdata);
 }
 
@@ -1375,6 +1617,15 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 
 	if (device_may_wakeup(dev))
 		return 0;
+
+	if (tsdata->tdata_cmd == 0x01) {
+		mutex_lock(&tsdata->mutex);
+		tsdata->pm_suspended = true;
+		mutex_unlock(&tsdata->mutex);
+		cancel_work_sync(&tsdata->resume_work);
+		edt_ft5x06_ft3658u_sleep(tsdata);
+		return 0;
+	}
 
 	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
 		return 0;
@@ -1417,6 +1668,15 @@ static int edt_ft5x06_ts_resume(struct device *dev)
 
 	if (device_may_wakeup(dev))
 		return 0;
+
+	if (tsdata->tdata_cmd == 0x01) {
+		mutex_lock(&tsdata->mutex);
+		tsdata->pm_suspended = false;
+		if (!tsdata->panel_off)
+			schedule_work(&tsdata->resume_work);
+		mutex_unlock(&tsdata->mutex);
+		return 0;
+	}
 
 	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
 		return 0;
