@@ -6,22 +6,30 @@
 
 #include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/cpu_pm.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_platform.h>
 #include <linux/percpu.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/seq_file.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/uaccess.h>
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
+#include <soc/qcom/cmd-db.h>
 #include <clocksource/arm_arch_timer.h>
 
 #define RPM_DYNAMIC_ADDR	0x14
@@ -707,14 +715,978 @@ static struct platform_driver qcom_stats = {
 	},
 };
 
+/* SM8250 display RSCC (disp_rsc@af20000) mode-2 sleep handoff */
+#define DISP_RSC_ID_OFF			0x0000
+#define DISP_RSC_SOLVER_CFG_OFF		0x0004
+#define DISP_RSC_PRNT_CHLD_CFG_OFF	0x000c
+#define DISP_RSC_PDC_SEQ_START_OFF	0x0020
+#define DISP_RSC_PDC_MATCH_LO_OFF	0x0024
+#define DISP_RSC_PDC_MATCH_HI_OFF	0x0028
+#define DISP_RSC_PDC_SLAVE_ID_OFF	0x002c
+#define DISP_RSC_ERR_IRQ_STAT_OFF	0x00d0
+#define DISP_RSC_SEQ_BUSY_OFF		0x0404
+#define DISP_RSC_SEQ_PC_OFF		0x0408
+#define DISP_RSC_TIMERS_CONS_OFF	0x0c00
+#define DISP_RSC_SOFT_WAKE_LO_OFF	0x0c04
+#define DISP_RSC_SOFT_WAKE_HI_OFF	0x0c08
+#define DISP_RSC_MAX_IDLE_DUR_OFF	0x0c0c
+#define DISP_RSC_SOLVER_OVR_CTRL_OFF	0x0c14
+#define DISP_RSC_SOLVER_OVR_MODE_OFF	0x0c18
+#define DISP_RSC_SOLVER_OVR_IDLE_OFF	0x0c1c
+#define DISP_RSC_SOLVER_MODES_EN_OFF	0x0c20
+#define DISP_RSC_SOLVER_STAT0_OFF	0x0c24
+#define DISP_RSC_SOLVER_STAT1_OFF	0x0c28
+#define DISP_RSC_SOLVER_STAT2_OFF	0x0c2c
+#define DISP_RSC_TCS_BASE_OFF		0x1c00
+#define DISP_RSC_TCS_STRIDE		672
+
+#define DISP_WRAP_CTRL_OFF		0x0000
+#define DISP_WRAP_OVR_CTRL_OFF		0x0004
+#define DISP_WRAP_PWR_CTRL_OFF		0x0024
+#define DISP_RSC_SEQ_BR_ADDR0_OFF	0x0410
+#define DISP_RSC_SEQ_BR_ADDR1_OFF	0x0414
+#define DISP_RSC_SEQ_BR_ADDR0_V3_OFF	0x04bc
+#define DISP_RSC_SEQ_BR_ADDR1_V3_OFF	0x04c0
+#define DISP_RSC_SEQ_BR_ADDR0_V2_OFF	0x0500
+#define DISP_RSC_SEQ_BR_ADDR1_V2_OFF	0x0504
+#define DISP_RSC_SEQ_MEM0_V3_OFF	0x0550
+#define DISP_RSC_SEQ_MEM0_OFF		0x0600
+#define DISP_RSC_MODE0_PARM0_OFF	0x0c30
+#define DISP_RSC_MODE0_PARM1_OFF	0x0c34
+#define DISP_RSC_MODE0_PARM2_OFF	0x0c38
+#define DISP_RSC_MODE0_PARM3_OFF	0x0c40
+#define DISP_RSC_MODE1_PARM0_OFF	0x0c4c
+#define DISP_RSC_MODE1_PARM1_OFF	0x0c50
+#define DISP_RSC_MODE1_PARM2_OFF	0x0c54
+#define DISP_RSC_MODE1_PARM3_OFF	0x0c5c
+#define DISP_RSC_MODE2_PARM0_OFF	0x0c68
+#define DISP_RSC_MODE2_PARM1_OFF	0x0c6c
+#define DISP_RSC_MODE2_PARM2_OFF	0x0c70
+#define DISP_RSC_MODE2_PARM3_OFF	0x0c78
+#define DISP_RSC_TIME_SLOT0_OFF		0x1000
+#define DISP_RSC_TIME_SLOT1_OFF		0x1004
+#define DISP_RSC_TIME_SLOT2_OFF		0x1008
+#define DISP_RSC_TIME_SLOT3_OFF		0x100c
+#define DISP_RSC_PRI_S0_P0_OFF		0x1080
+#define DISP_RSC_PRI_S1_P0_OFF		0x1100
+#define DISP_RSC_PRI_S1_P3_OFF		0x110c
+#define DISP_RSC_PRI_S2_P0_OFF		0x1180
+#define DISP_RSC_PRI_S2_P3_OFF		0x118c
+
+#define DISP_WRAP_STATIC_WAKE0_OFF	0x0008
+#define DISP_WRAP_MODE_THRESH_OFF	0x000c
+#define DISP_WRAP_OVR_CTRL2_OFF		0x0040
+#define DISP_WRAP_MODE_MIN_THRESH_OFF	0x0044
+#define DISP_WRAP_BW_IND_OFF		0x0048
+#define DISP_WRAP_QTMR_CNTACR0_OFF	0x1040
+#define DISP_WRAP_QTMR_CNTACR1_OFF	0x1044
+#define DISP_WRAP_QTMR_HW_SEL1_OFF	0x1fe0
+#define DISP_WRAP_QTMR_HW_SEL2_OFF	0x1ff0
+#define DISP_WRAP_F0_CVAL_LO_OFF	0x2020
+#define DISP_WRAP_F0_CVAL_HI_OFF	0x2024
+#define DISP_WRAP_F0_CTL_OFF		0x202c
+#define DISP_WRAP_F1_CVAL_LO_OFF	0x3020
+#define DISP_WRAP_F1_CVAL_HI_OFF	0x3024
+#define DISP_WRAP_F1_CTL_OFF		0x302c
+
+#define DISP_WRAP_PWR_CTRL_MODE2_BIT	BIT(12)
+#define DISP_RSC_MAX_CHECK_LOOPS	500
+#define DISP_RSC_MAX_MODE2_TRY		3
+
+struct qcom_disp_rsc_diag {
+	struct device *dev;
+	struct platform_device *mdss_pdev;
+	struct device *gdsc_dev;
+	void __iomem *drv_base;
+	size_t drv_size;
+	void __iomem *wrap_base;
+	size_t wrap_size;
+	struct clk_bulk_data *clks;
+	int num_clks;
+	struct clk_bulk_data *mdss_clks;
+	int num_mdss_clks;
+	struct mutex lock;
+	struct dentry *dbg_dir;
+	bool auto_s2idle;
+	bool clear_disp_bcm;
+	bool hw_inited;
+	bool in_mode2;
+	u32 enter_cnt;
+	u32 exit_cnt;
+	u32 last_pwr_ctrl_pre_put;
+	u32 last_pwr_ctrl_post_put;
+	u32 last_seq_pc;
+	int last_rc;
+};
+
+static bool disp_rsc_write32(void __iomem *base, size_t size, u32 off, u32 val)
+{
+	if (!base || off + sizeof(u32) > size)
+		return false;
+	writel_relaxed(val, base + off);
+	return true;
+}
+
+static bool disp_rsc_read32(void __iomem *base, size_t size, u32 off, u32 *val)
+{
+	if (!base || off + sizeof(u32) > size)
+		return false;
+	*val = readl_relaxed(base + off);
+	return true;
+}
+
+static void disp_rsc_print_reg(struct seq_file *s, void __iomem *base,
+			       size_t size, u32 off, const char *name)
+{
+	u32 v;
+
+	if (disp_rsc_read32(base, size, off, &v))
+		seq_printf(s, "%-18s: 0x%08x\n", name, v);
+}
+
+static int qcom_disp_rsc_diag_show(struct seq_file *s, void *unused)
+{
+	struct qcom_disp_rsc_diag *diag = s->private;
+	u32 id = 0, solver_cfg = 0, prnt_cfg = 0;
+	u32 major, minor, max_tcs, ncpt, tcs_cnt, cmd_cnt;
+	u32 cmd_stride, off_wfc, off_ctl, off_sts, off_en;
+	u32 off_msgid, off_addr, off_data, off_csts;
+	u32 t, c;
+	int ret;
+
+	mutex_lock(&diag->lock);
+
+	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	if (ret) {
+		mutex_unlock(&diag->lock);
+		return ret;
+	}
+
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_ID_OFF, &id);
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_CFG_OFF, &solver_cfg);
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_PRNT_CHLD_CFG_OFF, &prnt_cfg);
+
+	major = (id >> 16) & 0xff;
+	minor = (id >> 8) & 0xff;
+	max_tcs = prnt_cfg & 0x3f;
+	ncpt = (prnt_cfg >> 27) & 0x1f;
+
+	seq_printf(s, "RSC_DRV_ID        : 0x%08x (ver=%u.%u)\n", id, major, minor);
+	seq_printf(s, "DRV_SOLVER_CONFIG : 0x%08x (hw_solver=%u)\n",
+		   solver_cfg, (solver_cfg >> 24) & 1);
+	seq_printf(s, "PRNT_CHLD_CONFIG  : 0x%08x (max_tcs=%u ncpt=%u)\n",
+		   prnt_cfg, max_tcs, ncpt);
+
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_PDC_SEQ_START_OFF, "PDC_SEQ_START");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_PDC_MATCH_LO_OFF, "PDC_MATCH_LO");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_PDC_MATCH_HI_OFF, "PDC_MATCH_HI");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_PDC_SLAVE_ID_OFF, "PDC_SLAVE_ID");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_ERR_IRQ_STAT_OFF, "ERR_IRQ_STATUS");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SEQ_BUSY_OFF, "SEQ_BUSY");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SEQ_PC_OFF, "SEQ_PC");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_TIMERS_CONS_OFF, "TIMERS_CONSIDERED");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOFT_WAKE_LO_OFF, "SOFT_WAKEUP_LO");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOFT_WAKE_HI_OFF, "SOFT_WAKEUP_HI");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_MAX_IDLE_DUR_OFF, "MAX_IDLE_DURATION");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_OVR_CTRL_OFF, "SOLVER_OVR_CTRL");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_OVR_MODE_OFF, "SOLVER_OVR_MODE");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_OVR_IDLE_OFF, "SOLVER_OVR_IDLE");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_MODES_EN_OFF, "SOLVER_MODES_EN");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_STAT0_OFF, "SOLVER_STATUS0");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_STAT1_OFF, "SOLVER_STATUS1");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_STAT2_OFF, "SOLVER_STATUS2");
+
+	if (diag->wrap_base) {
+		seq_puts(s, "Wrapper (0xaf30000):\n");
+		disp_rsc_print_reg(s, diag->wrap_base, diag->wrap_size, DISP_WRAP_CTRL_OFF, "  WRAPPER_CTRL");
+		disp_rsc_print_reg(s, diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, "  WRAPPER_OVR_CTRL");
+		disp_rsc_print_reg(s, diag->wrap_base, diag->wrap_size, DISP_WRAP_PWR_CTRL_OFF, "  WRAPPER_PWR_CTRL");
+		disp_rsc_print_reg(s, diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL2_OFF, "  WRAPPER_OVR_CTRL2");
+		disp_rsc_print_reg(s, diag->wrap_base, diag->wrap_size, DISP_WRAP_BW_IND_OFF, "  WRAPPER_BW_IND");
+	}
+
+	if (major >= 3) {
+		cmd_stride = 24;
+		off_wfc = 0x20;
+		off_ctl = 0x24;
+		off_sts = 0x28;
+		off_en = 0x2c;
+		off_msgid = 0x34;
+		off_addr = 0x38;
+		off_data = 0x3c;
+		off_csts = 0x40;
+	} else {
+		cmd_stride = 20;
+		off_wfc = 0x10;
+		off_ctl = 0x14;
+		off_sts = 0x18;
+		off_en = 0x1c;
+		off_msgid = 0x30;
+		off_addr = 0x34;
+		off_data = 0x38;
+		off_csts = 0x3c;
+	}
+
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_TCS_BASE_OFF + 0x00, "TCS_IRQ_ENABLE");
+	disp_rsc_print_reg(s, diag->drv_base, diag->drv_size, DISP_RSC_TCS_BASE_OFF + 0x04, "TCS_IRQ_STATUS");
+
+	tcs_cnt = min_t(u32, max_tcs, 4);
+	cmd_cnt = min_t(u32, ncpt, 16);
+	for (t = 0; t < tcs_cnt; t++) {
+		u32 base = DISP_RSC_TCS_BASE_OFF + t * DISP_RSC_TCS_STRIDE;
+		u32 wfc = 0, ctl = 0, sts = 0, en = 0;
+
+		disp_rsc_read32(diag->drv_base, diag->drv_size, base + off_wfc, &wfc);
+		disp_rsc_read32(diag->drv_base, diag->drv_size, base + off_ctl, &ctl);
+		disp_rsc_read32(diag->drv_base, diag->drv_size, base + off_sts, &sts);
+		disp_rsc_read32(diag->drv_base, diag->drv_size, base + off_en, &en);
+		seq_printf(s, "TCS[%u]: ctl=0x%08x sts=0x%08x en=0x%08x wfc=0x%08x\n",
+			   t, ctl, sts, en, wfc);
+
+		for (c = 0; c < cmd_cnt; c++) {
+			u32 cbase = base + c * cmd_stride;
+			u32 msgid = 0, addr = 0, data = 0, csts = 0;
+
+			disp_rsc_read32(diag->drv_base, diag->drv_size, cbase + off_msgid, &msgid);
+			disp_rsc_read32(diag->drv_base, diag->drv_size, cbase + off_addr, &addr);
+			disp_rsc_read32(diag->drv_base, diag->drv_size, cbase + off_data, &data);
+			disp_rsc_read32(diag->drv_base, diag->drv_size, cbase + off_csts, &csts);
+			if ((en & BIT(c)) || addr || data || msgid)
+				seq_printf(s, "  cmd[%2u]: en=%d msgid=0x%08x addr=0x%08x data=0x%08x sts=0x%08x\n",
+					   c, !!(en & BIT(c)), msgid, addr, data, csts);
+		}
+	}
+
+	clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+	mutex_unlock(&diag->lock);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(qcom_disp_rsc_diag);
+
+static int disp_rsc_hw_init_v3(struct qcom_disp_rsc_diag *diag)
+{
+	u32 id = 0, br0, br1, seq_off, param1;
+	void __iomem *d = diag->drv_base;
+	void __iomem *w = diag->wrap_base;
+	size_t ds = diag->drv_size, ws = diag->wrap_size;
+
+	if (!d || !w || ws < DISP_WRAP_F1_CTL_OFF + sizeof(u32))
+		return -ENODEV;
+
+	disp_rsc_read32(d, ds, DISP_RSC_ID_OFF, &id);
+
+	/* 1. QTimer + Wrapper init (5.15 sde_rsc_hw_v3.c) */
+	disp_rsc_write32(w, ws, DISP_WRAP_QTMR_HW_SEL1_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_QTMR_HW_SEL2_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_QTMR_CNTACR0_OFF, 0x1);
+	disp_rsc_write32(w, ws, DISP_WRAP_QTMR_CNTACR1_OFF, 0x1);
+	disp_rsc_write32(w, ws, DISP_WRAP_F0_CVAL_LO_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_F0_CVAL_HI_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_F1_CVAL_LO_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_F1_CVAL_HI_OFF, 0xffffffff);
+	disp_rsc_write32(w, ws, DISP_WRAP_F0_CTL_OFF, 0x1);
+	disp_rsc_write32(w, ws, DISP_WRAP_F1_CTL_OFF, 0x1);
+	disp_rsc_write32(w, ws, DISP_WRAP_STATIC_WAKE0_OFF, 291889);
+	disp_rsc_write32(w, ws, DISP_WRAP_MODE_THRESH_OFF, 17886);
+	disp_rsc_write32(w, ws, DISP_WRAP_OVR_CTRL_OFF, BIT(8));
+	disp_rsc_write32(w, ws, DISP_WRAP_MODE_MIN_THRESH_OFF, 64);
+
+	/* 2. Sequencer memory init */
+	br0 = DISP_RSC_SEQ_BR_ADDR0_OFF;
+	br1 = DISP_RSC_SEQ_BR_ADDR1_OFF;
+	seq_off = DISP_RSC_SEQ_MEM0_OFF;
+	if (id >= 0x00030000) {
+		br0 = DISP_RSC_SEQ_BR_ADDR0_V3_OFF;
+		br1 = DISP_RSC_SEQ_BR_ADDR1_V3_OFF;
+		seq_off = DISP_RSC_SEQ_MEM0_V3_OFF;
+	} else if (id >= 0x00020005 || id == 0x00010900) {
+		br0 = DISP_RSC_SEQ_BR_ADDR0_V2_OFF;
+		br1 = DISP_RSC_SEQ_BR_ADDR1_V2_OFF;
+	}
+
+	disp_rsc_write32(d, ds, seq_off + 0x00, 0xff399ebe);
+	disp_rsc_write32(d, ds, seq_off + 0x04, 0x20209ebe);
+	disp_rsc_write32(d, ds, seq_off + 0x08, 0x20202020);
+	disp_rsc_write32(d, ds, seq_off + 0x0c, 0xe0389ebe);
+	disp_rsc_write32(d, ds, seq_off + 0x10, 0x9ebeff39);
+	disp_rsc_write32(d, ds, seq_off + 0x14, 0x20202020);
+	disp_rsc_write32(d, ds, seq_off + 0x18, 0xf9b9baa0);
+	disp_rsc_write32(d, ds, seq_off + 0x1c, 0x999afebd);
+	disp_rsc_write32(d, ds, seq_off + 0x20, 0x81e1a138);
+	disp_rsc_write32(d, ds, seq_off + 0x24, 0xe2a2e0ac);
+	disp_rsc_write32(d, ds, seq_off + 0x28, 0xfd9d3982);
+	disp_rsc_write32(d, ds, seq_off + 0x2c, 0x2020208c);
+	disp_rsc_write32(d, ds, seq_off + 0x30, 0x20202020);
+	disp_rsc_write32(d, ds, seq_off + 0x34, 0x01a6fcbc);
+	disp_rsc_write32(d, ds, seq_off + 0x38, 0x20209ce6);
+	disp_rsc_write32(d, ds, seq_off + 0x3c, 0x01a7fcbc);
+	disp_rsc_write32(d, ds, seq_off + 0x40, 0x00209ce7);
+	disp_rsc_write32(d, ds, br0, 0x34);
+	disp_rsc_write32(d, ds, br1, 0x3c);
+	disp_rsc_write32(d, ds, DISP_RSC_SOLVER_OVR_CTRL_OFF, 0x0);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE0_PARM0_OFF, 0x0);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE1_PARM0_OFF, 0xc);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE2_PARM0_OFF, 0x18);
+
+	/* 3. Solver + PDC init */
+	param1 = (id >= 0x00030000) ? 0xc0000001 : 0x80000000;
+	disp_rsc_write32(d, ds, DISP_RSC_SOFT_WAKE_LO_OFF, 0xffffffff);
+	disp_rsc_write32(d, ds, DISP_RSC_SOFT_WAKE_HI_OFF, 0xffffffff);
+	disp_rsc_write32(d, ds, DISP_RSC_MAX_IDLE_DUR_OFF, 0xefffffff);
+	disp_rsc_write32(d, ds, DISP_RSC_TIME_SLOT0_OFF, 0x0);
+	disp_rsc_write32(d, ds, DISP_RSC_TIME_SLOT1_OFF, 17886);
+	disp_rsc_write32(d, ds, DISP_RSC_TIME_SLOT2_OFF, 19230769);
+	disp_rsc_write32(d, ds, DISP_RSC_TIME_SLOT3_OFF, 0xffffffff);
+	disp_rsc_write32(d, ds, DISP_RSC_SOLVER_MODES_EN_OFF, 0x7);
+	disp_rsc_write32(d, ds, DISP_RSC_PRI_S0_P0_OFF, 0x0);
+	disp_rsc_write32(d, ds, DISP_RSC_PRI_S1_P0_OFF, 0x1);
+	disp_rsc_write32(d, ds, DISP_RSC_PRI_S1_P3_OFF, 0x1);
+	disp_rsc_write32(d, ds, DISP_RSC_PRI_S2_P0_OFF, 0x2);
+	disp_rsc_write32(d, ds, DISP_RSC_PRI_S2_P3_OFF, 0x2);
+	disp_rsc_write32(d, ds, DISP_RSC_SOLVER_OVR_MODE_OFF, 0x0);
+	disp_rsc_write32(d, ds, DISP_RSC_TIMERS_CONS_OFF, 0x1);
+	disp_rsc_write32(d, ds, DISP_RSC_SOLVER_OVR_IDLE_OFF, 0x01000010);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE0_PARM1_OFF, param1);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE0_PARM2_OFF, 1);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE0_PARM3_OFF, 20);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE1_PARM1_OFF, param1);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE1_PARM2_OFF, 2);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE1_PARM3_OFF, 20);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE2_PARM1_OFF, param1);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE2_PARM2_OFF, 0);
+	disp_rsc_write32(d, ds, DISP_RSC_MODE2_PARM3_OFF, 20);
+	disp_rsc_write32(d, ds, DISP_RSC_PDC_SEQ_START_OFF, 0x4520);
+	disp_rsc_write32(d, ds, DISP_RSC_PDC_MATCH_LO_OFF, 0x4510);
+	disp_rsc_write32(d, ds, DISP_RSC_PDC_MATCH_HI_OFF, 0x4514);
+	disp_rsc_write32(d, ds, DISP_RSC_PDC_SLAVE_ID_OFF, 0x1);
+	wmb();
+
+	diag->hw_inited = true;
+	dev_info(diag->dev, "disp_rsc_diag: v3 hw init done (id=0x%08x br0=0x%x seq=0x%x)\n",
+		 id, br0, seq_off);
+	return 0;
+}
+
+static void disp_rsc_reset_mode_0_1(struct qcom_disp_rsc_diag *diag)
+{
+	u32 seq_busy = 0, cur_mode = 0;
+
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SEQ_BUSY_OFF, &seq_busy);
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_STAT2_OFF, &cur_mode);
+	if (seq_busy && (cur_mode == 0 || cur_mode == 1)) {
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_HI_OFF, 0xffffff);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_LO_OFF, 0xffffffff);
+		wmb();
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_HI_OFF, 0);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_LO_OFF, 0);
+		wmb();
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_HI_OFF, 0xffffff);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_LO_OFF, 0xffffffff);
+		wmb();
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_HI_OFF, 0);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_LO_OFF, 0);
+		wmb();
+	}
+}
+
+static int disp_rsc_mode2_exit_raw(struct qcom_disp_rsc_diag *diag)
+{
+	u32 reg = 0;
+	int count, rc = -EBUSY;
+
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, &reg);
+	reg &= ~(BIT(8) | BIT(0));
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, reg);
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_LO_OFF, 0x0);
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F1_CVAL_HI_OFF, 0x0);
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_CTRL_OFF, &reg);
+	reg &= ~BIT(3);
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_CTRL_OFF, reg);
+	wmb();
+
+	for (count = DISP_RSC_MAX_CHECK_LOOPS; count > 0; count--) {
+		disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_PWR_CTRL_OFF, &reg);
+		if (!(reg & DISP_WRAP_PWR_CTRL_MODE2_BIT)) {
+			rc = 0;
+			break;
+		}
+		usleep_range(10, 100);
+	}
+
+	disp_rsc_write32(diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_MODES_EN_OFF, 0x3);
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, &reg);
+	reg &= ~(BIT(0) | BIT(8));
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, reg);
+	wmb();
+
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_PWR_CTRL_OFF,
+			&diag->last_pwr_ctrl_post_put);
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SEQ_PC_OFF,
+			&diag->last_seq_pc);
+	return rc;
+}
+
+static int disp_rsc_mode2_enter_raw(struct qcom_disp_rsc_diag *diag)
+{
+	u32 reg = 0;
+	int i, count, rc = -EBUSY;
+
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL2_OFF, &reg);
+	reg &= ~(BIT(0) | BIT(1) | BIT(2));
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL2_OFF, reg);
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, &reg);
+	reg &= ~(BIT(0) | BIT(8));
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, reg);
+	wmb();
+	reg |= BIT(8);
+	disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, reg);
+	wmb();
+
+	disp_rsc_write32(diag->drv_base, diag->drv_size, DISP_RSC_SOLVER_MODES_EN_OFF, 0x7);
+
+	for (i = 0; i <= DISP_RSC_MAX_MODE2_TRY; i++) {
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_HI_OFF, 0xffffffff);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_F0_CVAL_LO_OFF, 0xffffffff);
+		disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_CTRL_OFF, &reg);
+		reg |= BIT(3) | BIT(0);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_CTRL_OFF, reg);
+		disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL2_OFF, &reg);
+		reg &= ~BIT(3);
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL2_OFF, reg);
+		wmb();
+
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, BIT(0) | BIT(1));
+		wmb();
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, BIT(0) | BIT(9));
+		wmb();
+
+		rc = -EBUSY;
+		for (count = DISP_RSC_MAX_CHECK_LOOPS; count > 0; count--) {
+			disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_PWR_CTRL_OFF, &reg);
+			if (reg & DISP_WRAP_PWR_CTRL_MODE2_BIT) {
+				rc = 0;
+				break;
+			}
+			usleep_range(50, 100);
+		}
+		if (!rc)
+			break;
+
+		disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SEQ_PC_OFF, &diag->last_seq_pc);
+		dev_warn(diag->dev, "disp_rsc_diag: mode2 try %d failed (pc=0x%x pwr_ctrl=0x%x)\n",
+			 i, diag->last_seq_pc, reg);
+		if (i != DISP_RSC_MAX_MODE2_TRY)
+			disp_rsc_reset_mode_0_1(diag);
+	}
+
+	disp_rsc_read32(diag->wrap_base, diag->wrap_size, DISP_WRAP_PWR_CTRL_OFF,
+			&diag->last_pwr_ctrl_pre_put);
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_SEQ_PC_OFF,
+			&diag->last_seq_pc);
+
+	if (!rc) {
+		disp_rsc_write32(diag->wrap_base, diag->wrap_size, DISP_WRAP_OVR_CTRL_OFF, BIT(0) | BIT(8));
+		wmb();
+	} else {
+		disp_rsc_mode2_exit_raw(diag);
+	}
+	return rc;
+}
+
+struct disp_rsc_bcm_zero {
+	const char *name;
+	u32 data;
+};
+
+static const struct disp_rsc_bcm_zero disp_rsc_bcm_zeros[] = {
+	{ "MC0", 0x40000000U }, /* VCD 0 commit */
+	{ "SH0", 0x40000000U }, /* VCD 1 commit */
+	{ "MM0", 0x00000000U }, /* VCD 4 */
+	{ "MM1", 0x00000000U }, /* VCD 4 */
+	{ "MM2", 0x40000000U }, /* VCD 4 commit */
+	{ "ALC", 0x40000000U }, /* VCD 10 commit */
+	{ "ACV", 0x40000000U }, /* VCD 11 commit */
+};
+
+static void disp_rsc_tcs_offsets(struct qcom_disp_rsc_diag *diag,
+				 u32 *cmd_stride, u32 *off_wfc, u32 *off_ctl,
+				 u32 *off_sts, u32 *off_en, u32 *off_msgid,
+				 u32 *off_addr, u32 *off_data, u32 *off_csts)
+{
+	u32 id = 0, major;
+
+	disp_rsc_read32(diag->drv_base, diag->drv_size, DISP_RSC_ID_OFF, &id);
+	major = (id >> 16) & 0xff;
+	if (major >= 3) {
+		*cmd_stride = 24;
+		*off_wfc = 0x20;
+		*off_ctl = 0x24;
+		*off_sts = 0x28;
+		*off_en = 0x2c;
+		*off_msgid = 0x34;
+		*off_addr = 0x38;
+		*off_data = 0x3c;
+		*off_csts = 0x40;
+	} else {
+		*cmd_stride = 20;
+		*off_wfc = 0x10;
+		*off_ctl = 0x14;
+		*off_sts = 0x18;
+		*off_en = 0x1c;
+		*off_msgid = 0x30;
+		*off_addr = 0x34;
+		*off_data = 0x38;
+		*off_csts = 0x3c;
+	}
+}
+
+static int disp_rsc_program_sleep_tcs_zeros(struct qcom_disp_rsc_diag *diag,
+					    bool enable)
+{
+	u32 cmd_stride, off_wfc, off_ctl, off_sts, off_en;
+	u32 off_msgid, off_addr, off_data, off_csts;
+	u32 base = DISP_RSC_TCS_BASE_OFF; /* TCS[0] = SLEEP_TCS */
+	u32 sts = 0, en_mask = 0;
+	unsigned int i, n = 0;
+	int loops;
+
+	if (!diag->drv_base)
+		return -ENODEV;
+
+	disp_rsc_tcs_offsets(diag, &cmd_stride, &off_wfc, &off_ctl, &off_sts,
+			     &off_en, &off_msgid, &off_addr, &off_data,
+			     &off_csts);
+
+	for (loops = 200; loops > 0; loops--) {
+		disp_rsc_read32(diag->drv_base, diag->drv_size, base + off_sts, &sts);
+		if (sts & BIT(0))
+			break;
+		udelay(5);
+	}
+	if (!(sts & BIT(0))) {
+		dev_warn(diag->dev, "disp_rsc_diag: TCS[0] busy (sts=0x%08x)\n", sts);
+		return -EBUSY;
+	}
+
+	disp_rsc_write32(diag->drv_base, diag->drv_size, base + off_en, 0);
+	disp_rsc_write32(diag->drv_base, diag->drv_size, base + off_wfc, 0);
+	disp_rsc_write32(diag->drv_base, diag->drv_size, base + off_ctl, 0);
+	wmb();
+
+	if (!enable)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(disp_rsc_bcm_zeros); i++) {
+		u32 addr = cmd_db_read_addr(disp_rsc_bcm_zeros[i].name);
+		u32 cbase;
+
+		if (!addr) {
+			dev_warn(diag->dev, "disp_rsc_diag: missing cmd-db addr for %s\n",
+				 disp_rsc_bcm_zeros[i].name);
+			continue;
+		}
+		cbase = base + n * cmd_stride;
+		/* CMD_MSGID_WRITE (BIT(16)) | CMD_MSGID_LEN (8); sleep TCS has no RESP_REQ */
+		disp_rsc_write32(diag->drv_base, diag->drv_size, cbase + off_msgid, 0x00010008U);
+		disp_rsc_write32(diag->drv_base, diag->drv_size, cbase + off_addr, addr);
+		disp_rsc_write32(diag->drv_base, diag->drv_size, cbase + off_data,
+				 disp_rsc_bcm_zeros[i].data);
+		en_mask |= BIT(n);
+		n++;
+	}
+
+	wmb();
+	disp_rsc_write32(diag->drv_base, diag->drv_size, base + off_wfc, 0);
+	disp_rsc_write32(diag->drv_base, diag->drv_size, base + off_en, en_mask);
+	wmb();
+	dev_dbg(diag->dev, "disp_rsc: sleep TCS[0] programmed n=%u en=0x%x\n",
+		n, en_mask);
+	return 0;
+}
+
+static int disp_rsc_enter_mode2_locked(struct qcom_disp_rsc_diag *diag,
+				       const char *tag)
+{
+	int ret;
+
+	if (diag->in_mode2)
+		return 0;
+
+	ret = pm_runtime_resume_and_get(diag->gdsc_dev);
+	if (ret) {
+		diag->last_rc = ret;
+		dev_warn(diag->dev, "disp_rsc_diag: %s gdsc_dev resume failed: %d\n",
+			 tag, ret);
+		return ret;
+	}
+
+	ret = clk_bulk_prepare_enable(diag->num_mdss_clks, diag->mdss_clks);
+	if (ret) {
+		pm_runtime_put_sync(diag->gdsc_dev);
+		diag->last_rc = ret;
+		dev_warn(diag->dev, "disp_rsc_diag: %s mdss clk enable failed: %d\n",
+			 tag, ret);
+		return ret;
+	}
+
+	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	if (ret) {
+		clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
+		pm_runtime_put_sync(diag->gdsc_dev);
+		diag->last_rc = ret;
+		dev_warn(diag->dev, "disp_rsc_diag: %s clk enable failed: %d\n",
+			 tag, ret);
+		return ret;
+	}
+
+	if (!diag->hw_inited)
+		ret = disp_rsc_hw_init_v3(diag);
+	if (!ret)
+		ret = disp_rsc_program_sleep_tcs_zeros(diag,
+						       READ_ONCE(diag->clear_disp_bcm));
+	if (!ret)
+		ret = disp_rsc_mode2_enter_raw(diag);
+
+	clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+	clk_bulk_disable_unprepare(diag->num_mdss_clks, diag->mdss_clks);
+	pm_runtime_put_sync(diag->gdsc_dev);
+	diag->last_pwr_ctrl_post_put = 0;
+
+	if (!ret) {
+		diag->in_mode2 = true;
+		diag->enter_cnt++;
+	}
+	diag->last_rc = ret;
+	dev_dbg(diag->dev,
+		"disp_rsc: %s rc=%d pwr_pre=0x%08x pwr_post=0x%08x pc=0x%x cnt=%u\n",
+		 tag, ret, diag->last_pwr_ctrl_pre_put,
+		 diag->last_pwr_ctrl_post_put, diag->last_seq_pc,
+		 diag->enter_cnt);
+	return ret;
+}
+
+static int disp_rsc_exit_mode2_locked(struct qcom_disp_rsc_diag *diag,
+				      const char *tag)
+{
+	int ret;
+
+	ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+	if (!ret) {
+		ret = disp_rsc_mode2_exit_raw(diag);
+		clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+	}
+	if (ret && !pm_runtime_resume_and_get(diag->gdsc_dev)) {
+		if (!clk_bulk_prepare_enable(diag->num_clks, diag->clks)) {
+			ret = disp_rsc_mode2_exit_raw(diag);
+			clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+		}
+		pm_runtime_put_sync(diag->gdsc_dev);
+	}
+
+	if (!ret) {
+		diag->in_mode2 = false;
+		diag->exit_cnt++;
+	}
+	diag->last_rc = ret;
+	dev_dbg(diag->dev,
+		"disp_rsc: %s rc=%d pwr_post=0x%08x pc=0x%x in_mode2=%d cnt=%u\n",
+		 tag, ret, diag->last_pwr_ctrl_post_put, diag->last_seq_pc,
+		 diag->in_mode2 ? 1 : 0, diag->exit_cnt);
+	return ret;
+}
+
+static int qcom_disp_rsc_mode2_show(struct seq_file *s, void *unused)
+{
+	struct qcom_disp_rsc_diag *diag = s->private;
+
+	mutex_lock(&diag->lock);
+	seq_printf(s, "auto_s2idle=%d hw_inited=%d in_mode2=%d mdss_suspended=%d enter_cnt=%u exit_cnt=%u last_rc=%d pwr_ctrl_pre=0x%08x pwr_ctrl_post=0x%08x seq_pc=0x%08x\n",
+		   diag->auto_s2idle ? 1 : 0, diag->hw_inited ? 1 : 0,
+		   diag->in_mode2 ? 1 : 0,
+		   pm_runtime_suspended(&diag->mdss_pdev->dev) ? 1 : 0,
+		   diag->enter_cnt, diag->exit_cnt, diag->last_rc,
+		   diag->last_pwr_ctrl_pre_put, diag->last_pwr_ctrl_post_put,
+		   diag->last_seq_pc);
+	mutex_unlock(&diag->lock);
+	return 0;
+}
+
+static int qcom_disp_rsc_mode2_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, qcom_disp_rsc_mode2_show, inode->i_private);
+}
+
+static ssize_t qcom_disp_rsc_mode2_write(struct file *file,
+					 const char __user *ubuf,
+					 size_t count, loff_t *ppos)
+{
+	struct seq_file *sf = file->private_data;
+	struct qcom_disp_rsc_diag *diag = sf->private;
+	char cmd[32];
+	size_t len = min(count, sizeof(cmd) - 1);
+	int ret = 0;
+
+	if (copy_from_user(cmd, ubuf, len))
+		return -EFAULT;
+	cmd[len] = '\0';
+	strim(cmd);
+
+	mutex_lock(&diag->lock);
+	if (!strcmp(cmd, "init")) {
+		ret = clk_bulk_prepare_enable(diag->num_clks, diag->clks);
+		if (!ret) {
+			ret = disp_rsc_hw_init_v3(diag);
+			clk_bulk_disable_unprepare(diag->num_clks, diag->clks);
+		}
+		diag->last_rc = ret;
+	} else if (!strcmp(cmd, "enter")) {
+		if (!pm_runtime_suspended(&diag->mdss_pdev->dev)) {
+			ret = -EBUSY;
+			diag->last_rc = ret;
+			goto out_unlock;
+		}
+		ret = disp_rsc_enter_mode2_locked(diag, "manual_enter");
+	} else if (!strcmp(cmd, "exit")) {
+		ret = disp_rsc_exit_mode2_locked(diag, "manual_exit");
+	} else {
+		ret = -EINVAL;
+	}
+
+out_unlock:
+	mutex_unlock(&diag->lock);
+	return ret ? ret : count;
+}
+
+static const struct file_operations qcom_disp_rsc_mode2_fops = {
+	.open = qcom_disp_rsc_mode2_open,
+	.read = seq_read,
+	.write = qcom_disp_rsc_mode2_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static int qcom_disp_rsc_diag_suspend_late(struct device *dev)
+{
+	struct qcom_disp_rsc_diag *diag = dev_get_drvdata(dev);
+
+	if (!diag || !READ_ONCE(diag->auto_s2idle))
+		return 0;
+
+	mutex_lock(&diag->lock);
+	disp_rsc_enter_mode2_locked(diag, "suspend_late");
+	mutex_unlock(&diag->lock);
+	return 0;
+}
+
+static int qcom_disp_rsc_diag_resume_early(struct device *dev)
+{
+	struct qcom_disp_rsc_diag *diag = dev_get_drvdata(dev);
+
+	if (!diag)
+		return 0;
+
+	mutex_lock(&diag->lock);
+	if (diag->in_mode2)
+		disp_rsc_exit_mode2_locked(diag, "resume_early");
+	mutex_unlock(&diag->lock);
+	return 0;
+}
+
+static const struct dev_pm_ops qcom_disp_rsc_diag_pm_ops = {
+	.suspend_late = qcom_disp_rsc_diag_suspend_late,
+	.resume_early = qcom_disp_rsc_diag_resume_early,
+};
+
+static void qcom_disp_rsc_put_mdss(void *data)
+{
+	put_device(data);
+}
+
+static void qcom_disp_rsc_detach_gdsc(void *data)
+{
+	dev_pm_domain_detach(data, true);
+}
+
+static void qcom_disp_rsc_del_link(void *data)
+{
+	device_link_del(data);
+}
+
+static int qcom_disp_rsc_diag_probe(struct platform_device *pdev)
+{
+	struct qcom_disp_rsc_diag *diag;
+	struct device_node *mdss_np;
+	struct platform_device *mdss_pdev;
+	struct device_link *link;
+	struct resource *res;
+	int ret;
+
+	mdss_np = of_parse_phandle(pdev->dev.of_node, "qcom,mdss", 0);
+	if (!mdss_np)
+		return -ENODEV;
+
+	mdss_pdev = of_find_device_by_node(mdss_np);
+	of_node_put(mdss_np);
+	if (!mdss_pdev)
+		return -EPROBE_DEFER;
+
+	ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_put_mdss,
+				       &mdss_pdev->dev);
+	if (ret)
+		return ret;
+
+	if (!pm_runtime_enabled(&mdss_pdev->dev))
+		return -EPROBE_DEFER;
+
+	diag = devm_kzalloc(&pdev->dev, sizeof(*diag), GFP_KERNEL);
+	if (!diag)
+		return -ENOMEM;
+
+	diag->dev = &pdev->dev;
+	diag->mdss_pdev = mdss_pdev;
+	mutex_init(&diag->lock);
+
+	diag->gdsc_dev = dev_pm_domain_attach_by_name(&pdev->dev, "mdss");
+	if (IS_ERR_OR_NULL(diag->gdsc_dev))
+		return dev_err_probe(&pdev->dev,
+				     diag->gdsc_dev ? PTR_ERR(diag->gdsc_dev) : -ENODEV,
+				     "failed to attach mdss_gdsc power domain\n");
+
+	ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_detach_gdsc,
+				       diag->gdsc_dev);
+	if (ret)
+		return ret;
+
+	link = device_link_add(&pdev->dev, diag->gdsc_dev, DL_FLAG_STATELESS);
+	if (!link)
+		return -ENODEV;
+	ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_del_link, link);
+	if (ret)
+		return ret;
+
+	link = device_link_add(&pdev->dev, &mdss_pdev->dev, DL_FLAG_STATELESS);
+	if (!link)
+		return -ENODEV;
+	ret = devm_add_action_or_reset(&pdev->dev, qcom_disp_rsc_del_link, link);
+	if (ret)
+		return ret;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "drv");
+	if (!res)
+		return -ENODEV;
+	diag->drv_base = devm_ioremap_resource(&pdev->dev, res);
+	if (IS_ERR(diag->drv_base))
+		return PTR_ERR(diag->drv_base);
+	diag->drv_size = resource_size(res);
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "wrapper");
+	if (res) {
+		diag->wrap_base = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(diag->wrap_base))
+			return PTR_ERR(diag->wrap_base);
+		diag->wrap_size = resource_size(res);
+	}
+
+	{
+		static const char * const rscc_names[] = {
+			"gdsc_clk", "iface_clk", "vsync_clk",
+		};
+		static const char * const mdss_names[] = {
+			"mdss_ahb", "mdss_mdp", "disp_hf_axi", "disp_sf_axi",
+		};
+		int i;
+
+		diag->num_clks = ARRAY_SIZE(rscc_names);
+		diag->clks = devm_kcalloc(&pdev->dev, diag->num_clks,
+					  sizeof(*diag->clks), GFP_KERNEL);
+		if (!diag->clks)
+			return -ENOMEM;
+		for (i = 0; i < diag->num_clks; i++)
+			diag->clks[i].id = rscc_names[i];
+		ret = devm_clk_bulk_get(&pdev->dev, diag->num_clks, diag->clks);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "failed to get disp_rsc diag clocks\n");
+
+		diag->num_mdss_clks = ARRAY_SIZE(mdss_names);
+		diag->mdss_clks = devm_kcalloc(&pdev->dev, diag->num_mdss_clks,
+					       sizeof(*diag->mdss_clks), GFP_KERNEL);
+		if (!diag->mdss_clks)
+			return -ENOMEM;
+		for (i = 0; i < diag->num_mdss_clks; i++)
+			diag->mdss_clks[i].id = mdss_names[i];
+		ret = devm_clk_bulk_get(&pdev->dev, diag->num_mdss_clks,
+					diag->mdss_clks);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "failed to get disp_rsc mdss handshake clocks\n");
+	}
+
+	diag->dbg_dir = debugfs_create_dir("disp_rsc_diag", NULL);
+	if (!IS_ERR_OR_NULL(diag->dbg_dir)) {
+		debugfs_create_file("status", 0400, diag->dbg_dir, diag,
+				    &qcom_disp_rsc_diag_fops);
+		debugfs_create_file("mode2", 0600, diag->dbg_dir, diag,
+				    &qcom_disp_rsc_mode2_fops);
+		debugfs_create_bool("auto_s2idle", 0600, diag->dbg_dir,
+				    &diag->auto_s2idle);
+		debugfs_create_bool("clear_disp_bcm", 0600, diag->dbg_dir,
+				    &diag->clear_disp_bcm);
+	}
+
+	diag->auto_s2idle = true;
+	diag->clear_disp_bcm = true;
+	platform_set_drvdata(pdev, diag);
+	dev_info(&pdev->dev, "disp_rsc mode2 bound (clks=%d mdss_clks=%d auto_s2idle=1 clear_disp_bcm=1)\n",
+		 diag->num_clks, diag->num_mdss_clks);
+
+	return 0;
+}
+
+static void qcom_disp_rsc_diag_remove(struct platform_device *pdev)
+{
+	struct qcom_disp_rsc_diag *diag = platform_get_drvdata(pdev);
+
+	if (diag)
+		debugfs_remove_recursive(diag->dbg_dir);
+}
+
+static const struct of_device_id qcom_disp_rsc_diag_table[] = {
+	{ .compatible = "qcom,sm8250-disp-rsc-diag" },
+	{ }
+};
+
+static struct platform_driver qcom_disp_rsc_diag_driver = {
+	.probe = qcom_disp_rsc_diag_probe,
+	.remove = qcom_disp_rsc_diag_remove,
+	.driver = {
+		.name = "qcom_disp_rsc_diag",
+		.of_match_table = qcom_disp_rsc_diag_table,
+		.pm = pm_sleep_ptr(&qcom_disp_rsc_diag_pm_ops),
+	},
+};
 static int __init qcom_stats_init(void)
 {
-	return platform_driver_register(&qcom_stats);
+	int ret;
+
+	ret = platform_driver_register(&qcom_stats);
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&qcom_disp_rsc_diag_driver);
+	if (ret) {
+		platform_driver_unregister(&qcom_stats);
+		return ret;
+	}
+
+	return 0;
 }
 late_initcall(qcom_stats_init);
 
 static void __exit qcom_stats_exit(void)
 {
+	platform_driver_unregister(&qcom_disp_rsc_diag_driver);
 	platform_driver_unregister(&qcom_stats);
 }
 module_exit(qcom_stats_exit)
