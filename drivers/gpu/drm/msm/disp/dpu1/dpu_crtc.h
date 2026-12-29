@@ -165,6 +165,7 @@ struct dpu_crtc {
 	u64 play_count;
 	ktime_t vblank_cb_time;
 	bool enabled;
+	atomic_t cp_restore_pending;
 
 	struct list_head feature_list;
 	struct list_head active_list;
@@ -255,6 +256,7 @@ void dpu_crtc_vblank_callback(struct drm_crtc *crtc);
 void dpu_crtc_commit_kickoff(struct drm_crtc *crtc);
 
 void dpu_crtc_complete_commit(struct drm_crtc *crtc);
+void dpu_crtc_runtime_resume(struct drm_crtc *crtc);
 
 struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 			       struct drm_plane *cursor);

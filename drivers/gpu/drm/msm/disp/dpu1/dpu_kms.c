@@ -1611,6 +1611,13 @@ static int __maybe_unused dpu_runtime_resume(struct device *dev)
 	drm_for_each_encoder(encoder, ddev)
 		dpu_encoder_virt_runtime_resume(encoder);
 
+	{
+		struct drm_crtc *crtc;
+
+		drm_for_each_crtc(crtc, ddev)
+			dpu_crtc_runtime_resume(crtc);
+	}
+
 	return rc;
 }
 

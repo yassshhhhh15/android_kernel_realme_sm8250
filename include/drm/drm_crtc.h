@@ -261,6 +261,9 @@ struct drm_crtc_state {
 	 */
 	struct drm_property_blob *ctm;
 	struct drm_property_blob *sde_pcc_blob;
+	struct drm_property_blob *sde_gamut_blob;
+	struct drm_property_blob *sde_gc_blob;
+	struct drm_property_blob *sde_igc_blob;
 
 	/**
 	 * @gamma_lut:

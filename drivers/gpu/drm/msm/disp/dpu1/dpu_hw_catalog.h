@@ -317,6 +317,9 @@ struct dpu_lm_sub_blks {
  */
 struct dpu_dspp_sub_blks {
 	struct dpu_pp_blk pcc;
+	struct dpu_pp_blk gamut;
+	struct dpu_pp_blk gc;
+	struct dpu_pp_blk igc;
 };
 
 struct dpu_pingpong_sub_blks {

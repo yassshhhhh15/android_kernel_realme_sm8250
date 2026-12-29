@@ -402,9 +402,6 @@ static bool sm8250_sde_property(struct drm_property *property, const char *name)
 static bool sm8250_sde_crtc_noop_property(struct drm_property *property)
 {
 	static const char * const names[] = {
-		"SDE_DSPP_IGC_V3",
-		"SDE_DSPP_GAMUT_V4",
-		"SDE_DSPP_GC_V1",
 		"SDE_DSPP_PA_HSIC_V1",
 		"SDE_DSPP_PA_SIXZONE_V1",
 		"SDE_DSPP_PA_MEMCOL_SKIN_V1",
@@ -466,6 +463,27 @@ static int drm_atomic_crtc_set_property(struct drm_crtc *crtc,
 	if (sm8250_sde_property(property, "SDE_DSPP_PCC_V4")) {
 		ret = drm_property_replace_blob_from_id(dev,
 					&state->sde_pcc_blob,
+					val, -1, -1, &replaced);
+		state->color_mgmt_changed |= replaced;
+		return ret;
+	}
+	if (sm8250_sde_property(property, "SDE_DSPP_GAMUT_V4")) {
+		ret = drm_property_replace_blob_from_id(dev,
+					&state->sde_gamut_blob,
+					val, -1, -1, &replaced);
+		state->color_mgmt_changed |= replaced;
+		return ret;
+	}
+	if (sm8250_sde_property(property, "SDE_DSPP_GC_V1")) {
+		ret = drm_property_replace_blob_from_id(dev,
+					&state->sde_gc_blob,
+					val, -1, -1, &replaced);
+		state->color_mgmt_changed |= replaced;
+		return ret;
+	}
+	if (sm8250_sde_property(property, "SDE_DSPP_IGC_V3")) {
+		ret = drm_property_replace_blob_from_id(dev,
+					&state->sde_igc_blob,
 					val, -1, -1, &replaced);
 		state->color_mgmt_changed |= replaced;
 		return ret;
@@ -553,6 +571,12 @@ drm_atomic_crtc_get_property(struct drm_crtc *crtc,
 		*val = (state->gamma_lut) ? state->gamma_lut->base.id : 0;
 	else if (sm8250_sde_property(property, "SDE_DSPP_PCC_V4"))
 		*val = state->sde_pcc_blob ? state->sde_pcc_blob->base.id : 0;
+	else if (sm8250_sde_property(property, "SDE_DSPP_GAMUT_V4"))
+		*val = state->sde_gamut_blob ? state->sde_gamut_blob->base.id : 0;
+	else if (sm8250_sde_property(property, "SDE_DSPP_GC_V1"))
+		*val = state->sde_gc_blob ? state->sde_gc_blob->base.id : 0;
+	else if (sm8250_sde_property(property, "SDE_DSPP_IGC_V3"))
+		*val = state->sde_igc_blob ? state->sde_igc_blob->base.id : 0;
 	else if (property == config->prop_out_fence_ptr ||
 		 sm8250_sde_property(property, "output_fence") ||
 		 sm8250_sde_crtc_noop_property(property))

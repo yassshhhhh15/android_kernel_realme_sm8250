@@ -921,18 +921,27 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
 	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
 }
 
+void dpu_crtc_runtime_resume(struct drm_crtc *crtc)
+{
+	if (!crtc)
+		return;
+	atomic_set(&to_dpu_crtc(crtc)->cp_restore_pending, 1);
+}
+
 static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 {
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct drm_crtc_state *state = crtc->state;
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 	struct dpu_crtc_mixer *mixer = cstate->mixers;
 	struct dpu_hw_pcc_cfg cfg;
 	struct dpu_hw_ctl *ctl;
 	struct dpu_hw_dspp *dspp;
+	bool restore;
 	int i;
 
-
-	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state))
+	restore = atomic_xchg(&dpu_crtc->cp_restore_pending, 0) != 0;
+	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state) && !restore)
 		return;
 
 	for (i = 0; i < cstate->num_mixers; i++) {
@@ -951,6 +960,30 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 			dspp->ops.setup_pcc(dspp, &cfg);
 		} else {
 			dspp->ops.setup_pcc(dspp, NULL);
+		}
+
+		if (dspp->ops.setup_gamut_v42) {
+			if (state->sde_gamut_blob &&
+			    state->sde_gamut_blob->length >= sizeof(struct dpu_hw_gamut_v4_cfg))
+				dspp->ops.setup_gamut_v42(dspp, state->sde_gamut_blob->data);
+			else
+				dspp->ops.setup_gamut_v42(dspp, NULL);
+		}
+
+		if (dspp->ops.setup_gc_v18) {
+			if (state->sde_gc_blob &&
+			    state->sde_gc_blob->length >= sizeof(struct dpu_hw_gc_v1_cfg))
+				dspp->ops.setup_gc_v18(dspp, state->sde_gc_blob->data);
+			else
+				dspp->ops.setup_gc_v18(dspp, NULL);
+		}
+
+		if (dspp->ops.setup_igc_v31) {
+			if (state->sde_igc_blob &&
+			    state->sde_igc_blob->length >= sizeof(struct dpu_hw_igc_v3_cfg))
+				dspp->ops.setup_igc_v31(dspp, state->sde_igc_blob->data);
+			else
+				dspp->ops.setup_igc_v31(dspp, NULL);
 		}
 
 		/* stage config flush mask */
@@ -1437,6 +1470,7 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
 
 	trace_dpu_crtc_enable(DRMID(crtc), true, dpu_crtc);
 	dpu_crtc->enabled = true;
+	atomic_set(&dpu_crtc->cp_restore_pending, 1);
 
 	if (!old_crtc_state->self_refresh_active) {
 		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
@@ -1556,6 +1590,8 @@ static struct msm_display_topology dpu_crtc_get_topology(
 		topology.num_lm = 1;
 
 	if (crtc_state->ctm || crtc_state->sde_pcc_blob ||
+	    crtc_state->sde_gamut_blob || crtc_state->sde_gc_blob ||
+	    crtc_state->sde_igc_blob ||
 	    (of_machine_is_compatible("qcom,sm8250") &&
 	     dpu_kms->catalog->dspp_count && !topology.cwb_enabled))
 		topology.num_dspp = topology.num_lm;
@@ -1852,7 +1888,20 @@ static int _dpu_debugfs_status_show(struct seq_file *s, void *data)
 		seq_printf(s, "\tmixer:%d ctl:%d width:%d height:%d\n",
 			m->hw_lm->idx - LM_0, m->lm_ctl->idx - CTL_0,
 			out_width, mode->vdisplay);
+		if (m->hw_dspp && pm_runtime_get_if_in_use(crtc->dev->dev) > 0) {
+			u32 pcc, gamut, gc, igc;
+
+			dpu_hw_dspp_read_opmodes(m->hw_dspp, &pcc, &gamut, &gc, &igc);
+			pm_runtime_put(crtc->dev->dev);
+			seq_printf(s, "\tdspp:%d opmode pcc=0x%x gamut=0x%x gc=0x%x igc=0x%x\n",
+				   m->hw_dspp->idx - DSPP_0, pcc, gamut, gc, igc);
+		}
 	}
+	seq_printf(s, "\tcp_blobs pcc=%u gamut=%u gc=%u igc=%u\n",
+		   crtc->state->sde_pcc_blob ? crtc->state->sde_pcc_blob->base.id : 0,
+		   crtc->state->sde_gamut_blob ? crtc->state->sde_gamut_blob->base.id : 0,
+		   crtc->state->sde_gc_blob ? crtc->state->sde_gc_blob->base.id : 0,
+		   crtc->state->sde_igc_blob ? crtc->state->sde_igc_blob->base.id : 0);
 
 	seq_puts(s, "\n");
 
