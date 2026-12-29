@@ -21,6 +21,10 @@ CONFIG_ASHMEM=y
 # SM8250 embedded mainline FDT handoff & OPLUS bring-up essentials
 CONFIG_SM8250_FDT_HANDOFF=y
 CONFIG_OPLUS_KMSG_WB=y
+# Keep ramoops crash dumps uncompressed plaintext so partial DRAM channel
+# decay during a forced cold reset never invalidates the entire stack trace.
+# CONFIG_PSTORE_COMPRESS is not set
+CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
 CONFIG_OPLUS_MANIFEST=y
 CONFIG_OPLUS_FEATURE_HANS=y
 

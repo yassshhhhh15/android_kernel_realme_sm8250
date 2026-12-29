@@ -9,6 +9,8 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/panic.h>
+#include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/watchdog.h>
 
@@ -49,6 +51,7 @@ struct qcom_wdt {
 	unsigned long		rate;
 	void __iomem		*base;
 	const u32		*layout;
+	struct notifier_block	panic_nb;
 };
 
 static void __iomem *wdt_addr(struct qcom_wdt *wdt, enum wdt_reg reg)
@@ -139,6 +142,47 @@ static int qcom_wdt_restart(struct watchdog_device *wdd, unsigned long action,
 
 	mdelay(150);
 	return 0;
+}
+
+static int qcom_wdt_panic_notifier(struct notifier_block *nb,
+				   unsigned long event, void *data)
+{
+	struct qcom_wdt *wdt = container_of(nb, struct qcom_wdt, panic_nb);
+	unsigned int bite_sec;
+	u32 ticks;
+
+	/*
+	 * Arm a hardware WDT bite fallback only on panic so kmsg_dump() and
+	 * emergency_restart() get a bounded window before a forced warm reset
+	 * breaks any post-panic hang without affecting normal reboot paths.
+	 */
+	if (panic_timeout > 0)
+		bite_sec = min_t(unsigned int,
+				 (unsigned int)panic_timeout + 3U,
+				 wdt->wdd.max_timeout);
+	else
+		bite_sec = min_t(unsigned int, 5U, wdt->wdd.max_timeout);
+
+	if (!bite_sec)
+		bite_sec = 1;
+
+	ticks = bite_sec * wdt->rate;
+	writel(0, wdt_addr(wdt, WDT_EN));
+	writel(1, wdt_addr(wdt, WDT_RST));
+	writel(ticks, wdt_addr(wdt, WDT_BARK_TIME));
+	writel(ticks, wdt_addr(wdt, WDT_BITE_TIME));
+	writel(QCOM_WDT_ENABLE, wdt_addr(wdt, WDT_EN));
+	/* Ensure WDT bite timer is armed before panic proceeds. */
+	wmb();
+
+	return NOTIFY_DONE;
+}
+
+static void qcom_wdt_unregister_panic(void *data)
+{
+	struct qcom_wdt *wdt = data;
+
+	atomic_notifier_chain_unregister(&panic_notifier_list, &wdt->panic_nb);
 }
 
 static int qcom_wdt_is_running(struct watchdog_device *wdd)
@@ -296,6 +340,15 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	}
 
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
+	if (ret)
+		return ret;
+
+	wdt->panic_nb.notifier_call = qcom_wdt_panic_notifier;
+	ret = atomic_notifier_chain_register(&panic_notifier_list,
+					     &wdt->panic_nb);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, qcom_wdt_unregister_panic, wdt);
 	if (ret)
 		return ret;
 
