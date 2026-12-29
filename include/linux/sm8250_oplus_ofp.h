@@ -5,6 +5,7 @@
 #include <linux/notifier.h>
 #include <linux/types.h>
 
+struct device_node;
 struct drm_connector;
 struct drm_crtc;
 struct drm_display_mode;
@@ -107,6 +108,7 @@ struct oplus_display_panel_desc {
 	size_t fod_lut_len;
 	bool sync_hbm_with_commit;
 	bool hbm_exit_wait_vblank;
+	struct device_node *(*get_of_node)(void *priv);
 	struct drm_connector *(*get_connector)(void *priv);
 	bool (*is_prepared)(void *priv);
 	bool (*is_hbm_active)(void *priv);
@@ -114,6 +116,7 @@ struct oplus_display_panel_desc {
 	u32 (*get_brightness)(void *priv);
 	int (*set_brightness)(void *priv, u32 val);
 	int (*set_refresh_rate)(void *priv, int vrefresh);
+	int (*set_seed)(void *priv, u32 mode);
 	int (*get_dsc_slice)(void *priv, const struct drm_display_mode *mode,
 			     u16 *slice_width, u16 *slice_height);
 	int (*post_first_frame)(void *priv);
@@ -159,6 +162,7 @@ void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status);
 int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 			       bool want_dim, bool dim_applied);
+bool oplus_display_is_softiris_supported(void);
 bool oplus_display_supports_seamless_fps(void);
 int oplus_display_set_refresh_rate(int vrefresh);
 int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
@@ -196,6 +200,7 @@ static inline int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status)
 static inline int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 					     bool want_dim, bool dim_applied)
 { return 0; }
+static inline bool oplus_display_is_softiris_supported(void) { return false; }
 static inline bool oplus_display_supports_seamless_fps(void) { return false; }
 static inline int oplus_display_set_refresh_rate(int vrefresh) { return -EOPNOTSUPP; }
 static inline int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,

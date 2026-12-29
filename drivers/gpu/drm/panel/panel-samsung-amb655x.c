@@ -107,6 +107,13 @@ static int samsung_amb655x_set_hbm_locked(struct samsung_amb655x *ctx, bool enab
 	return dsi_ctx.accum_err;
 }
 
+static struct device_node *amb655x_ofp_get_of_node(void *priv)
+{
+	struct samsung_amb655x *ctx = priv;
+
+	return (ctx && ctx->dsi) ? ctx->dsi->dev.of_node : NULL;
+}
+
 static struct drm_connector *amb655x_ofp_get_connector(void *priv)
 {
 	struct samsung_amb655x *ctx = priv;
@@ -240,11 +247,58 @@ static int amb655x_ofp_set_refresh_rate(void *priv, int vrefresh)
 	return dsi_ctx.accum_err;
 }
 
+static int amb655x_ofp_set_seed(void *priv, u32 mode)
+{
+	struct samsung_amb655x *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx;
+
+	if (!ctx)
+		return -ENODEV;
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared || ctx->hbm_active) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	switch (mode) {
+	case 101:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc2, 0x27);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 102:
+	case 100:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc2, 0x07);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 0:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x81, 0x90);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb1,
+					     0xa8, 0x0d, 0x04, 0x35, 0xd2, 0x12, 0x0b,
+					     0x00, 0xb3, 0x46, 0xea, 0xd2, 0xc7, 0x0e,
+					     0xc3, 0xe5, 0xec, 0x17, 0xff, 0xff, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb1, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	default:
+		break;
+	}
+	mutex_unlock(&ctx->lock);
+	return dsi_ctx.accum_err;
+}
+
 static const struct oplus_display_panel_desc amb655x_oplus_desc = {
 	.version = "amb655x", .manufacture = "samsung",
 	.panel_name = "oplus20828samsung_amb655x_1080_2400_cmd",
 	.max_brightness = 2047, .bpp = 8, .dsc_enabled = 1, .fps = 120,
 	.fod_lut = amb655x_fod_ba_lut, .fod_lut_len = ARRAY_SIZE(amb655x_fod_ba_lut),
+	.get_of_node = amb655x_ofp_get_of_node,
 	.get_connector = amb655x_ofp_get_connector,
 	.is_prepared = amb655x_ofp_is_prepared,
 	.is_hbm_active = amb655x_ofp_is_hbm_active,
@@ -252,6 +306,7 @@ static const struct oplus_display_panel_desc amb655x_oplus_desc = {
 	.get_brightness = amb655x_ofp_get_brightness,
 	.set_brightness = amb655x_ofp_set_brightness,
 	.set_refresh_rate = amb655x_ofp_set_refresh_rate,
+	.set_seed = amb655x_ofp_set_seed,
 	.post_first_frame = amb655x_ofp_post_first_frame,
 };
 

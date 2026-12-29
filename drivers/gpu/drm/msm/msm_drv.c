@@ -10,6 +10,7 @@
 #include <linux/debugfs.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/sm8250_oplus_ofp.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
@@ -17,6 +18,7 @@
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_of.h>
+#include <drm/drm_vblank.h>
 
 #include "msm_drv.h"
 #include "msm_debugfs.h"
@@ -826,6 +828,67 @@ static int msm_ioctl_rmfb2(struct drm_device *dev, void *data,
 	return 0;
 }
 
+#define SM8250_IRIS_CHIP_VERSION	33
+#define SM8250_IRIS_WAIT_VSYNC		132
+#define SM8250_IRISSOFT_VER		5
+
+static int msm_ioctl_iris_operate_conf(struct drm_device *dev, void *data,
+				       struct drm_file *file_priv)
+{
+	struct msm_iris_operate_value *argp = data;
+	u32 parent_type, child_type, val = 0;
+	struct drm_crtc *crtc;
+
+	if (!argp || !oplus_display_is_softiris_supported())
+		return -EINVAL;
+	parent_type = argp->type & 0xff;
+	child_type = (argp->type >> 8) & 0xff;
+
+	switch (parent_type) {
+	case IRIS_OPRT_CONFIGURE_NEW_GET:
+		if (child_type != SM8250_IRIS_CHIP_VERSION)
+			return -EPERM;
+		if (!argp->count || !argp->values)
+			return -EINVAL;
+		if (copy_from_user(&val, (void __user *)argp->values, sizeof(val)))
+			return -EFAULT;
+		if (val == 1) {
+			val = 0;
+		} else {
+			val = BIT(SM8250_IRISSOFT_VER);
+			pr_info_once("msm_drm: reporting SoftIris capability 0x%x\n", val);
+		}
+		if (copy_to_user((void __user *)argp->values, &val, sizeof(val)))
+			return -EFAULT;
+		return 0;
+	case IRIS_OPRT_CONFIGURE:
+		if (child_type == SM8250_IRIS_WAIT_VSYNC) {
+			drm_for_each_crtc(crtc, dev) {
+				if (crtc->state && crtc->state->active) {
+					drm_wait_one_vblank(dev, drm_crtc_index(crtc));
+					return 0;
+				}
+			}
+			return 0;
+		}
+		if (child_type == SM8250_IRIS_CHIP_VERSION)
+			return 0;
+		return -EPERM;
+	case IRIS_OPRT_CONFIGURE_NEW:
+		if (child_type == SM8250_IRIS_WAIT_VSYNC)
+			return 0;
+		return -EPERM;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int msm_ioctl_iris_operate_tool(struct drm_device *dev, void *data,
+				       struct drm_file *file_priv)
+{
+	return -EINVAL;
+}
+
 static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_GET_PARAM,    msm_ioctl_get_param,    DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_SET_PARAM,    msm_ioctl_set_param,    DRM_RENDER_ALLOW),
@@ -841,6 +904,8 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_QUERY, msm_ioctl_submitqueue_query, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind,      DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_RMFB2,        msm_ioctl_rmfb2,        0),
+	DRM_IOCTL_DEF_DRV(MSM_IRIS_OPERATE_CONF, msm_ioctl_iris_operate_conf, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MSM_IRIS_OPERATE_TOOL, msm_ioctl_iris_operate_tool, DRM_RENDER_ALLOW),
 };
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)

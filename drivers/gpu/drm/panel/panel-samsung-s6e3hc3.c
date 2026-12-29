@@ -143,6 +143,13 @@ static int samsung_s6e3hc3_set_hbm_locked(struct samsung_s6e3hc3 *ctx, bool enab
 	return dsi_ctx.accum_err;
 }
 
+static struct device_node *s6e3hc3_ofp_get_of_node(void *priv)
+{
+	struct samsung_s6e3hc3 *ctx = priv;
+
+	return (ctx && ctx->dsi) ? ctx->dsi->dev.of_node : NULL;
+}
+
 static struct drm_connector *s6e3hc3_ofp_get_connector(void *priv)
 {
 	struct samsung_s6e3hc3 *ctx = priv;
@@ -342,6 +349,76 @@ static int s6e3hc3_ofp_get_dsc_slice(void *priv,
 	return -EINVAL;
 }
 
+static int s6e3hc3_ofp_set_seed(void *priv, u32 mode)
+{
+	struct samsung_s6e3hc3 *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx;
+
+	if (!ctx)
+		return -ENODEV;
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared || ctx->hbm_active) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	switch (mode) {
+	case 101:
+	case 102:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb6, 0x1d);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d, 0x25);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xa5, 0x1f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f,
+					     0xe2, 0x00, 0x00, 0x00, 0x92, 0x2c, 0x6a, 0x80);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xad, 0x1f);
+		if (mode == 101)
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f,
+						     0x00, 0x00, 0x00, 0x00, 0xff, 0x90);
+		else
+			mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f,
+						     0x7d, 0x64, 0x7e, 0x65, 0xff, 0x90);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xb5, 0x1f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x49, 0x00, 0x10);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xba, 0x1f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x05, 0xff, 0x10, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xc1, 0x1f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x00, 0x00, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0xc5, 0x1f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x03, 0xff, 0x21, 0x3c);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 100:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb6, 0x1d);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d, 0x05);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 0:
+	case 1:
+	case 2:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1c, 0x05);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0x1d);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d,
+					     0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00,
+					     0x00, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00,
+					     0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	default:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1c, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1d, 0x01);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	}
+	mutex_unlock(&ctx->lock);
+	return dsi_ctx.accum_err;
+}
+
 static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.version = "s6e3hc3",
 	.manufacture = "samsung",
@@ -354,6 +431,7 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.fod_lut_len = ARRAY_SIZE(s6e3hc3_fod_ba_lut),
 	.sync_hbm_with_commit = true,
 	.hbm_exit_wait_vblank = true,
+	.get_of_node = s6e3hc3_ofp_get_of_node,
 	.get_connector = s6e3hc3_ofp_get_connector,
 	.is_prepared = s6e3hc3_ofp_is_prepared,
 	.is_hbm_active = s6e3hc3_ofp_is_hbm_active,
@@ -361,6 +439,7 @@ static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
 	.get_brightness = s6e3hc3_ofp_get_brightness,
 	.set_brightness = s6e3hc3_ofp_set_brightness,
 	.set_refresh_rate = s6e3hc3_ofp_set_refresh_rate,
+	.set_seed = s6e3hc3_ofp_set_seed,
 	.get_dsc_slice = s6e3hc3_ofp_get_dsc_slice,
 	.post_first_frame = s6e3hc3_ofp_post_first_frame,
 };
