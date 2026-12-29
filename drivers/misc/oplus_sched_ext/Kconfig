@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config HMBIRD_SCHED_BPF
+	bool "OPLUS HMBird II sched_ext eBPF scheduler infrastructure"
+	depends on SCHED_CLASS_EXT && BPF_SYSCALL && DEBUG_INFO_BTF
+	depends on OPLUS_SCHED_ASSIST && ANDROID_VENDOR_OEM_DATA && CPU_FREQ
+	help
+	  Build OPLUS HMBird II (HMBIRD_EXT) sched_ext support directly into
+	  vmlinux: 53 hb_bpf_* BTF kfuncs, 16 tp_btf/* configuration/runtime
+	  tracepoints, the hmbird cpufreq governor, shadow tick timers,
+	  CameraScene helpers, and /proc/sys/hmbird* control nodes.

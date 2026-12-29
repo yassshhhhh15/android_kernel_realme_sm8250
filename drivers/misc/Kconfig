@@ -740,6 +740,7 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
+source "drivers/misc/oplus_sched_ext/Kconfig"
 config SM8250_BTPOWER
 	bool "SM8250 QCA6390 /dev/btpower compatibility bridge"
 	depends on POWER_SEQUENCING && RFKILL

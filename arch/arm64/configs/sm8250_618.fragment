@@ -340,3 +340,12 @@ CONFIG_HYBRIDSWAP_SWAPD=y
 CONFIG_HYBRIDSWAP_CORE=y
 CONFIG_KCOMPRESSD=y
 CONFIG_OPLUS_ZRAM_OPT=y
+
+# OPLUS HMBird II (sched_ext eBPF infrastructure)
+CONFIG_HMBIRD_SCHED_BPF=y
+# Disable SCHED_PROXY_EXEC: Linux 6.18 sched_ext DSQ local dispatch/pick paths
+# assume rq->curr == rq->donor and race with proxy-exec blocked-donor owners.
+# CONFIG_SCHED_PROXY_EXEC is not set
+# Release + BTF + Rust without host libdw-dev (SM8250 builds all DLKMs against own tree)
+# CONFIG_GENDWARFKSYMS is not set
+# CONFIG_MODVERSIONS is not set
