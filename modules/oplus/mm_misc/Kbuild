@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS slowpath allocation latency observability module for SM8250 6.18.
+
+ccflags-y += -DCONFIG_ALLOC_SLOWPATH_STAT=1
+
+obj-m += oplus_bsp_mm_misc.o
+oplus_bsp_mm_misc-y := mm_misc.o

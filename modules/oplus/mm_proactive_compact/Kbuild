@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS read-only memory fragmentation index observability module.
+
+obj-m += oplus_bsp_proactive_compact.o
+oplus_bsp_proactive_compact-y := proactive_compact.o

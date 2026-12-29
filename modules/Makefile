@@ -14,7 +14,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_mglru_opt mm_uxmem_opt mm_policy_opt secure_common storage_io_metrics storage_file_record storage_log storage_obs
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs mm_proactive_compact mm_kswapd_opt mm_misc mm_stat_obs mm_kshrink_slabd mm_pcppages_opt mm_async_reclaim mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead mm_policy_opt mm_file_read_record secure_common storage_io_metrics storage_file_record storage_log storage_obs
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -51,8 +51,20 @@ endif
 ifeq ($(OPLUS_FEATURE_RPMH_SYNC_OBS),yes)
 	$(MAKE) rpmh_sync_obs
 endif
+ifeq ($(OPLUS_FEATURE_MM_OBS),yes)
+	$(MAKE) mm_obs
+endif
+ifeq ($(OPLUS_FEATURE_MM_STAT_OBS),yes)
+	$(MAKE) mm_stat_obs
+endif
+ifeq ($(OPLUS_FEATURE_MM_ASYNC_RECLAIM),yes)
+	$(MAKE) mm_async_reclaim
+endif
 ifeq ($(OPLUS_FEATURE_MM_POLICY_OPT),yes)
 	$(MAKE) mm_policy_opt
+endif
+ifeq ($(OPLUS_FEATURE_MM_FRR),yes)
+	$(MAKE) mm_file_read_record
 endif
 ifeq ($(OPLUS_FEATURE_SECURE_COMMON),yes)
 	$(MAKE) secure_common
@@ -157,13 +169,49 @@ sync_fence:
 
 rpmh_sync_obs: rpmh_statics sync_fence
 
+mm_memleak_detect:
+	$(call build_oplus_mod,mm_memleak_detect,oplus_bsp_memleak_detect_simple.ko)
+
+mm_sigkill_diag:
+	$(call build_oplus_mod,mm_sigkill_diag,oplus_bsp_sigkill_diagnosis.ko)
+
+mm_dump_tasks:
+	$(call build_oplus_mod,mm_dump_tasks,oplus_bsp_dump_tasks_mem.ko)
+
+mm_obs: mm_memleak_detect mm_sigkill_diag mm_dump_tasks
+
+mm_proactive_compact:
+	$(call build_oplus_mod,mm_proactive_compact,oplus_bsp_proactive_compact.ko)
+
+mm_kswapd_opt:
+	$(call build_oplus_mod,mm_kswapd_opt,oplus_bsp_kswapd_opt.ko)
+
+mm_misc:
+	$(call build_oplus_mod,mm_misc,oplus_bsp_mm_misc.ko)
+
+mm_stat_obs: mm_proactive_compact mm_kswapd_opt mm_misc
+
+mm_kshrink_slabd:
+	$(call build_oplus_mod,mm_kshrink_slabd,oplus_bsp_kshrink_slabd.ko)
+
+mm_pcppages_opt:
+	$(call build_oplus_mod,mm_pcppages_opt,oplus_bsp_pcppages_opt.ko)
+
+mm_async_reclaim: mm_kshrink_slabd mm_pcppages_opt
+
 mm_mglru_opt:
 	$(call build_oplus_mod,mm_mglru_opt,oplus_bsp_mglru_opt.ko)
 
 mm_uxmem_opt:
 	$(call build_oplus_mod,mm_uxmem_opt,oplus_bsp_uxmem_opt.ko)
 
-mm_policy_opt: mm_mglru_opt mm_uxmem_opt
+mm_dynamic_readahead:
+	$(call build_oplus_mod,mm_dynamic_readahead,oplus_bsp_dynamic_readahead.ko)
+
+mm_policy_opt: mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead
+
+mm_file_read_record:
+	$(call build_oplus_mod,mm_file_read_record,oplus_bsp_file_read_record.ko)
 
 secure_common:
 	$(call build_oplus_mod,secure_common,oplus_secure_common.ko)

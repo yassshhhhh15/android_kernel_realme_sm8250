@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS PCP drain bypass and batch clamp module for SM8250 6.18.
+
+obj-m += oplus_bsp_pcppages_opt.o
+oplus_bsp_pcppages_opt-y := pcppages_opt.o

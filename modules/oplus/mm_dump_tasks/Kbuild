@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS read-only per-task memory monitor module.
+
+obj-m += oplus_bsp_dump_tasks_mem.o
+oplus_bsp_dump_tasks_mem-y := tasks_memory.o

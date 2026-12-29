@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS file read record (FRR) observability module for SM8250 6.18.
+
+obj-m += oplus_bsp_file_read_record.o
+oplus_bsp_file_read_record-y := file_read_record.o

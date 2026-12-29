@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS read-only kmalloc/vmalloc usage observability module.
+
+ccflags-y += -I$(srctree)
+
+obj-m += oplus_bsp_memleak_detect_simple.o
+oplus_bsp_memleak_detect_simple-y := slub_track_simple.o vmalloc_track_simple.o

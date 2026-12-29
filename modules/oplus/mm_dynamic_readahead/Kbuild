@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS UX-aware dynamic readahead throttling module for SM8250 6.18.
+
+obj-m += oplus_bsp_dynamic_readahead.o
+oplus_bsp_dynamic_readahead-y := dynamic_readahead.o
