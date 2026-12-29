@@ -1454,7 +1454,7 @@ static struct qcom_icc_bcm bcm_mm2 = {
 
 static struct qcom_icc_bcm bcm_qup0 = {
 	.name = "QUP0",
-	.keepalive = false,
+	.keepalive = true,
 	.num_nodes = 3,
 	.nodes = { &qup0_core_master, &qup1_core_master, &qup2_core_master },
 };
