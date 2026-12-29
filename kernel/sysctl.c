@@ -146,7 +146,7 @@ static int sixty = 60;
 
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 //#ifdef CONFIG_UXCHAIN_V2
-int sysctl_uxchain_v2 = 1;
+int sysctl_uxchain_v2;
 u64 sysctl_mmapsem_uninterruptable_time;
 #endif
 

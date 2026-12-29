@@ -1721,17 +1721,6 @@ void check_preempt_curr(struct rq *rq, struct task_struct *p, int flags)
 {
 	const struct sched_class *class;
 
-#ifdef OPLUS_FEATURE_SCHED_ASSIST
-//#ifdef CONFIG_UXCHAIN_V2
-	u64 wallclock = sched_clock();
-
-	if (sysctl_uxchain_v2 &&
-		wallclock - rq->curr->get_mmlock_ts < PREEMPT_DISABLE_RWSEM &&
-		rq->curr->get_mmlock &&
-		!(p->flags & PF_WQ_WORKER) && !task_has_rt_policy(p))
-		return;
-#endif
-
 	if (p->sched_class == rq->curr->sched_class) {
 		rq->curr->sched_class->check_preempt_curr(rq, p, flags);
 	} else {
@@ -7600,17 +7589,6 @@ static struct kmem_cache *task_group_cache __read_mostly;
 DECLARE_PER_CPU(cpumask_var_t, load_balance_mask);
 DECLARE_PER_CPU(cpumask_var_t, select_idle_mask);
 
-#ifdef OPLUS_FEATURE_SCHED_ASSIST
-void set_random_uxchain_v2(void)
-{
-	int rand = 1;
-
-	get_random_bytes(&rand, 1);
-	printk("get_random_bytes %d\n", rand);
-	sysctl_uxchain_v2 = rand % 2;
-}
-#endif
-
 void __init sched_init(void)
 {
 	int i, j;
@@ -7788,10 +7766,6 @@ void __init sched_init(void)
 	psi_init();
 
 	init_uclamp();
-
-#ifdef OPLUS_FEATURE_SCHED_ASSIST
-	set_random_uxchain_v2();
-#endif
 
 	scheduler_running = 1;
 }
