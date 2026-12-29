@@ -69,12 +69,22 @@ static int slim_device_probe(struct device *dev)
 	if (ret)
 		return ret;
 
+	/*
+	 * Drivers without a device_status callback (e.g. on-demand BT/FM
+	 * codecs whose chip is powered off at probe time) resolve their
+	 * logical address when the link is actually powered up.
+	 */
+	if (!sbdrv->device_status)
+		return 0;
+
 	/* try getting the logical address after probe */
 	ret = slim_get_logical_addr(sbdev);
 	if (!ret) {
 		slim_device_update_status(sbdev, SLIM_DEVICE_STATUS_UP);
 	} else {
 		dev_err(&sbdev->dev, "Failed to get logical address\n");
+		if (sbdrv->remove)
+			sbdrv->remove(sbdev);
 		ret = -EPROBE_DEFER;
 	}
 
