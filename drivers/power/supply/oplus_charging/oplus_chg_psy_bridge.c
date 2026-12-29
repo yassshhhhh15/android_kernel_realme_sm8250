@@ -23,6 +23,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
@@ -240,7 +241,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
 	int tcpm_limit_ua = 0, bypass_icl_ma = 0;
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
-	bool mp_vin_pg = false, pmic_present;
+	bool mp_vin_pg = false, pmic_present, hw_vbus_known;
 	bool present, online = false, pc_on = false, pending = false;
 	bool otg, hold, pd_usb = false;
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
@@ -288,8 +289,10 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	/* 4. Resolve VBUS presence (mask out when OTG 5V boost is active) */
 	otg = READ_ONCE(g_oplus_chg.otg_active);
 	hold = !otg && READ_ONCE(g_oplus_chg.sv_transition_keep);
+	hw_vbus_known = (b->regmap != NULL) || g_oplus_chg.mp2650_ready;
 	present = !otg &&
-		  (pmic_present || mp_vin_pg || tcpm_online > 0 || mp_vbus_mv >= 3800);
+		  (pmic_present || mp_vin_pg || mp_vbus_mv >= 3800 ||
+		   (!hw_vbus_known && tcpm_online > 0));
 
 	if (!present) {
 		b->plugin_jiffies = 0;
@@ -829,10 +832,23 @@ static const struct of_device_id oplus_psy_bridge_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, oplus_psy_bridge_of_match);
 
+static int oplus_psy_bridge_resume(struct device *dev)
+{
+	struct oplus_psy_bridge *b = dev_get_drvdata(dev);
+
+	if (b)
+		mod_delayed_work(system_freezable_wq, &b->poll_work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(oplus_psy_bridge_pm_ops,
+				NULL, oplus_psy_bridge_resume);
+
 static struct platform_driver oplus_psy_bridge_driver = {
 	.driver = {
 		.name = "oplus-sm8250-usbin-bridge",
 		.of_match_table = oplus_psy_bridge_of_match,
+		.pm = pm_sleep_ptr(&oplus_psy_bridge_pm_ops),
 	},
 	.probe = oplus_psy_bridge_probe,
 	.remove = oplus_psy_bridge_remove,
