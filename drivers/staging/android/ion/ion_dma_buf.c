@@ -192,11 +192,14 @@ ion_dma_buf_begin_cpu_access_partial(struct dma_buf *dmabuf,
 	struct ion_buffer *buffer = dmabuf->priv;
 	struct ion_heap *heap = buffer->heap;
 
-	/* Fall back to full-buffer sync via dma-buf core's __dma_buf_begin_cpu_access()
-	 * when the heap has no partial cache op.
+	/* Fall back to full-buffer begin_cpu_access when the heap has no
+	 * partial cache op, matching ion_dma_buf_end_cpu_access_partial().
+	 * dma_buf_begin_cpu_access_partial() only waits on fences; it does not
+	 * perform the exporter's cache maintenance, so returning 0 here would
+	 * silently skip the cache invalidation/clean.
 	 */
 	if (!heap->buf_ops.begin_cpu_access_partial)
-		return 0;
+		return ion_dma_buf_begin_cpu_access(dmabuf, direction);
 
 	return heap->buf_ops.begin_cpu_access_partial(dmabuf, direction, offset,
 						      len);
