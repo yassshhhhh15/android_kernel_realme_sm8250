@@ -66,7 +66,9 @@ static int sm8250_dpu_add_crtc_caps(struct drm_crtc *crtc, struct dpu_kms *kms)
 			"comp_ratio_nrt=NV12/5/1/1.25 AB24/5/1/1.25 XB24/5/1/1.25\n"
 			"dest_scale_prefill_lines=2\namortizable_threshold=25\n"
 			"num_mnoc_ports=2\naxi_bus_width=32\n"
-			"smart_dma_rev=smart_dma_v2\n",
+			"smart_dma_rev=smart_dma_v2\n"
+			/* Oplus reports SDE_MAX_DIM_LAYERS - 1 */
+			"dim_layer_v1_max_layers=6\n",
 			readl_relaxed(kms->mmio), caps->max_mixer_width,
 			caps->max_mixer_blendstages, caps->has_src_split,
 			(u64)perf->max_bw_low * 1000, (u64)perf->max_bw_high * 1000,

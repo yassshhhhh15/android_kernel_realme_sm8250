@@ -47,6 +47,178 @@
 #define	CONVERT_S3_15(val) \
 	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
 
+/*
+ * SM8250 vendor UAPI: generic dim layer interface, ABI-compatible with
+ * struct sde_drm_dim_layer_v1 from the 4.19 downsteam sde_drm.h.
+ */
+#define SDE_MAX_DIM_LAYERS		DPU_MAX_DIM_LAYERS
+
+#define SDE_DRM_DIM_LAYER_INCLUSIVE	DPU_DRM_DIM_LAYER_INCLUSIVE
+#define SDE_DRM_DIM_LAYER_EXCLUSIVE	DPU_DRM_DIM_LAYER_EXCLUSIVE
+
+struct sde_drm_color {
+	uint32_t color_0;
+	uint32_t color_1;
+	uint32_t color_2;
+	uint32_t color_3;
+};
+
+struct sde_drm_dim_layer_cfg {
+	uint32_t flags;
+	uint32_t stage;
+	struct sde_drm_color color_fill;
+	struct drm_clip_rect rect;
+};
+
+struct sde_drm_dim_layer_v1 {
+	uint32_t num_layers;
+	struct sde_drm_dim_layer_cfg layer_cfg[SDE_MAX_DIM_LAYERS];
+};
+
+
+static void _sde_crtc_setup_dim_layer_cfg(struct drm_crtc *crtc,
+		struct dpu_crtc_state *cstate,
+		const struct dpu_hw_dim_layer *dim_layer)
+{
+	struct dpu_hw_dim_layer split_dim_layer;
+	struct dpu_hw_mixer *lm;
+	struct drm_rect lm_rect;
+	int i;
+
+	if (!drm_rect_visible(&dim_layer->rect)) {
+		DRM_DEBUG_ATOMIC("empty dim_layer\n");
+		return;
+	}
+
+	DRM_DEBUG_ATOMIC("dim_layer - flags:%d, stage:%d\n",
+			dim_layer->flags, dim_layer->stage);
+
+	split_dim_layer.stage = dim_layer->stage;
+	split_dim_layer.color_fill = dim_layer->color_fill;
+
+	/*
+	 * traverse through the layer mixers attached to crtc and find the
+	 * intersecting dim layer rect in each LM and program accordingly.
+	 */
+	for (i = 0; i < cstate->num_mixers; i++) {
+		split_dim_layer.flags = dim_layer->flags;
+
+		lm_rect = cstate->lm_bounds[i];
+		drm_rect_intersect(&lm_rect, &dim_layer->rect);
+
+		if (!drm_rect_visible(&lm_rect)) {
+			/*
+			 * no extra programming required for non-intersecting
+			 * layer mixers with INCLUSIVE dim layer
+			 */
+			if (split_dim_layer.flags & SDE_DRM_DIM_LAYER_INCLUSIVE)
+				continue;
+
+			/*
+			 * program the other non-intersecting layer mixers with
+			 * INCLUSIVE dim layer of full size for uniformity
+			 * with EXCLUSIVE dim layer config.
+			 */
+			split_dim_layer.flags &= ~SDE_DRM_DIM_LAYER_EXCLUSIVE;
+			split_dim_layer.flags |= SDE_DRM_DIM_LAYER_INCLUSIVE;
+			lm_rect = cstate->lm_bounds[i];
+		} else {
+			/*
+			 * intersect is relative to the LM within the crtc, so
+			 * shift the rect by the LM bounds origin.
+			 */
+			drm_rect_translate(&lm_rect,
+					   -cstate->lm_bounds[i].x1,
+					   -cstate->lm_bounds[i].y1);
+		}
+
+		split_dim_layer.rect = lm_rect;
+
+		DRM_DEBUG_ATOMIC("split_dim_layer - LM:%d, rect:{%d,%d,%d,%d}\n",
+				i, drm_rect_width(&lm_rect),
+				drm_rect_height(&lm_rect),
+				lm_rect.x1, lm_rect.y1);
+
+		lm = cstate->mixers[i].hw_lm;
+		if (!lm->ops.setup_dim_layer)
+			continue;
+		cstate->mixers[i].mixer_op_mode |= 1 << split_dim_layer.stage;
+		lm->ops.setup_dim_layer(lm, &split_dim_layer);
+	}
+}
+
+/**
+ * _sde_crtc_set_dim_layer_v1 - copy dim layer settings from userspace
+ * @crtc: Pointer to drm crtc
+ * @cstate: Pointer to dpu crtc state
+ * @usr_ptr: User ptr for sde_drm_dim_layer_v1 struct
+ */
+static void _sde_crtc_set_dim_layer_v1(struct drm_crtc *crtc,
+		struct dpu_crtc_state *cstate, void __user *usr_ptr)
+{
+	struct sde_drm_dim_layer_v1 dim_layer_v1;
+	struct sde_drm_dim_layer_cfg *user_cfg;
+	struct dpu_hw_dim_layer *dim_layer;
+	u32 count, i;
+
+	if (!usr_ptr) {
+		/* usr_ptr is null when setting the default property value */
+		cstate->num_dim_layers = 0;
+		memset(cstate->dim_layer, 0, sizeof(cstate->dim_layer));
+		cstate->dim_layer_usr_ptr = 0;
+		DRM_DEBUG_ATOMIC("dim_layer data removed\n");
+		return;
+	}
+
+	if (copy_from_user(&dim_layer_v1, usr_ptr, sizeof(dim_layer_v1))) {
+		DPU_ERROR("failed to copy dim_layer data\n");
+		return;
+	}
+
+	count = dim_layer_v1.num_layers;
+	if (count > SDE_MAX_DIM_LAYERS) {
+		DPU_ERROR("invalid number of dim_layers:%d\n", count);
+		return;
+	}
+
+	DRM_DEBUG_ATOMIC("dim set: crtc%d n=%d\n", crtc->base.id, count);
+
+	/* populate from user space; sm8250 has no base layer support */
+	cstate->num_dim_layers = count;
+	for (i = 0; i < count; i++) {
+		user_cfg = &dim_layer_v1.layer_cfg[i];
+
+		dim_layer = &cstate->dim_layer[i];
+		dim_layer->flags = user_cfg->flags;
+		dim_layer->stage = user_cfg->stage + DPU_STAGE_0;
+
+		dim_layer->rect.x1 = user_cfg->rect.x1;
+		dim_layer->rect.y1 = user_cfg->rect.y1;
+		dim_layer->rect.x2 = user_cfg->rect.x2;
+		dim_layer->rect.y2 = user_cfg->rect.y2;
+
+		dim_layer->color_fill = (struct dpu_mdss_color) {
+			user_cfg->color_fill.color_0,
+			user_cfg->color_fill.color_1,
+			user_cfg->color_fill.color_2,
+			user_cfg->color_fill.color_3,
+		};
+
+		DRM_DEBUG_ATOMIC("dim_layer[%d] - flags:%d, stage:%d\n",
+				i, dim_layer->flags, dim_layer->stage);
+		DRM_DEBUG_ATOMIC(" rect:{%d,%d,%d,%d}, color:{%d,%d,%d,%d}\n",
+				dim_layer->rect.x1, dim_layer->rect.y1,
+				drm_rect_width(&dim_layer->rect),
+				drm_rect_height(&dim_layer->rect),
+				dim_layer->color_fill.color_0,
+				dim_layer->color_fill.color_1,
+				dim_layer->color_fill.color_2,
+				dim_layer->color_fill.color_3);
+	}
+
+	cstate->dim_layer_usr_ptr = (uintptr_t)usr_ptr;
+}
+
 static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 {
 	struct msm_drm_private *priv = crtc->dev->dev_private;
@@ -462,6 +634,8 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	u32 fod_dim_alpha = 0;
 	enum dpu_stage dim_stage = DPU_STAGE_MAX;
 	enum dpu_stage max_stage = DPU_STAGE_BASE;
+	enum dpu_stage generic_dim_stage = DPU_STAGE_MAX;
+	u32 maxblendstages = mixer[0].hw_lm->cap->sblk->maxblendstages;
 	DECLARE_BITMAP(active_fetch, SSPP_MAX);
 	DECLARE_BITMAP(active_pipes, SSPP_MAX);
 
@@ -474,6 +648,26 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	cstate->fod_want_hbm = fod_want_hbm;
 	cstate->fod_want_dim = fod_dim_active;
 	cstate->fod_dim_applied = false;
+
+	/*
+	 * Generic dim layers from the vendor SDM/DM (dim_layer_v1): all
+	 * dim layers must share one stage. Planes at or above that stage
+	 * are shifted up by one, exactly like the FOD dim path does.
+	 */
+	if (cstate->num_dim_layers) {
+		generic_dim_stage = cstate->dim_layer[0].stage;
+		for (lm_idx = 1; lm_idx < cstate->num_dim_layers; lm_idx++) {
+			if (cstate->dim_layer[lm_idx].stage != generic_dim_stage) {
+				DPU_ERROR(
+					"crtc%d dim layers on multiple stages (%d vs %d), dropping\n",
+					crtc->base.id, generic_dim_stage,
+					cstate->dim_layer[lm_idx].stage);
+				generic_dim_stage = DPU_STAGE_MAX;
+				cstate->num_dim_layers = 0;
+				break;
+			}
+		}
+	}
 
 	if (fod_dim_active) {
 		drm_atomic_crtc_for_each_plane(plane, crtc) {
@@ -500,6 +694,31 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 		}
 	}
 
+	if (cstate->num_dim_layers) {
+		drm_atomic_crtc_for_each_plane(plane, crtc) {
+			enum dpu_stage stage;
+
+			state = plane->state;
+			if (!state || !state->visible)
+				continue;
+			pstate = to_dpu_plane_state(state);
+			if (pstate->plane_cust == 2 && !fp_pressed)
+				continue;
+			stage = pstate->stage;
+			if (fod_dim_active && stage >= dim_stage)
+				stage++;
+			if (stage >= generic_dim_stage)
+				stage++;
+			if (stage > maxblendstages) {
+				DPU_ERROR("crtc%d stage %d out of blendstages, dropping dim\n",
+					  crtc->base.id, stage);
+				generic_dim_stage = DPU_STAGE_MAX;
+				cstate->num_dim_layers = 0;
+				break;
+			}
+		}
+	}
+
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
 		enum dpu_stage stage;
 
@@ -517,6 +736,8 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 
 		stage = pstate->stage;
 		if (fod_dim_active && stage >= dim_stage)
+			stage++;
+		if (cstate->num_dim_layers && stage >= generic_dim_stage)
 			stage++;
 
 		fb = state->fb;
@@ -558,6 +779,16 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	}
 
 	if (fod_dim_active) {
+		struct dpu_hw_dim_layer fod_dim_layer = {
+			.flags = DPU_DRM_DIM_LAYER_INCLUSIVE,
+			.stage = dim_stage,
+			.color_fill = {
+				.color_0 = 0,
+				.color_1 = 0,
+				.color_2 = 0,
+				.color_3 = fod_dim_alpha,
+			},
+		};
 		u32 programmed = 0;
 
 		for (lm_idx = 0; lm_idx < cstate->num_mixers; lm_idx++) {
@@ -566,10 +797,12 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 
 			if (!hw_lm->ops.setup_dim_layer || !drm_rect_visible(lm_roi))
 				continue;
-			hw_lm->ops.setup_dim_layer(hw_lm, dim_stage,
-						   drm_rect_width(lm_roi),
-						   drm_rect_height(lm_roi),
-						   fod_dim_alpha);
+			/* rect is LM-relative: cover the full mixer */
+			fod_dim_layer.rect.x1 = 0;
+			fod_dim_layer.rect.y1 = 0;
+			fod_dim_layer.rect.x2 = drm_rect_width(lm_roi);
+			fod_dim_layer.rect.y2 = drm_rect_height(lm_roi);
+			hw_lm->ops.setup_dim_layer(hw_lm, &fod_dim_layer);
 			mixer[lm_idx].mixer_op_mode |= 1 << dim_stage;
 			programmed++;
 		}
@@ -577,6 +810,14 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 		if (!cstate->fod_dim_applied)
 			pr_warn_ratelimited("dpu_crtc%d: FOD dim layer incomplete (%u/%u mixers)\n",
 					    crtc->base.id, programmed, cstate->num_mixers);
+	}
+
+	if (cstate->num_dim_layers) {
+		u32 dim_idx;
+
+		for (dim_idx = 0; dim_idx < cstate->num_dim_layers; dim_idx++)
+			_sde_crtc_setup_dim_layer_cfg(crtc, cstate,
+						      &cstate->dim_layer[dim_idx]);
 	}
 
 	if (ctl->ops.set_active_fetch_pipes)
@@ -1347,6 +1588,49 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 	return &cstate->base;
 }
 
+static int dpu_crtc_atomic_set_property(struct drm_crtc *crtc,
+					struct drm_crtc_state *state,
+					struct drm_property *property,
+					uint64_t val)
+{
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
+
+	if (of_machine_is_compatible("qcom,sm8250") &&
+	    dpu_kms->dim_layer_property &&
+	    property == dpu_kms->dim_layer_property) {
+		/*
+		 * volatile property: userspace passes a pointer to a
+		 * sde_drm_dim_layer_v1 struct. NULL resets the dim layers.
+		 * The state keeps the last written value across commits
+		 * (force-dirty semantics, preserved by duplicate_state).
+		 */
+		_sde_crtc_set_dim_layer_v1(crtc, cstate,
+					   (void __user *)(uintptr_t)val);
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+static int dpu_crtc_atomic_get_property(struct drm_crtc *crtc,
+					const struct drm_crtc_state *state,
+					struct drm_property *property,
+					uint64_t *val)
+{
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
+
+	if (of_machine_is_compatible("qcom,sm8250") &&
+	    dpu_kms->dim_layer_property &&
+	    property == dpu_kms->dim_layer_property) {
+		*val = cstate->dim_layer_usr_ptr;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static void dpu_crtc_atomic_print_state(struct drm_printer *p,
 					const struct drm_crtc_state *state)
 {
@@ -1699,8 +1983,8 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 
 	const struct drm_plane_state *pstate;
 	struct drm_plane *plane;
-
-	int rc = 0;
+	const struct dpu_lm_sub_blks *lm_sblk;
+	int i, rc = 0;
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
 
@@ -1751,6 +2035,28 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 		rc = _dpu_crtc_check_and_setup_lm_bounds(crtc, crtc_state);
 		if (rc)
 			return rc;
+	}
+
+	/* validate dim layer rects and stages */
+	lm_sblk = cstate->mixers[0].hw_lm ?
+		  cstate->mixers[0].hw_lm->cap->sblk : NULL;
+	for (i = 0; i < cstate->num_dim_layers; i++) {
+		const struct dpu_hw_dim_layer *dim = &cstate->dim_layer[i];
+
+		if (!drm_rect_visible(&dim->rect) ||
+		    dim->rect.x1 < 0 || dim->rect.y1 < 0 ||
+		    dim->rect.x2 > crtc_state->adjusted_mode.hdisplay ||
+		    dim->rect.y2 > crtc_state->adjusted_mode.vdisplay ||
+		    dim->stage <= DPU_STAGE_BASE ||
+		    (lm_sblk && dim->stage > lm_sblk->maxblendstages)) {
+			DPU_ERROR("crtc%d invalid dim_layer:%d rect:{%d,%d,%d,%d} stage:%d\n",
+				  crtc->base.id, i,
+				  dim->rect.x1, dim->rect.y1,
+				  drm_rect_width(&dim->rect),
+				  drm_rect_height(&dim->rect),
+				  dim->stage);
+			return -E2BIG;
+		}
 	}
 
 	/* FIXME: move this to dpu_plane_atomic_check? */
@@ -2034,6 +2340,8 @@ static const struct drm_crtc_funcs dpu_crtc_funcs = {
 	.reset = dpu_crtc_reset,
 	.atomic_duplicate_state = dpu_crtc_duplicate_state,
 	.atomic_destroy_state = dpu_crtc_destroy_state,
+	.atomic_set_property = dpu_crtc_atomic_set_property,
+	.atomic_get_property = dpu_crtc_atomic_get_property,
 	.atomic_print_state = dpu_crtc_atomic_print_state,
 	.late_register = dpu_crtc_late_register,
 	.verify_crc_source = dpu_crtc_verify_crc_source,
@@ -2123,6 +2431,26 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 		DPU_ERROR("Failed to attach SDE CRTC caps to %s: %d\n",
 			  crtc->name, ret);
 		return ERR_PTR(ret);
+	}
+
+	if (of_machine_is_compatible("qcom,sm8250")) {
+		struct drm_property *prop;
+
+		/*
+		 * Generic dim layer interface for the vendor SDM/DM.
+		 * Range property carrying a user pointer to a
+		 * sde_drm_dim_layer_v1 struct; volatile (force-dirty)
+		 * semantics like the downstream msm_property install.
+		 */
+		if (!dpu_kms->dim_layer_property) {
+			prop = drm_property_create_range(dev, 0, "dim_layer_v1",
+							 0, U64_MAX);
+			if (!prop)
+				return ERR_PTR(-ENOMEM);
+			dpu_kms->dim_layer_property = prop;
+		}
+		drm_object_attach_property(&crtc->base,
+					   dpu_kms->dim_layer_property, 0);
 	}
 
 	DRM_DEBUG_KMS("%s: successfully initialized crtc\n", dpu_crtc->name);

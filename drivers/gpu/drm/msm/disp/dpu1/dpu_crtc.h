@@ -12,6 +12,7 @@
 #include <linux/kthread.h>
 #include <drm/drm_crtc.h>
 #include "dpu_kms.h"
+#include "dpu_hw_lm.h"
 #include "dpu_core_perf.h"
 
 #define DPU_CRTC_NAME_SIZE	12
@@ -228,6 +229,17 @@ struct dpu_crtc_state {
 	enum dpu_crtc_crc_source crc_source;
 	int crc_frame_skip_count;
 	bool seamless_fps_switch;
+
+	/*
+	 * Generic dim layers requested by userspace SDM/DM through the
+	 * "dim_layer_v1" CRTC property. Preserved across duplicate_state
+	 * (kmemdup) on purpose: the property has force-dirty semantics,
+	 * clearing it here would drop dim programming on unrelated commits.
+	 */
+	u32 num_dim_layers;
+	struct dpu_hw_dim_layer dim_layer[DPU_MAX_DIM_LAYERS];
+	u64 dim_layer_usr_ptr;
+
 	bool fod_sync_hbm;
 	bool fod_want_hbm;
 	bool fod_want_dim;

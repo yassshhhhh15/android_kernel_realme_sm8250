@@ -101,6 +101,7 @@ struct dpu_kms {
 	atomic_t bandwidth_ref;
 	struct icc_path *path[2];
 	u32 num_paths;
+	struct drm_property *dim_layer_property;
 };
 
 struct vsync_info {

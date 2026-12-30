@@ -75,9 +75,11 @@ struct dpu_hw_lm_ops {
 
 	/**
 	 * setup_dim_layer / clear_dim_layer : LM hardware black color-fill dim mask
+	 *
+	 * @dim_layer: rect is LM-relative, color_3 holds the alpha
 	 */
-	void (*setup_dim_layer)(struct dpu_hw_mixer *ctx, enum dpu_stage stage,
-		u32 width, u32 height, u32 alpha);
+	void (*setup_dim_layer)(struct dpu_hw_mixer *ctx,
+			const struct dpu_hw_dim_layer *dim_layer);
 	void (*clear_dim_layer)(struct dpu_hw_mixer *ctx);
 
 	/**

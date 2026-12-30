@@ -184,28 +184,42 @@ static void dpu_hw_lm_setup_blend_config(struct dpu_hw_mixer *ctx,
 }
 
 static void dpu_hw_lm_setup_dim_layer(struct dpu_hw_mixer *ctx,
-				      enum dpu_stage stage,
-				      u32 width, u32 height, u32 alpha)
+				      const struct dpu_hw_dim_layer *dim_layer)
 {
 	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	const struct dpu_mdss_color *color_fill = &dim_layer->color_fill;
 	int stage_off;
-	u32 val;
+	u32 val, alpha;
 
-	if (stage == DPU_STAGE_BASE)
+	if (dim_layer->stage == DPU_STAGE_BASE)
 		return;
 
-	stage_off = _stage_offset(ctx, stage);
+	stage_off = _stage_offset(ctx, dim_layer->stage);
 	if (WARN_ON(stage_off < 0))
 		return;
 
-	alpha &= 0xff;
-	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_0 + stage_off, 0);
-	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_1 + stage_off, (alpha << 4) << 16);
-	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_SIZE + stage_off, (height << 16) | width);
-	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_XY + stage_off, 0);
+	alpha = color_fill->color_3 & 0xff;
+	val = ((color_fill->color_1 << 2) & 0xFFF) << 16 |
+			((color_fill->color_0 << 2) & 0xFFF);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_0 + stage_off, val);
+
+	val = (alpha << 4) << 16 | ((color_fill->color_2 << 2) & 0xFFF);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_1 + stage_off, val);
+
+	val = drm_rect_height(&dim_layer->rect) << 16 |
+			drm_rect_width(&dim_layer->rect);
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_SIZE + stage_off, val);
+
+	val = dim_layer->rect.y1 << 16 | dim_layer->rect.x1;
+	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_XY + stage_off, val);
 
 	val = BIT(16) | DPU_BLEND_FG_ALPHA_FG_CONST | DPU_BLEND_BG_ALPHA_BG_CONST;
+	if (dim_layer->flags & DPU_DRM_DIM_LAYER_EXCLUSIVE)
+		val |= BIT(17);
+	else
+		val &= ~BIT(17);
 	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, val);
+
 	val = (alpha << 16) | (0xff - alpha);
 	DPU_REG_WRITE(c, LM_BLEND0_CONST_ALPHA + stage_off, val);
 }
@@ -222,8 +236,8 @@ static void dpu_hw_lm_clear_dim_layer(struct dpu_hw_mixer *ctx)
 		if (stage_off < 0)
 			continue;
 		val = DPU_REG_READ(c, LM_BLEND0_OP + stage_off);
-		if (val & BIT(16)) {
-			val &= ~BIT(16);
+		if (val & (BIT(16) | BIT(17))) {
+			val &= ~(BIT(16) | BIT(17));
 			DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, val);
 		}
 	}

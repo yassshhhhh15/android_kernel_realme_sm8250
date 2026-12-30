@@ -10,6 +10,8 @@
 #include <linux/kernel.h>
 #include <linux/err.h>
 
+#include <drm/drm_rect.h>
+
 #include "msm_drv.h"
 
 #include "disp/mdp_format.h"
@@ -342,6 +344,28 @@ struct dpu_mdss_color {
 	u32 color_1;
 	u32 color_2;
 	u32 color_3;
+};
+
+/* Total number of supported dim layers (matches SDE_MAX_DIM_LAYERS) */
+#define DPU_MAX_DIM_LAYERS 7
+
+/* Color fill inside of the rect, including border */
+#define DPU_DRM_DIM_LAYER_INCLUSIVE     0x1
+/* Color fill outside of the rect, excluding border */
+#define DPU_DRM_DIM_LAYER_EXCLUSIVE     0x2
+
+/**
+ * struct dpu_hw_dim_layer - dim layer configuration for layer mixer
+ * @flags:      DPU_DRM_DIM_LAYER_INCLUSIVE or DPU_DRM_DIM_LAYER_EXCLUSIVE
+ * @stage:      blending stage of the dim layer
+ * @color_fill: color fill for dim layer
+ * @rect:       dim layer coordinates (LM-relative after split)
+ */
+struct dpu_hw_dim_layer {
+	u32 flags;
+	u32 stage;
+	struct dpu_mdss_color color_fill;
+	struct drm_rect rect;
 };
 
 /*
