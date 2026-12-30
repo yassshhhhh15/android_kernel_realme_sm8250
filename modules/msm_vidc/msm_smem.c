@@ -628,10 +628,20 @@ int msm_smem_cache_operations(struct dma_buf *dbuf,
 			rc = dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
 		break;
 	case SMEM_CACHE_INVALIDATE:
-		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_TO_DEVICE,
+		/*
+		 * Device -> CPU: invalidate the CPU caches before userspace
+		 * reads results written by firmware. The mainline dma-buf/DMA
+		 * API expects DMA_FROM_DEVICE for this direction; on arm64
+		 * that reaches arch_sync_dma_for_cpu(FROM_DEVICE) ->
+		 * dcache_inval_poc(). The old 4.19 sequence passed
+		 * DMA_TO_DEVICE here, which is a no-op on 6.18 and left stale
+		 * CPU cache lines in encoder output buffers (corrupted H.264
+		 * bitstreams / screen recording artifacts).
+		 */
+		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
 				offset, size);
 		if (rc == -EOPNOTSUPP) {
-			rc = dma_buf_begin_cpu_access(dbuf, DMA_TO_DEVICE);
+			rc = dma_buf_begin_cpu_access(dbuf, DMA_FROM_DEVICE);
 			if (rc)
 				break;
 			rc = dma_buf_end_cpu_access(dbuf, DMA_FROM_DEVICE);
