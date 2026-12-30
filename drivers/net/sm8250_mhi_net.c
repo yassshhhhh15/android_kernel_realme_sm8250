@@ -8,6 +8,8 @@
 
 #include <linux/atomic.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/esoc_client.h>
 #include <linux/if_arp.h>
 #include <linux/ktime.h>
@@ -48,6 +50,7 @@ struct mhi_net_stats {
 struct mhi_net_always_on_diag {
 	atomic64_t tx_submit_ok;
 	atomic64_t tx_submit_err;
+	atomic64_t tx_linearized;
 	atomic64_t tx_complete_ok;
 	atomic64_t tx_complete_err;
 	atomic64_t tx_enotconn_cnt;
@@ -71,6 +74,7 @@ struct mhi_net_dev {
 	struct mutex wake_lock;
 	int wake;
 	struct notifier_block pm_nb;
+	atomic_t tx_quiesced;
 	bool suspend_released;
 	bool health_registered;
 	u32 rx_queue_sz;
@@ -286,8 +290,9 @@ static int mhi_net_xmit_trace_show(struct seq_file *s, void *unused)
 	spin_unlock_irq(&mhi_net_tx_trace_lock);
 
 	seq_printf(s,
-		   "trace_enqueue_seq=%llu trace_complete_seq=%llu nonlinear=%u gso=%u csum_partial=%u frag_list=%u\n",
-		   enq, comp, nonlinear, gso, csum, frag_list);
+		   "trace_enqueue_seq=%llu trace_complete_seq=%llu nonlinear=%u gso=%u csum_partial=%u frag_list=%u linearized=%lld\n",
+		   enq, comp, nonlinear, gso, csum, frag_list,
+		   mhi_netdev ? atomic64_read(&mhi_netdev->diag.tx_linearized) : 0LL);
 	seq_puts(s, "flags: bit0=nonlinear bit1=gso bit2=csum_partial bit3=frag_list\n");
 
 	first = enq > MHI_NET_TX_TRACE_ENTRIES ? enq - MHI_NET_TX_TRACE_ENTRIES + 1 : 1;
@@ -318,6 +323,7 @@ DEFINE_SHOW_ATTRIBUTE(mhi_net_xmit_trace);
 static int mhi_ndo_open(struct net_device *ndev)
 {
 	struct mhi_net_dev *mhi_netdev = netdev_priv(ndev);
+	bool released;
 
 	mutex_lock(&mhi_netdev->wake_lock);
 	if (!mhi_netdev->wake) {
@@ -335,15 +341,22 @@ static int mhi_ndo_open(struct net_device *ndev)
 			}
 		}
 	}
+	released = mhi_netdev->suspend_released;
 	mutex_unlock(&mhi_netdev->wake_lock);
 
 	/* Feed the rx buffer pool */
-	schedule_delayed_work(&mhi_netdev->rx_refill, 0);
+	if (!released)
+		schedule_delayed_work(&mhi_netdev->rx_refill, 0);
 
 	/* Carrier is established via out-of-band channel (e.g. qmi) */
 	netif_carrier_on(ndev);
 
-	netif_start_queue(ndev);
+	if (!released) {
+		atomic_set(&mhi_netdev->tx_quiesced, 0);
+		/* Order tx_quiesced clear before starting TX queue */
+		smp_wmb();
+		netif_start_queue(ndev);
+	}
 
 	return 0;
 }
@@ -369,6 +382,7 @@ static int mhi_ndo_stop(struct net_device *ndev)
 			mhi_netdev->suspend_released = false;
 		}
 	}
+	atomic_set(&mhi_netdev->tx_quiesced, 0);
 	mutex_unlock(&mhi_netdev->wake_lock);
 
 	return 0;
@@ -381,7 +395,23 @@ static netdev_tx_t mhi_ndo_xmit(struct sk_buff *skb, struct net_device *ndev)
 	u64 now_ns;
 	int err;
 
+	if (unlikely(atomic_read(&mhi_netdev->tx_quiesced))) {
+		netif_stop_queue(ndev);
+		return NETDEV_TX_BUSY;
+	}
+
 	mhi_net_record_tx_trace(skb);
+
+	if (unlikely(skb_is_nonlinear(skb))) {
+		atomic64_inc(&mhi_netdev->diag.tx_linearized);
+		if (skb_linearize(skb)) {
+			atomic64_inc(&mhi_netdev->diag.tx_submit_err);
+			net_err_ratelimited("%s: Failed to linearize TX skb (len=%u data_len=%u)\n",
+					    ndev->name, skb->len, skb->data_len);
+			dev_kfree_skb_any(skb);
+			goto exit_drop;
+		}
+	}
 
 	err = mhi_queue_skb(mdev, DMA_TO_DEVICE, skb, skb->len, MHI_EOT);
 	if (unlikely(err)) {
@@ -625,7 +655,8 @@ static void mhi_net_dl_callback(struct mhi_device *mhi_dev,
 	}
 
 	/* Refill if RX buffers queue becomes low */
-	if (free_desc_count >= mhi_netdev->rx_queue_sz / 2)
+	if (free_desc_count >= mhi_netdev->rx_queue_sz / 2 &&
+	    !atomic_read(&mhi_netdev->tx_quiesced))
 		schedule_delayed_work(&mhi_netdev->rx_refill, 0);
 }
 
@@ -665,7 +696,8 @@ static void mhi_net_ul_callback(struct mhi_device *mhi_dev,
 
 	if (!mhi_queue_is_full(mdev, DMA_TO_DEVICE)) {
 		atomic64_set(&mhi_netdev->diag.ring_full_since_ns, 0);
-		if (netif_queue_stopped(ndev)) {
+		if (netif_queue_stopped(ndev) &&
+		    !atomic_read(&mhi_netdev->tx_quiesced)) {
 			atomic_inc(&mhi_netdev->diag.queue_wake_cnt);
 			netif_wake_queue(ndev);
 		}
@@ -682,9 +714,14 @@ static void mhi_net_rx_refill_work(struct work_struct *work)
 	unsigned int size;
 	int err;
 
+	if (atomic_read(&mhi_netdev->tx_quiesced))
+		return;
+
 	size = mhi_netdev->mru ? mhi_netdev->mru : READ_ONCE(ndev->mtu);
 
 	while (!mhi_queue_is_full(mdev, DMA_FROM_DEVICE)) {
+		if (atomic_read(&mhi_netdev->tx_quiesced))
+			return;
 		skb = netdev_alloc_skb(ndev, size);
 		if (unlikely(!skb))
 			break;
@@ -705,6 +742,36 @@ static void mhi_net_rx_refill_work(struct work_struct *work)
 		schedule_delayed_work(&mhi_netdev->rx_refill, HZ / 2);
 }
 
+static s64 mhi_net_ul_outstanding(struct mhi_net_dev *mhi_netdev)
+{
+	u64 sub = atomic64_read(&mhi_netdev->diag.tx_submit_ok);
+	u64 done = atomic64_read(&mhi_netdev->diag.tx_complete_ok) +
+		   atomic64_read(&mhi_netdev->diag.tx_complete_err) +
+		   atomic64_read(&mhi_netdev->diag.tx_enotconn_cnt);
+
+	return (s64)(sub - done);
+}
+
+static void mhi_net_resume_queues(struct mhi_net_dev *mhi_netdev)
+{
+	struct net_device *ndev = mhi_netdev->ndev;
+	struct mhi_device *mdev = mhi_netdev->mdev;
+
+	atomic_set(&mhi_netdev->tx_quiesced, 0);
+	/* Order tx_quiesced clear before waking TX queue and RX refill */
+	smp_mb();
+
+	if (!netif_running(ndev))
+		return;
+
+	if (!mhi_queue_is_full(mdev, DMA_TO_DEVICE))
+		netif_wake_queue(ndev);
+
+	if (mhi_get_free_desc_count(mdev, DMA_FROM_DEVICE) >=
+	    mhi_netdev->rx_queue_sz / 2)
+		schedule_delayed_work(&mhi_netdev->rx_refill, 0);
+}
+
 static int mhi_net_pm_notifier(struct notifier_block *nb,
 			       unsigned long action, void *data)
 {
@@ -716,6 +783,32 @@ static int mhi_net_pm_notifier(struct notifier_block *nb,
 	case PM_HIBERNATION_PREPARE:
 		mutex_lock(&mhi_netdev->wake_lock);
 		if (mhi_netdev->wake && !mhi_netdev->suspend_released) {
+			unsigned long deadline = jiffies + msecs_to_jiffies(50);
+			s64 outstanding;
+
+			/*
+			 * Quiesce TX and RX refill before dropping the MHI
+			 * wake vote so IP_HW0 ch100/ch101 cannot queue new
+			 * TREs while SDX55M transitions into M1/M2/M3.
+			 */
+			atomic_set(&mhi_netdev->tx_quiesced, 1);
+			/* Order tx_quiesced set before netif_tx_disable() drains xmit */
+			smp_mb();
+			netif_tx_disable(mhi_netdev->ndev);
+			cancel_delayed_work_sync(&mhi_netdev->rx_refill);
+
+			while ((outstanding = mhi_net_ul_outstanding(mhi_netdev)) > 0 &&
+			       time_before(jiffies, deadline))
+				usleep_range(500, 1000);
+
+			if (outstanding > 0) {
+				net_info_ratelimited("%s: mhi_net: PM_SUSPEND_PREPARE kept wake (ul_outstanding=%lld)\n",
+						     mhi_netdev->ndev->name, outstanding);
+				mhi_net_resume_queues(mhi_netdev);
+				mutex_unlock(&mhi_netdev->wake_lock);
+				break;
+			}
+
 			mhi_netdev->suspend_released = true;
 			wake_held = 0;
 			pm_suspend_cnt++;
@@ -750,10 +843,13 @@ static int mhi_net_pm_notifier(struct notifier_block *nb,
 				} else {
 					wake_held = mhi_netdev->wake;
 					pm_resume_cnt++;
+					mhi_net_resume_queues(mhi_netdev);
 					netdev_info(mhi_netdev->ndev,
 						    "mhi_net: PM_POST_SUSPEND -> mhi_device_get_sync (cnt=%u)\n",
 						    pm_resume_cnt);
 				}
+			} else {
+				mhi_net_resume_queues(mhi_netdev);
 			}
 		}
 		mutex_unlock(&mhi_netdev->wake_lock);
@@ -770,6 +866,7 @@ static int mhi_net_newlink(struct mhi_device *mhi_dev, struct net_device *ndev)
 	mhi_netdev = netdev_priv(ndev);
 	mutex_init(&mhi_netdev->wake_lock);
 	mhi_netdev->wake = 0;
+	atomic_set(&mhi_netdev->tx_quiesced, 0);
 	mhi_netdev->suspend_released = false;
 	mhi_netdev->health_registered = false;
 	mhi_netdev->pm_nb.notifier_call = mhi_net_pm_notifier;
