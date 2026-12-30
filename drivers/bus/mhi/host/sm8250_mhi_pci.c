@@ -24,6 +24,8 @@
 #include <linux/pci.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
+#include <linux/ratelimit.h>
+#include <linux/skbuff.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
 #include <linux/timer.h>
@@ -1112,9 +1114,9 @@ struct mhi_pci_deadman_ctx {
 	bool baseline_valid;
 	u32 stall_ticks;
 	u32 last_net_gen;
-	u64 last_tx_complete_ok;
+	u64 last_tx_done_total;
 	u64 last_rx_packets;
-	u64 last_msi_total;
+	u64 last_hw_msi_total;
 	u32 confirm_gen;
 	char report_reason[64];
 };
@@ -1212,6 +1214,174 @@ static u64 mhi_pci_sum_msi_irqs(struct mhi_controller *mhi_cntrl)
 			total += kstat_irqs_usr(mhi_cntrl->irq[i]);
 	}
 	return total;
+}
+
+static u64 mhi_pci_sum_ip_hw0_msi_irqs(struct mhi_controller *mhi_cntrl,
+				       u64 *ul_msi_out, u64 *dl_msi_out)
+{
+	u64 ul_msi = 0, dl_msi = 0;
+	u32 i;
+
+	if (mhi_cntrl->mhi_event && mhi_cntrl->irq && mhi_cntrl->nr_irqs) {
+		for (i = 0; i < mhi_cntrl->total_ev_rings; i++) {
+			struct mhi_event *ev = &mhi_cntrl->mhi_event[i];
+			u64 cnt;
+
+			if (ev->offload_ev || !ev->hw_ring)
+				continue;
+			if (ev->chan != 100 && ev->chan != 101)
+				continue;
+			if (ev->irq >= mhi_cntrl->nr_irqs ||
+			    mhi_cntrl->irq[ev->irq] <= 0)
+				continue;
+
+			cnt = kstat_irqs_usr(mhi_cntrl->irq[ev->irq]);
+			if (ev->chan == 100)
+				ul_msi += cnt;
+			else
+				dl_msi += cnt;
+		}
+	}
+
+	if (ul_msi_out)
+		*ul_msi_out = ul_msi;
+	if (dl_msi_out)
+		*dl_msi_out = dl_msi;
+	return ul_msi + dl_msi;
+}
+
+static long mhi_pci_ring_ptr_idx(const struct mhi_ring *ring, void *ptr)
+{
+	if (!ring || !ring->base || !ring->el_size || !ptr)
+		return -1;
+	if (ptr < ring->base || ptr >= ring->base + ring->len)
+		return -1;
+	return (long)((u8 *)ptr - (u8 *)ring->base) / (long)ring->el_size;
+}
+
+static long mhi_pci_ring_dma_idx(const struct mhi_ring *ring, dma_addr_t addr)
+{
+	if (!ring || !ring->el_size || !ring->len)
+		return -1;
+	if (addr < ring->iommu_base || addr >= ring->iommu_base + ring->len)
+		return -1;
+	return (long)(addr - ring->iommu_base) / (long)ring->el_size;
+}
+
+static void mhi_pci_log_ip_hw0_ring_snap(struct mhi_controller *mhi_cntrl,
+					 const char *tag)
+{
+	struct device *dev = mhi_cntrl->cntrl_dev;
+	struct mhi_ctxt *ctxt = READ_ONCE(mhi_cntrl->mhi_ctxt);
+	struct mhi_chan *ch_ul, *ch_dl;
+	struct mhi_event *ev_ul = NULL, *ev_dl = NULL;
+	long ul_rp, ul_wp, ul_crp = -1, ul_cwp = -1;
+	long dl_rp, dl_wp, dl_crp = -1, dl_cwp = -1;
+	long er_ul_lrp = -1, er_ul_drp = -1, er_ul_wp = -1;
+	long er_dl_lrp = -1, er_dl_drp = -1, er_dl_wp = -1;
+	u64 ul_msi = 0, dl_msi = 0;
+	bool has_head = false;
+	size_t head_bi_len = 0, head_hdr_len = 0;
+	unsigned int head_skb_len = 0, head_data_len = 0, head_headlen = 0;
+	unsigned int head_gso_type = 0;
+	u8 head_ip_summed = 0, head_nr_frags = 0;
+	u8 head_hdr[48];
+	unsigned long flags;
+
+	if (!mhi_cntrl->mhi_chan || mhi_cntrl->max_chan <= 101)
+		return;
+
+	ch_ul = &mhi_cntrl->mhi_chan[100];
+	ch_dl = &mhi_cntrl->mhi_chan[101];
+	ul_rp = mhi_pci_ring_ptr_idx(&ch_ul->tre_ring, READ_ONCE(ch_ul->tre_ring.rp));
+	ul_wp = mhi_pci_ring_ptr_idx(&ch_ul->tre_ring, READ_ONCE(ch_ul->tre_ring.wp));
+	dl_rp = mhi_pci_ring_ptr_idx(&ch_dl->tre_ring, READ_ONCE(ch_dl->tre_ring.rp));
+	dl_wp = mhi_pci_ring_ptr_idx(&ch_dl->tre_ring, READ_ONCE(ch_dl->tre_ring.wp));
+
+	if (ctxt && ctxt->chan_ctxt) {
+		ul_crp = mhi_pci_ring_dma_idx(&ch_ul->tre_ring,
+					      le64_to_cpu(ctxt->chan_ctxt[100].rp));
+		ul_cwp = mhi_pci_ring_dma_idx(&ch_ul->tre_ring,
+					      le64_to_cpu(ctxt->chan_ctxt[100].wp));
+		dl_crp = mhi_pci_ring_dma_idx(&ch_dl->tre_ring,
+					      le64_to_cpu(ctxt->chan_ctxt[101].rp));
+		dl_cwp = mhi_pci_ring_dma_idx(&ch_dl->tre_ring,
+					      le64_to_cpu(ctxt->chan_ctxt[101].wp));
+	}
+
+	if (mhi_cntrl->mhi_event && ctxt && ctxt->er_ctxt) {
+		if (ch_ul->er_index < mhi_cntrl->total_ev_rings)
+			ev_ul = &mhi_cntrl->mhi_event[ch_ul->er_index];
+		if (ch_dl->er_index < mhi_cntrl->total_ev_rings)
+			ev_dl = &mhi_cntrl->mhi_event[ch_dl->er_index];
+		if (ev_ul) {
+			er_ul_lrp = mhi_pci_ring_ptr_idx(&ev_ul->ring,
+							 READ_ONCE(ev_ul->ring.rp));
+			er_ul_drp = mhi_pci_ring_dma_idx(&ev_ul->ring,
+							 le64_to_cpu(ctxt->er_ctxt[ev_ul->er_index].rp));
+			er_ul_wp = mhi_pci_ring_dma_idx(&ev_ul->ring,
+							le64_to_cpu(ctxt->er_ctxt[ev_ul->er_index].wp));
+		}
+		if (ev_dl) {
+			er_dl_lrp = mhi_pci_ring_ptr_idx(&ev_dl->ring,
+							 READ_ONCE(ev_dl->ring.rp));
+			er_dl_drp = mhi_pci_ring_dma_idx(&ev_dl->ring,
+							 le64_to_cpu(ctxt->er_ctxt[ev_dl->er_index].rp));
+			er_dl_wp = mhi_pci_ring_dma_idx(&ev_dl->ring,
+							le64_to_cpu(ctxt->er_ctxt[ev_dl->er_index].wp));
+		}
+	}
+
+	write_lock_irqsave(&ch_ul->lock, flags);
+	if (ch_ul->ch_state == MHI_CH_STATE_ENABLED &&
+	    ch_ul->tre_ring.base && ch_ul->buf_ring.base &&
+	    ch_ul->tre_ring.rp != ch_ul->tre_ring.wp &&
+	    ch_ul->buf_ring.rp != ch_ul->buf_ring.wp) {
+		struct mhi_buf_info *bi = ch_ul->buf_ring.rp;
+		struct sk_buff *skb = (!bi->pre_mapped && bi->cb_buf) ?
+			(struct sk_buff *)bi->cb_buf : NULL;
+
+		has_head = true;
+		head_bi_len = bi->len;
+		head_hdr_len = min_t(size_t, sizeof(head_hdr), bi->len);
+		if (skb) {
+			head_skb_len = skb->len;
+			head_data_len = skb->data_len;
+			head_headlen = skb_headlen(skb);
+			head_ip_summed = skb->ip_summed;
+			head_nr_frags = skb_shinfo(skb)->nr_frags;
+			head_gso_type = skb_shinfo(skb)->gso_type;
+			head_hdr_len = min_t(size_t, head_hdr_len, head_headlen);
+		}
+		if (bi->v_addr && head_hdr_len)
+			memcpy(head_hdr, bi->v_addr, head_hdr_len);
+		else
+			head_hdr_len = 0;
+	}
+	write_unlock_irqrestore(&ch_ul->lock, flags);
+
+	mhi_pci_sum_ip_hw0_msi_irqs(mhi_cntrl, &ul_msi, &dl_msi);
+
+	dev_warn(dev,
+		 "%s: %s IP_HW0 snap ch100(st=%d db=%u rp=%ld wp=%ld ctxt=%ld/%ld) ch101(st=%d db=%u rp=%ld wp=%ld ctxt=%ld/%ld) er%u(lrp=%ld drp=%ld wp=%ld msi=%llu) er%u(lrp=%ld drp=%ld wp=%ld msi=%llu)\n",
+		 MHI_PCI_BUILD_ID, tag,
+		 ch_ul->ch_state, ch_ul->db_cfg.db_mode ? 1 : 0,
+		 ul_rp, ul_wp, ul_crp, ul_cwp,
+		 ch_dl->ch_state, ch_dl->db_cfg.db_mode ? 1 : 0,
+		 dl_rp, dl_wp, dl_crp, dl_cwp,
+		 ch_ul->er_index, er_ul_lrp, er_ul_drp, er_ul_wp, ul_msi,
+		 ch_dl->er_index, er_dl_lrp, er_dl_drp, er_dl_wp, dl_msi);
+	if (has_head) {
+		dev_warn(dev,
+			 "%s: %s IP_HW0 head skb bi_len=%zu skb_len=%u data_len=%u headlen=%u ip_summed=%u nr_frags=%u gso=0x%x\n",
+			 MHI_PCI_BUILD_ID, tag, head_bi_len, head_skb_len,
+			 head_data_len, head_headlen, head_ip_summed,
+			 head_nr_frags, head_gso_type);
+		if (head_hdr_len)
+			dev_warn(dev, "%s: %s IP_HW0 head hdr(%zu): %*ph\n",
+				 MHI_PCI_BUILD_ID, tag, head_hdr_len,
+				 (int)head_hdr_len, head_hdr);
+	}
 }
 
 static void mhi_pci_deadman_reset_baseline(struct mhi_pci_device *mhi_pdev,
@@ -1611,7 +1781,9 @@ static void mhi_pci_deadman_sample(struct mhi_pci_device *mhi_pdev)
 	struct mhi_net_tx_health h;
 	unsigned long flags;
 	unsigned int suspect_th, confirm_th, action;
-	u64 msi_total;
+	u64 msi_total, hw_msi_total, ul_msi = 0, dl_msi = 0;
+	u64 tx_done_total;
+	s64 outstanding;
 	bool ring_stalled;
 	bool log_suspect = false;
 	bool log_confirmed = false;
@@ -1632,9 +1804,12 @@ static void mhi_pci_deadman_sample(struct mhi_pci_device *mhi_pdev)
 	}
 
 	msi_total = mhi_pci_sum_msi_irqs(mhi_cntrl);
+	hw_msi_total = mhi_pci_sum_ip_hw0_msi_irqs(mhi_cntrl, &ul_msi, &dl_msi);
+	tx_done_total = h.tx_complete_ok + h.tx_complete_err + h.tx_enotconn_cnt;
+	outstanding = (s64)(h.tx_submit_ok - tx_done_total);
 	ring_stalled = h.carrier_on &&
-		       (h.ul_ring_full || h.ul_free_desc == 0) &&
-		       h.tx_submit_ok > 0;
+		       h.tx_submit_ok > 0 &&
+		       (h.ul_ring_full || h.ul_free_desc == 0 || outstanding > 0);
 
 	suspect_th = max_t(unsigned int, READ_ONCE(mhi_pci_deadman_suspect_ticks), 1U);
 	confirm_th = max_t(unsigned int, READ_ONCE(mhi_pci_deadman_confirm_ticks),
@@ -1648,16 +1823,21 @@ static void mhi_pci_deadman_sample(struct mhi_pci_device *mhi_pdev)
 		return;
 	}
 
+	/*
+	 * Track IP_HW0 data-plane progress (UL completions, DL RX, HW ER 7/8
+	 * MSI IRQs) rather than total MHI MSI count so live QRTR/QMI control
+	 * interrupts cannot mask a frozen IP_HW0 data path.
+	 */
 	if (!ring_stalled || !mhi_pdev->deadman.baseline_valid ||
 	    mhi_pdev->deadman.last_net_gen != h.net_generation ||
-	    mhi_pdev->deadman.last_tx_complete_ok != h.tx_complete_ok ||
+	    mhi_pdev->deadman.last_tx_done_total != tx_done_total ||
 	    mhi_pdev->deadman.last_rx_packets != h.rx_packets ||
-	    mhi_pdev->deadman.last_msi_total != msi_total) {
+	    mhi_pdev->deadman.last_hw_msi_total != hw_msi_total) {
 		mhi_pdev->deadman.baseline_valid = true;
 		mhi_pdev->deadman.last_net_gen = h.net_generation;
-		mhi_pdev->deadman.last_tx_complete_ok = h.tx_complete_ok;
+		mhi_pdev->deadman.last_tx_done_total = tx_done_total;
 		mhi_pdev->deadman.last_rx_packets = h.rx_packets;
-		mhi_pdev->deadman.last_msi_total = msi_total;
+		mhi_pdev->deadman.last_hw_msi_total = hw_msi_total;
 		mhi_pdev->deadman.stall_ticks = 0;
 		mhi_pdev->deadman.state = MHI_DEADMAN_HEALTHY;
 		deadman_state = MHI_DEADMAN_HEALTHY;
@@ -1695,19 +1875,23 @@ static void mhi_pci_deadman_sample(struct mhi_pci_device *mhi_pdev)
 
 	if (log_suspect) {
 		dev_warn(dev,
-			 "%s: deadman SUSPECT ticks=%u ul_free=%d tx_sub=%llu tx_comp=%llu rx=%llu msi=%llu pending=%d\n",
+			 "%s: deadman SUSPECT ticks=%u ul_free=%d out=%lld tx_sub=%llu tx_comp=%llu rx=%llu hw_msi=%llu(ul=%llu,dl=%llu) all_msi=%llu pending=%d\n",
 			 MHI_PCI_BUILD_ID, ticks_now, h.ul_free_desc,
-			 h.tx_submit_ok, h.tx_complete_ok, h.rx_packets,
+			 outstanding, h.tx_submit_ok, h.tx_complete_ok,
+			 h.rx_packets, hw_msi_total, ul_msi, dl_msi,
 			 msi_total, atomic_read(&mhi_cntrl->pending_pkts));
+		mhi_pci_log_ip_hw0_ring_snap(mhi_cntrl, "deadman-suspect");
 	}
 
 	if (log_confirmed) {
 		mhi_pci_freeze_net_trace();
 		dev_err(dev,
-			"%s: deadman CONFIRMED ticks=%u action=%u ul_free=%d tx_sub=%llu tx_comp=%llu rx=%llu msi=%llu pending=%d (tx_trace frozen)\n",
+			"%s: deadman CONFIRMED ticks=%u action=%u ul_free=%d out=%lld tx_sub=%llu tx_comp=%llu rx=%llu hw_msi=%llu(ul=%llu,dl=%llu) all_msi=%llu pending=%d (tx_trace frozen)\n",
 			MHI_PCI_BUILD_ID, ticks_now, action, h.ul_free_desc,
-			h.tx_submit_ok, h.tx_complete_ok, h.rx_packets,
+			outstanding, h.tx_submit_ok, h.tx_complete_ok,
+			h.rx_packets, hw_msi_total, ul_msi, dl_msi,
 			msi_total, atomic_read(&mhi_cntrl->pending_pkts));
+		mhi_pci_log_ip_hw0_ring_snap(mhi_cntrl, "deadman-confirmed");
 	}
 
 	if (schedule_report)
@@ -3067,7 +3251,16 @@ static int mhi_pci_esoc_sys_suspend(struct device *dev)
 
 	err = mhi_pm_suspend(mhi_cntrl);
 	if (err) {
-		dev_err(dev, "%s: M3 suspend failed: %d\n", MHI_PCI_BUILD_ID, err);
+		static DEFINE_RATELIMIT_STATE(m3_snap_rs, 30 * HZ, 1);
+
+		dev_err(dev, "%s: M3 suspend failed: %d (dev_wake=%d pending=%d pm=0x%x dev=%u)\n",
+			MHI_PCI_BUILD_ID, err,
+			atomic_read(&mhi_cntrl->dev_wake),
+			atomic_read(&mhi_cntrl->pending_pkts),
+			mhi_cntrl->pm_state, mhi_cntrl->dev_state);
+		if (err == -EBUSY && atomic_read(&mhi_cntrl->pending_pkts) > 0 &&
+		    __ratelimit(&m3_snap_rs))
+			mhi_pci_log_ip_hw0_ring_snap(mhi_cntrl, "m3-ebusy");
 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
 		mutex_unlock(&mhi_pdev->pm_mutex);
 		return -EBUSY;

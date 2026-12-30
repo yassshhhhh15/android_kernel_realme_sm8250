@@ -1167,8 +1167,11 @@ static int mhi_queue(struct mhi_device *mhi_dev, struct mhi_buf_info *buf_info,
 	if (mhi_chan->dir == DMA_TO_DEVICE)
 		atomic_inc(&mhi_cntrl->pending_pkts);
 
-	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl)))
+	if (likely(MHI_DB_ACCESS_VALID(mhi_cntrl))) {
+		write_lock(&mhi_chan->lock);
 		mhi_ring_chan_db(mhi_cntrl, mhi_chan);
+		write_unlock(&mhi_chan->lock);
+	}
 
 	if (dir == DMA_FROM_DEVICE)
 		mhi_cntrl->runtime_put(mhi_cntrl);
@@ -1508,9 +1511,9 @@ static int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
 
 		read_lock_bh(&mhi_cntrl->pm_lock);
 		if (MHI_DB_ACCESS_VALID(mhi_cntrl)) {
-			read_lock_irq(&mhi_chan->lock);
+			write_lock_irq(&mhi_chan->lock);
 			mhi_ring_chan_db(mhi_cntrl, mhi_chan);
-			read_unlock_irq(&mhi_chan->lock);
+			write_unlock_irq(&mhi_chan->lock);
 		}
 		read_unlock_bh(&mhi_cntrl->pm_lock);
 	}
