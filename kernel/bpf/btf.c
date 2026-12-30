@@ -7139,6 +7139,25 @@ enum bpf_struct_walk_result {
 	WALK_STRUCT,
 };
 
+static bool btf_union_is_homogeneous(const struct btf_type *t)
+{
+	const struct btf_member *m;
+	u32 i, vlen = btf_type_vlen(t), base_type;
+
+	if (!vlen)
+		return false;
+
+	m = btf_type_member(t);
+	base_type = m->type;
+	for_each_member(i, t, m) {
+		if (m->type != base_type ||
+		    __btf_member_bit_offset(t, m) != 0 ||
+		    __btf_member_bitfield_size(t, m) != 0)
+			return false;
+	}
+	return true;
+}
+
 static int btf_struct_walk(struct bpf_verifier_log *log, const struct btf *btf,
 			   const struct btf_type *t, int off, int size,
 			   u32 *next_btf_id, enum bpf_type_flag *flag,
@@ -7160,11 +7179,13 @@ again:
 	}
 
 	vlen = btf_type_vlen(t);
-	if (BTF_INFO_KIND(t->info) == BTF_KIND_UNION && vlen != 1 && !(*flag & PTR_UNTRUSTED))
+	if (BTF_INFO_KIND(t->info) == BTF_KIND_UNION && vlen != 1 &&
+	    !btf_union_is_homogeneous(t) && !(*flag & PTR_UNTRUSTED))
 		/*
 		 * walking unions yields untrusted pointers
-		 * with exception of __bpf_md_ptr and other
-		 * unions with a single member
+		 * with exception of __bpf_md_ptr, single-member unions,
+		 * and homogeneous alias unions (all members identical type
+		 * at offset 0, e.g. rq->donor/curr when !SCHED_PROXY_EXEC)
 		 */
 		*flag |= PTR_UNTRUSTED;
 
