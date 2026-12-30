@@ -510,6 +510,9 @@ int rmnet_map_process_next_hdr_packet(struct sk_buff *skb,
 	struct rmnet_map_v5_csum_header *next_hdr;
 	u8 nexthdr_type;
 
+	if (skb->len < sizeof(struct rmnet_map_header) + sizeof(*next_hdr))
+		return -EINVAL;
+
 	next_hdr = (struct rmnet_map_v5_csum_header *)(skb->data +
 			sizeof(struct rmnet_map_header));
 
@@ -548,10 +551,8 @@ static void rmnet_send_skb(struct rmnet_port *port, struct sk_buff *skb)
 {
 	if (skb_needs_linearize(skb, port->dev->features)) {
 		if (unlikely(__skb_linearize(skb))) {
-			struct rmnet_priv *priv;
-
-			priv = netdev_priv(port->rmnet_dev);
-			this_cpu_inc(priv->pcpu_stats->stats.tx_drops);
+			/* The aggregate can outlive any one of its mux devices. */
+			dev_core_stats_tx_dropped_inc(port->dev);
 			dev_kfree_skb_any(skb);
 			return;
 		}
@@ -598,7 +599,7 @@ unsigned int rmnet_map_tx_aggregate(struct sk_buff *skb, struct rmnet_port *port
 {
 	struct timespec64 diff, last;
 	unsigned int len = skb->len;
-	struct sk_buff *agg_skb;
+	struct sk_buff *agg_skb = NULL;
 	int size;
 
 	spin_lock_bh(&port->agg_lock);
@@ -631,13 +632,13 @@ new_packet:
 	diff = timespec64_sub(port->agg_last, port->agg_time);
 	size = port->egress_agg_params.bytes - port->skbagg_head->len;
 
-	if (skb->len > size) {
+	if (size < 0 || skb->len > size) {
+		/* Rotate under agg_lock. Dropping the lock here lets another
+		 * TX queue install a head that new_packet would overwrite.
+		 */
 		agg_skb = port->skbagg_head;
 		reset_aggr_params(port);
-		spin_unlock_bh(&port->agg_lock);
-		hrtimer_cancel(&port->hrtimer);
-		rmnet_send_skb(port, agg_skb);
-		spin_lock_bh(&port->agg_lock);
+		hrtimer_try_to_cancel(&port->hrtimer);
 		goto new_packet;
 	}
 
@@ -657,25 +658,29 @@ new_packet:
 	    port->skbagg_head->len == port->egress_agg_params.bytes) {
 		agg_skb = port->skbagg_head;
 		reset_aggr_params(port);
+		hrtimer_try_to_cancel(&port->hrtimer);
 		spin_unlock_bh(&port->agg_lock);
-		hrtimer_cancel(&port->hrtimer);
 		rmnet_send_skb(port, agg_skb);
 		return len;
 	}
 
 schedule:
-	if (!hrtimer_active(&port->hrtimer) && port->agg_state != -EINPROGRESS) {
+	if (port->agg_state != -EINPROGRESS) {
 		port->agg_state = -EINPROGRESS;
 		hrtimer_start(&port->hrtimer,
 			      ns_to_ktime(port->egress_agg_params.time_nsec),
 			      HRTIMER_MODE_REL);
 	}
 	spin_unlock_bh(&port->agg_lock);
+	if (agg_skb)
+		rmnet_send_skb(port, agg_skb);
 
 	return len;
 
 no_aggr:
 	spin_unlock_bh(&port->agg_lock);
+	if (agg_skb)
+		rmnet_send_skb(port, agg_skb);
 	skb->protocol = htons(ETH_P_MAP);
 	dev_queue_xmit(skb);
 

@@ -79,6 +79,11 @@ void rmnet_map_command(struct sk_buff *skb, struct rmnet_port *port)
 	unsigned char command_name;
 	unsigned char rc = 0;
 
+	if (skb->len < sizeof(*map_header) + sizeof(cmd->command_name)) {
+		kfree_skb(skb);
+		return;
+	}
+
 	/* Command data immediately follows the MAP header */
 	cmd = (struct rmnet_map_control_command *)(map_header + 1);
 	command_name = cmd->command_name;
@@ -91,6 +96,12 @@ void rmnet_map_command(struct sk_buff *skb, struct rmnet_port *port)
 	case RMNET_MAP_COMMAND_FLOW_DISABLE:
 		rc = rmnet_map_do_flow_control(skb, port, 0);
 		break;
+
+	case RMNET_MAP_COMMAND_FLOW_START:
+	case RMNET_MAP_COMMAND_FLOW_END:
+		/* DL marker notifications have no QMAP ACK */
+		consume_skb(skb);
+		return;
 
 	default:
 		rc = RMNET_MAP_COMMAND_UNSUPPORTED;

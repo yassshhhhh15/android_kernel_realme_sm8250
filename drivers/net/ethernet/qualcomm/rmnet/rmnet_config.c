@@ -32,19 +32,23 @@ struct sm8250_rmnet_ul_agg_params {
 	u32 agg_time;
 };
 
-#define VENDOR_RMNET_INGRESS_CKSUMV5  (1U << 5)
-#define VENDOR_RMNET_EGRESS_CKSUMV5   (1U << 6)
+#define VENDOR_RMNET_INGRESS_COALESCE BIT(4)
+#define VENDOR_RMNET_INGRESS_CKSUMV5  BIT(5)
+#define VENDOR_RMNET_EGRESS_CKSUMV5   BIT(6)
+#define VENDOR_RMNET_EGRESS_PRIORITY  BIT(28)
 
 static u32 sm8250_rmnet_vendor_to_upstream_flags(u32 v)
 {
 	u32 u = v & 0x0fU;
 
+	if (v & VENDOR_RMNET_INGRESS_COALESCE)
+		u |= SM8250_RMNET_INGRESS_FORMAT_COALESCE;
 	if (v & VENDOR_RMNET_INGRESS_CKSUMV5)
 		u |= RMNET_FLAGS_INGRESS_MAP_CKSUMV5;
 	if (v & VENDOR_RMNET_EGRESS_CKSUMV5)
 		u |= RMNET_FLAGS_EGRESS_MAP_CKSUMV5;
-	if (v & SM8250_RMNET_EGRESS_FORMAT_AGGREGATION)
-		u |= SM8250_RMNET_EGRESS_FORMAT_AGGREGATION;
+	u |= v & (SM8250_RMNET_INGRESS_FORMAT_DL_MARKER |
+		  SM8250_RMNET_EGRESS_FORMAT_AGGREGATION);
 	return u;
 }
 
@@ -52,13 +56,34 @@ static u32 sm8250_rmnet_upstream_to_vendor_flags(u32 u)
 {
 	u32 v = u & 0x0fU;
 
+	if (u & SM8250_RMNET_INGRESS_FORMAT_COALESCE)
+		v |= VENDOR_RMNET_INGRESS_COALESCE;
 	if (u & RMNET_FLAGS_INGRESS_MAP_CKSUMV5)
 		v |= VENDOR_RMNET_INGRESS_CKSUMV5;
 	if (u & RMNET_FLAGS_EGRESS_MAP_CKSUMV5)
 		v |= VENDOR_RMNET_EGRESS_CKSUMV5;
-	if (u & SM8250_RMNET_EGRESS_FORMAT_AGGREGATION)
-		v |= SM8250_RMNET_EGRESS_FORMAT_AGGREGATION;
+	v |= u & (SM8250_RMNET_INGRESS_FORMAT_DL_MARKER |
+		  SM8250_RMNET_EGRESS_FORMAT_AGGREGATION);
 	return v;
+}
+
+static u32 rmnet_link_format(u32 old, const struct ifla_rmnet_flags *flags)
+{
+	u32 mask = sm8250_rmnet_vendor_to_upstream_flags(flags->mask);
+	u32 format = sm8250_rmnet_vendor_to_upstream_flags(flags->flags);
+
+	/* librmnetctl sends a complete vendor profile with flags == mask.
+	 * A new WDA negotiation can turn features off (e.g. v5 -> v1).
+	 * Keep ordinary masked updates incremental.
+	 */
+	if (flags->flags == flags->mask &&
+	    (flags->flags & RMNET_FLAGS_INGRESS_DEAGGREGATION) &&
+	    (flags->flags & (VENDOR_RMNET_EGRESS_PRIORITY |
+			     SM8250_RMNET_INGRESS_FORMAT_DL_MARKER |
+			     SM8250_RMNET_EGRESS_FORMAT_AGGREGATION)))
+		return format;
+
+	return (old & ~mask) | (format & mask);
 }
 
 static const struct nla_policy rmnet_policy[__IFLA_RMNET_EXT_MAX] = {
@@ -120,6 +145,7 @@ static int rmnet_register_real_device(struct net_device *real_dev,
 		return -ENOMEM;
 
 	port->dev = real_dev;
+	port->data_format = RMNET_FLAGS_INGRESS_DEAGGREGATION;
 	rc = netdev_rx_handler_register(real_dev, rmnet_rx_handler, port);
 	if (rc) {
 		kfree(port);
@@ -169,7 +195,6 @@ static int rmnet_newlink(struct net_device *dev,
 			 struct netlink_ext_ack *extack)
 {
 	struct net *link_net = rtnl_newlink_link_net(params);
-	u32 data_format = RMNET_FLAGS_INGRESS_DEAGGREGATION;
 	struct nlattr **data = params->data;
 	struct nlattr **tb = params->tb;
 	struct net_device *real_dev;
@@ -178,6 +203,11 @@ static int rmnet_newlink(struct net_device *dev,
 	struct rmnet_port *port;
 	int err = 0;
 	u16 mux_id;
+
+	if (!data || !data[IFLA_RMNET_MUX_ID]) {
+		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
+		return -EINVAL;
+	}
 
 	if (!tb[IFLA_LINK]) {
 		NL_SET_ERR_MSG_MOD(extack, "link not specified");
@@ -214,21 +244,12 @@ static int rmnet_newlink(struct net_device *dev,
 
 	hlist_add_head_rcu(&ep->hlnode, &port->muxed_ep[mux_id]);
 
+	/* Adding a mux without flags must not reset the shared wire format. */
 	if (data[IFLA_RMNET_FLAGS]) {
-		struct ifla_rmnet_flags *flags;
-		u32 uflags, umask;
+		const struct ifla_rmnet_flags *flags = nla_data(data[IFLA_RMNET_FLAGS]);
 
-		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		uflags = sm8250_rmnet_vendor_to_upstream_flags(flags->flags);
-		umask = sm8250_rmnet_vendor_to_upstream_flags(flags->mask);
-		netdev_info(dev, "rmnet: newlink flags 0x%x/0x%x -> 0x%x/0x%x\n",
-			    flags->flags, flags->mask, uflags, umask);
-		data_format &= ~umask;
-		data_format |= uflags & umask;
+		WRITE_ONCE(port->data_format, rmnet_link_format(port->data_format, flags));
 	}
-
-	netdev_dbg(dev, "data format [0x%08X]\n", data_format);
-	port->data_format = data_format;
 
 	if (data[IFLA_RMNET_UL_AGG_PARAMS]) {
 		struct sm8250_rmnet_ul_agg_params *ap = nla_data(data[IFLA_RMNET_UL_AGG_PARAMS]);
@@ -344,10 +365,18 @@ static int rmnet_rtnl_validate(struct nlattr *tb[], struct nlattr *data[],
 {
 	u16 mux_id;
 
-	if (!data || !data[IFLA_RMNET_MUX_ID]) {
-		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
+	if (!data)
 		return -EINVAL;
-	}
+
+	/* RTM_NEWLINK validates both creation and updates. netmgrd sends
+	 * aggregation and flow-control requests independently of mux setup.
+	 */
+	if (data[IFLA_RMNET_DFC_QOS])
+		return data[IFLA_RMNET_MUX_ID] || data[IFLA_RMNET_FLAGS] ||
+		       data[IFLA_RMNET_UL_AGG_PARAMS] ? -EINVAL : 0;
+	if (!data[IFLA_RMNET_MUX_ID])
+		return data[IFLA_RMNET_UL_AGG_PARAMS] || data[IFLA_RMNET_FLAGS] ?
+		       0 : -EINVAL;
 
 	mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
 	if (mux_id > (RMNET_MAX_LOGICAL_EP - 1)) {
@@ -376,6 +405,10 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 
 	port = rmnet_get_port_rtnl(real_dev);
 
+	if (data[IFLA_RMNET_DFC_QOS])
+		return sm8250_rmnet_ctl_change_link(real_dev,
+						   nla_data(data[IFLA_RMNET_DFC_QOS]));
+
 	if (data[IFLA_RMNET_MUX_ID]) {
 		mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
 
@@ -403,19 +436,17 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 
 	if (data[IFLA_RMNET_FLAGS]) {
 		struct ifla_rmnet_flags *flags;
-		u32 old_data_format, uflags, umask;
+		u32 old_data_format, format;
 
 		old_data_format = port->data_format;
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		uflags = sm8250_rmnet_vendor_to_upstream_flags(flags->flags);
-		umask = sm8250_rmnet_vendor_to_upstream_flags(flags->mask);
-		netdev_info(dev, "rmnet: changelink flags 0x%x/0x%x -> 0x%x/0x%x\n",
-			    flags->flags, flags->mask, uflags, umask);
-		port->data_format &= ~umask;
-		port->data_format |= uflags & umask;
+		format = rmnet_link_format(old_data_format, flags);
+		netdev_info(dev, "rmnet: changelink flags 0x%x/0x%x -> format 0x%x\n",
+			    flags->flags, flags->mask, format);
+		WRITE_ONCE(port->data_format, format);
 
 		if (rmnet_vnd_update_dev_mtu(port, real_dev)) {
-			port->data_format = old_data_format;
+			WRITE_ONCE(port->data_format, old_data_format);
 			NL_SET_ERR_MSG_MOD(extack, "Invalid MTU on real dev");
 			return -EINVAL;
 		}

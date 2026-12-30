@@ -72,6 +72,7 @@
 #include <linux/mhi.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/rcupdate.h>
 #include <linux/seq_file.h>
@@ -80,6 +81,8 @@
 #include <linux/string.h>
 #include <linux/workqueue.h>
 #include <net/rtnetlink.h>
+
+#include "rmnet_config.h"
 
 #define RMNET_CTL_MRU		256
 #define SM8250_RMNET_CTL_DBGFS	"sm8250_rmnet_ctl"
@@ -98,6 +101,13 @@
 #define QMAP_DFC_POWERSAVE	14
 #define QMAP_LL_SWITCH		25
 #define QMAP_LL_SWITCH_STATUS	26
+
+/* Qualcomm IFLA_RMNET_DFC_QOS uses tcmsg as a client control message. */
+#define RMNET_DFC_CLIENT_SETUP	4
+#define RMNET_DFC_CLIENT_DELETE	5
+#define RMNET_DFC_MODE_MASK	GENMASK(3, 0)
+#define RMNET_DFC_MODE_SA	4
+#define RMNET_DFC_QMAP		BIT(5)
 
 /* Sizes of the vendor dfc_qmap.c payload structs (header included). */
 #define RMNET_QMAP_DFC_IND_LEN		32
@@ -122,6 +132,17 @@ struct qmap_cmd_hdr {
 	__be32	tx_id;
 } __aligned(1);
 
+struct qmap_dfc_config {
+	struct qmap_cmd_hdr hdr;
+	u8 version;
+	u8 indication;
+	u8 reserved;
+	u8 tx_info;
+	__be32 ep_type;
+	__be32 iface_id;
+	__be32 reserved2;
+} __aligned(1);
+
 struct rmnet_ctl_stats {
 	atomic64_t rx_pkts;
 	atomic64_t rx_invalid;
@@ -132,6 +153,8 @@ struct rmnet_ctl_stats {
 	atomic64_t rx_end_marker_short;
 	atomic64_t rx_dfc_config_ack;
 	atomic64_t rx_dfc_config_req;
+	atomic64_t tx_dfc_config;
+	atomic64_t tx_dfc_config_resend;
 	atomic64_t rx_dfc_query_ack;
 	atomic64_t rx_dfc_query_req;
 	atomic64_t rx_powersave_req;
@@ -221,6 +244,14 @@ struct rmnet_fc_mux {
 
 struct sm8250_rmnet_ctl {
 	struct mhi_device *mhi_dev;
+	struct list_head node;
+	atomic_t tx_id;
+	unsigned long dfc_clients;
+	spinlock_t dfc_cfg_lock; /* protects dfc_cfg_* resend state */
+	struct qmap_dfc_config dfc_cfg_last;
+	bool dfc_cfg_valid;
+	bool dfc_cfg_acked;
+	bool dfc_cfg_resent;
 	spinlock_t rx_lock;
 	spinlock_t tx_lock;
 	atomic_t in_reset;
@@ -233,6 +264,10 @@ struct sm8250_rmnet_ctl {
 	struct delayed_work fc_work;
 	struct rmnet_fc_mux fc_mux[RMNET_FC_MAX_MUX];
 };
+
+/* Serialize client requests with removal of the matching MHI channel. */
+static LIST_HEAD(rmnet_ctl_devices);
+static DEFINE_MUTEX(rmnet_ctl_lock);
 
 static bool fc_enable = true;
 module_param(fc_enable, bool, 0644);
@@ -537,22 +572,21 @@ static unsigned int rmnet_fc_paused_now(struct sm8250_rmnet_ctl *ctx)
 	return n;
 }
 
-/* Queue an ACK copy on the RMNET_CTL UL channel (stage 1 path). */
-static void sm8250_rmnet_ctl_tx_frame(struct sm8250_rmnet_ctl *ctx,
-				   const void *data, size_t len, u8 ack_type)
+/* Queue a command or reply on the RMNET_CTL UL channel. */
+static int sm8250_rmnet_ctl_tx_frame(struct sm8250_rmnet_ctl *ctx,
+				     const void *data, size_t len, u8 cmd_type)
 {
 	struct mhi_device *mhi_dev = ctx->mhi_dev;
 	void *buf;
 	int rc;
 
-	buf = kmalloc(len, GFP_ATOMIC);
+	buf = kmemdup(data, len, GFP_ATOMIC);
 	if (!buf) {
 		atomic64_inc(&ctx->stats.tx_err);
-		return;
+		return -ENOMEM;
 	}
-	memcpy(buf, data, len);
 	/* cmd_type occupies the low two bits of byte 5. */
-	((u8 *)buf)[5] = (((u8 *)buf)[5] & 0xfc) | (ack_type & 0x03);
+	((u8 *)buf)[5] = (((u8 *)buf)[5] & 0xfc) | (cmd_type & 0x03);
 
 	spin_lock_bh(&ctx->tx_lock);
 	rc = mhi_queue_buf(mhi_dev, DMA_TO_DEVICE, buf, len, MHI_EOT);
@@ -561,17 +595,142 @@ static void sm8250_rmnet_ctl_tx_frame(struct sm8250_rmnet_ctl *ctx,
 		kfree(buf);
 		atomic64_inc(&ctx->stats.tx_err);
 		dev_err_ratelimited(&mhi_dev->dev,
-				    "RMNET_CTL tx ack queue failed: %d\n", rc);
-		return;
+				    "RMNET_CTL tx queue failed: %d\n", rc);
+		return rc;
 	}
 	atomic64_inc(&ctx->stats.tx_pkts);
-	if (ack_type == QMAP_CMD_ACK)
+	if (cmd_type == QMAP_CMD_ACK)
 		atomic64_inc(&ctx->stats.tx_ack);
-	else if (ack_type == QMAP_CMD_UNSUPPORTED)
+	else if (cmd_type == QMAP_CMD_UNSUPPORTED)
 		atomic64_inc(&ctx->stats.tx_unsupported);
-	else if (ack_type == QMAP_CMD_INVALID)
+	else if (cmd_type == QMAP_CMD_INVALID)
 		atomic64_inc(&ctx->stats.tx_invalid);
+	return 0;
 }
+
+static void rmnet_dfc_maybe_resend_config(struct sm8250_rmnet_ctl *ctx)
+{
+	struct qmap_dfc_config cfg;
+	bool do_resend = false;
+	u32 tx_id;
+	int rc;
+
+	if (atomic_read(&ctx->in_reset))
+		return;
+
+	spin_lock_bh(&ctx->dfc_cfg_lock);
+	if (ctx->dfc_cfg_valid && !ctx->dfc_cfg_acked && !ctx->dfc_cfg_resent) {
+		cfg = ctx->dfc_cfg_last;
+		ctx->dfc_cfg_resent = true;
+		do_resend = true;
+	}
+	spin_unlock_bh(&ctx->dfc_cfg_lock);
+
+	if (!do_resend)
+		return;
+
+	tx_id = (u32)atomic_inc_return(&ctx->tx_id);
+	cfg.hdr.tx_id = htonl(tx_id);
+	rc = sm8250_rmnet_ctl_tx_frame(ctx, &cfg, sizeof(cfg), QMAP_CMD_REQUEST);
+	if (!rc) {
+		atomic64_inc(&ctx->stats.tx_dfc_config);
+		atomic64_inc(&ctx->stats.tx_dfc_config_resend);
+	} else if (rc == -EAGAIN) {
+		spin_lock_bh(&ctx->dfc_cfg_lock);
+		ctx->dfc_cfg_resent = false;
+		spin_unlock_bh(&ctx->dfc_cfg_lock);
+	}
+	dev_info_ratelimited(&ctx->mhi_dev->dev,
+			     "RMNET_CTL resend DFC_CONFIG ep=%u iface=%u tx_id=%u rc=%d\n",
+			     ntohl(cfg.ep_type), ntohl(cfg.iface_id), tx_id, rc);
+}
+
+static int rmnet_dfc_client_change(struct sm8250_rmnet_ctl *ctx,
+				   const struct tcmsg *tcm)
+{
+	/* The vendor ABI maps instance zero and nonzero to separate clients. */
+	unsigned long client = BIT(!!tcm->tcm_handle);
+	struct qmap_dfc_config config = {};
+	u32 tx_id;
+	int rc;
+
+	if (tcm->tcm_family == RMNET_DFC_CLIENT_DELETE) {
+		ctx->dfc_clients &= ~client;
+		if (!ctx->dfc_clients) {
+			spin_lock_bh(&ctx->dfc_cfg_lock);
+			ctx->dfc_cfg_valid = false;
+			ctx->dfc_cfg_acked = false;
+			ctx->dfc_cfg_resent = false;
+			spin_unlock_bh(&ctx->dfc_cfg_lock);
+		}
+		dev_info(&ctx->mhi_dev->dev,
+			 "RMNET_CTL dfc client delete handle=%u clients=0x%lx\n",
+			 tcm->tcm_handle, ctx->dfc_clients);
+		return 0;
+	}
+	if (tcm->tcm_family != RMNET_DFC_CLIENT_SETUP ||
+	    !(tcm->tcm_ifindex & RMNET_DFC_QMAP) ||
+	    (tcm->tcm_ifindex & RMNET_DFC_MODE_MASK) != RMNET_DFC_MODE_SA)
+		return -EOPNOTSUPP;
+	if (atomic_read(&ctx->in_reset))
+		return -ENETDOWN;
+	if (ctx->dfc_clients & client)
+		return 0;
+
+	/* Subscribe to grants and TX link changes on the negotiated endpoint.
+	 * CONFIG goes over RMNET_CTL. IND and END_MARKER ACKs stay in-band.
+	 */
+	BUILD_BUG_ON(sizeof(config) != 28);
+	tx_id = (u32)atomic_inc_return(&ctx->tx_id);
+	config.hdr.cd_bit = 1;
+	config.hdr.pkt_len = htons(sizeof(config) - QMAP_HDR_LEN);
+	config.hdr.cmd_name = QMAP_DFC_CONFIG;
+	config.hdr.tx_id = htonl(tx_id);
+	config.version = 1;
+	config.indication = QMAP_DFC_IND;
+	config.tx_info = 1;
+	config.ep_type = htonl(tcm->tcm_info);
+	config.iface_id = htonl(tcm->tcm_parent);
+
+	rc = sm8250_rmnet_ctl_tx_frame(ctx, &config, sizeof(config), QMAP_CMD_REQUEST);
+	dev_info(&ctx->mhi_dev->dev,
+		 "RMNET_CTL tx DFC_CONFIG h=%u idx=0x%x ep=%u iface=%u tx_id=%u rc=%d\n",
+		 tcm->tcm_handle, tcm->tcm_ifindex,
+		 tcm->tcm_info, tcm->tcm_parent, tx_id, rc);
+	if (!rc) {
+		atomic64_inc(&ctx->stats.tx_dfc_config);
+		ctx->dfc_clients |= client;
+		spin_lock_bh(&ctx->dfc_cfg_lock);
+		ctx->dfc_cfg_last = config;
+		ctx->dfc_cfg_valid = true;
+		ctx->dfc_cfg_acked = false;
+		ctx->dfc_cfg_resent = false;
+		spin_unlock_bh(&ctx->dfc_cfg_lock);
+	}
+	return rc;
+}
+
+int sm8250_rmnet_ctl_change_link(struct net_device *real_dev,
+				 const struct tcmsg *tcm)
+{
+	struct device *dev = real_dev->dev.parent;
+	struct sm8250_rmnet_ctl *ctx;
+
+	/* Use the same physical link as the in-band ACK and queue handlers. */
+	if (!dev || !net_eq(dev_net(real_dev), &init_net) ||
+	    strcmp(real_dev->name, "rmnet_mhi0"))
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&rmnet_ctl_lock);
+	list_for_each_entry(ctx, &rmnet_ctl_devices, node) {
+		if (dev->bus == ctx->mhi_dev->dev.bus &&
+		    dev->parent == ctx->mhi_dev->dev.parent &&
+		    !strcmp(to_mhi_device(dev)->name, "IP_HW0"))
+			return rmnet_dfc_client_change(ctx, tcm);
+	}
+	return -ENODEV;
+}
+EXPORT_SYMBOL_GPL(sm8250_rmnet_ctl_change_link);
 
 /*
  * Stage 1b: send an ACK in-band on the physical data netdev
@@ -711,6 +870,7 @@ static void rmnet_qmap_cmd_handler(struct sm8250_rmnet_ctl *ctx,
 		 *   tcp_bidir @19 bit0
 		 *   grant @20: __be32 (ignored when tx_info_valid)
 		 */
+		rmnet_dfc_maybe_resend_config(ctx);
 		atomic64_inc(&ctx->stats.rx_dfc_ind);
 		if (((const u8 *)data)[17] & 0x01) {
 			atomic64_inc(&ctx->stats.rx_ind_txinfo);
@@ -754,7 +914,13 @@ static void rmnet_qmap_cmd_handler(struct sm8250_rmnet_ctl *ctx,
 		return;
 	case QMAP_DFC_CONFIG:
 		if (cmd_type == QMAP_CMD_ACK) {
+			spin_lock_bh(&ctx->dfc_cfg_lock);
+			ctx->dfc_cfg_acked = true;
+			spin_unlock_bh(&ctx->dfc_cfg_lock);
 			atomic64_inc(&ctx->stats.rx_dfc_config_ack);
+			dev_info(&mhi_dev->dev,
+				 "RMNET_CTL rx DFC_CONFIG ACK tx_id=%u\n",
+				 ntohl(cmd->tx_id));
 			return;
 		}
 		if (cmd_type == QMAP_CMD_REQUEST) {
@@ -890,6 +1056,9 @@ static int rmnet_ctl_stats_show(struct seq_file *seq, void *arg)
 	seq_printf(seq, "rx_end_marker_short=%lld\n", (long long)atomic64_read(&s->rx_end_marker_short));
 	seq_printf(seq, "rx_dfc_config_ack=%lld\n", (long long)atomic64_read(&s->rx_dfc_config_ack));
 	seq_printf(seq, "rx_dfc_config_req=%lld\n", (long long)atomic64_read(&s->rx_dfc_config_req));
+	seq_printf(seq, "tx_dfc_config=%lld\n", (long long)atomic64_read(&s->tx_dfc_config));
+	seq_printf(seq, "tx_dfc_config_resend=%lld\n",
+		   (long long)atomic64_read(&s->tx_dfc_config_resend));
 	seq_printf(seq, "rx_dfc_query_ack=%lld\n", (long long)atomic64_read(&s->rx_dfc_query_ack));
 	seq_printf(seq, "rx_dfc_query_req=%lld\n", (long long)atomic64_read(&s->rx_dfc_query_req));
 	seq_printf(seq, "rx_powersave_req=%lld\n", (long long)atomic64_read(&s->rx_powersave_req));
@@ -948,6 +1117,8 @@ static void rmnet_ctl_stats_init(struct rmnet_ctl_stats *s)
 	atomic64_set(&s->rx_end_marker_short, 0);
 	atomic64_set(&s->rx_dfc_config_ack, 0);
 	atomic64_set(&s->rx_dfc_config_req, 0);
+	atomic64_set(&s->tx_dfc_config, 0);
+	atomic64_set(&s->tx_dfc_config_resend, 0);
 	atomic64_set(&s->rx_dfc_query_ack, 0);
 	atomic64_set(&s->rx_dfc_query_req, 0);
 	atomic64_set(&s->rx_powersave_req, 0);
@@ -989,6 +1160,8 @@ static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
 	if (!ctx)
 		return -ENOMEM;
 	ctx->mhi_dev = mhi_dev;
+	atomic_set(&ctx->tx_id, 0);
+	spin_lock_init(&ctx->dfc_cfg_lock);
 	spin_lock_init(&ctx->rx_lock);
 	spin_lock_init(&ctx->tx_lock);
 	atomic_set(&ctx->in_reset, 0);
@@ -1004,6 +1177,10 @@ static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
 		return rc;
 	}
 	sm8250_rmnet_ctl_refill(ctx, GFP_KERNEL, NULL);
+
+	mutex_lock(&rmnet_ctl_lock);
+	list_add(&ctx->node, &rmnet_ctl_devices);
+	mutex_unlock(&rmnet_ctl_lock);
 
 	ctx->dbgfs_dir = debugfs_create_dir(SM8250_RMNET_CTL_DBGFS, NULL);
 	if (!IS_ERR_OR_NULL(ctx->dbgfs_dir) &&
@@ -1021,6 +1198,10 @@ static void sm8250_rmnet_ctl_remove(struct mhi_device *mhi_dev)
 
 	if (ctx) {
 		int i;
+
+		mutex_lock(&rmnet_ctl_lock);
+		list_del(&ctx->node);
+		mutex_unlock(&rmnet_ctl_lock);
 
 		/* No new DFC stop or watchdog arm after this point. */
 		spin_lock_bh(&ctx->fc_lock);
