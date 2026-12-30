@@ -86,6 +86,7 @@
 #include <linux/crc32.h>
 #include <linux/ctype.h>
 #include <linux/math64.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include "check.h"
 #include "efi.h"
@@ -692,6 +693,40 @@ static void utf16_le_to_7bit(const __le16 *in, unsigned int size, u8 *out)
 	}
 }
 
+/* OPLUS GPTs use legacy OPPO labels; Android fstab expects OPLUS names. */
+static const struct {
+	const char *old_name;
+	const char *new_name;
+} oplus_partition_names[] = {
+	{ "oppodycnvbk", "oplusdycnvbk" },
+	{ "oppostanvbk", "oplusstanvbk" },
+	{ "opporeserve1", "oplusreserve1" },
+	{ "opporeserve2", "oplusreserve2" },
+	{ "opporeserve3", "oplusreserve3" },
+	{ "opporeserve4", "oplusreserve4" },
+	{ "opporeserve5", "oplusreserve5" },
+};
+
+static void oplus_normalize_partition_name(char *name, size_t size)
+{
+	unsigned int i;
+
+	if (!of_machine_is_compatible("qcom,sm8250"))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(oplus_partition_names); i++) {
+		const char *old_name = oplus_partition_names[i].old_name;
+		const char *new_name = oplus_partition_names[i].new_name;
+
+		if (strcmp(name, old_name))
+			continue;
+
+		strscpy(name, new_name, size);
+		pr_warn("renamed GPT partition %s to %s\n", old_name, new_name);
+		return;
+	}
+}
+
 /**
  * efi_partition - scan for GPT partitions
  * @state: disk parsed partitions
@@ -749,19 +784,7 @@ int efi_partition(struct parsed_partitions *state)
 		label_max = min(ARRAY_SIZE(info->volname) - 1,
 				ARRAY_SIZE(ptes[i].partition_name));
 		utf16_le_to_7bit(ptes[i].partition_name, label_max, info->volname);
-		/*
-		 * OPLUS userspace (fstab, init scripts) names the GPT
-		 * "opporeserveN" partitions "oplusreserveN", as the vendor
-		 * kernel renames them; do the same so by-name links match.
-		 */
-		if (IS_ENABLED(CONFIG_ARCH_QCOM) &&
-		    !strncmp((char *)info->volname, "opporeserve", 11)) {
-			char tail[PARTITION_META_INFO_VOLNAMELTH];
-
-			strscpy(tail, (char *)info->volname + 11, sizeof(tail));
-			snprintf((char *)info->volname, sizeof(info->volname),
-				 "oplusreserve%s", tail);
-		}
+		oplus_normalize_partition_name(info->volname, sizeof(info->volname));
 		state->parts[i + 1].has_info = true;
 	}
 	kfree(ptes);
