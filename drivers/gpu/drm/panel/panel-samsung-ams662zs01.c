@@ -40,6 +40,8 @@ struct samsung_ams662zs01 {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;
+	bool seed_set;
+	u32 seed_mode;
 	u16 last_bl;
 	int vrefresh;
 };
@@ -237,6 +239,139 @@ static int ams662zs01_ofp_set_refresh_rate(void *priv, int vrefresh)
 	return dsi_ctx.accum_err;
 }
 
+/* Stock 21623 qcom,mdss-dsi-seed-{0,1,2,3,off}-command */
+static int ams662zs01_write_seed_locked(struct samsung_ams662zs01 *ctx, u32 mode,
+					bool use_hs)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned long saved_flags = ctx->dsi->mode_flags;
+
+	if (use_hs)
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	else
+		ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	switch (mode) {
+	case 0:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03, 0x8f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x8f, 0x05);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xce);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x18, 0x68);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x68,
+					     0xe2, 0x1a, 0x1a, 0x1a, 0x82, 0x04, 0xf0,
+					     0x80, 0x00, 0x00, 0x00, 0x00, 0xff, 0x90);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xc6);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x21, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x06);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x62);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62,
+					     0xe5, 0x02, 0x00, 0x1e, 0xf2, 0x04, 0x0b,
+					     0x06, 0xe5, 0x28, 0xf3, 0xf7, 0xf8, 0x08,
+					     0xff, 0xea, 0xf4, 0x02, 0xff, 0xff, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x01, 0x00);
+		mipi_dsi_msleep(&dsi_ctx, 24);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 1:
+	case 3:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03, 0x8f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x8f, 0x25);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xce);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x18, 0x68);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x68,
+					     0xe2, 0x1a, 0x1a, 0x1a, 0x82, 0x04, 0xf0,
+					     0x80, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xc6);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x21, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x06);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x62);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62,
+					     0xd3, 0x01, 0x00, 0x19, 0xfd, 0x00, 0x0b,
+					     0x04, 0xe2, 0x21, 0xe5, 0xe4, 0xde, 0x06,
+					     0xec, 0xfa, 0xfd, 0x01, 0xff, 0xff, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x01, 0x00);
+		mipi_dsi_msleep(&dsi_ctx, 24);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	case 2:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03, 0x8f);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x8f, 0x05);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xce);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x18, 0x68);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x68,
+					     0xe2, 0x1a, 0x1a, 0x1a, 0x82, 0x04, 0xf0,
+					     0x80, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x28, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xc6);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x21, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x06);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x62);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62,
+					     0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00,
+					     0x00, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00,
+					     0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x01, 0x00);
+		mipi_dsi_msleep(&dsi_ctx, 24);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	default:
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x01);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+		break;
+	}
+
+	ctx->dsi->mode_flags = saved_flags;
+	if (dsi_ctx.accum_err)
+		dev_warn(&ctx->dsi->dev, "ams662zs01 seed mode %u failed: %d\n",
+			 mode, dsi_ctx.accum_err);
+
+	return dsi_ctx.accum_err;
+}
+
+static int ams662zs01_ofp_set_seed(void *priv, u32 mode)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	int ret = 0;
+
+	if (!ctx)
+		return -ENODEV;
+
+	/* The vendor HAL adds 100 to some of the modes */
+	if (mode >= 100)
+		mode -= 100;
+
+	mutex_lock(&ctx->lock);
+	ctx->seed_mode = mode;
+	ctx->seed_set = true;
+	if (ctx->prepared && !ctx->hbm_active)
+		ret = ams662zs01_write_seed_locked(ctx, mode, true);
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
 static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.version = "AMS662ZS01",
 	.manufacture = "samsung1024",
@@ -254,6 +389,7 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.get_brightness = ams662zs01_ofp_get_brightness,
 	.set_brightness = ams662zs01_ofp_set_brightness,
 	.set_refresh_rate = ams662zs01_ofp_set_refresh_rate,
+	.set_seed = ams662zs01_ofp_set_seed,
 };
 
 static inline struct samsung_ams662zs01 *to_samsung_ams662zs01(struct drm_panel *panel)
@@ -401,6 +537,9 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 		if (br > 0)
 			mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, br);
 	}
+
+	if (ctx->seed_set)
+		ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
