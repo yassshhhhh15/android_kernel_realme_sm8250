@@ -12,6 +12,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/oplus_devinfo.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
@@ -1032,7 +1033,7 @@ static void oplus_display_create_devinfo_lcd(void)
 
 	if (oplus_devinfo_lcd)
 		return;
-	dir = proc_mkdir("devinfo", NULL);
+	dir = oplus_devinfo_get_dir() ?: proc_mkdir("devinfo", NULL);
 	if (dir)
 		oplus_devinfo_lcd = proc_create_single("lcd", 0444, dir,
 						       oplus_devinfo_lcd_show);

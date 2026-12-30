@@ -678,11 +678,12 @@ config OPLUS_KMSG_WB
 	  buffer inside oplusreserve5 / opporeserve5 / kernel_log partitions.
 
 config OPLUS_MANIFEST
-	bool "OPLUS VINTF manifest procfs symlinks"
+	bool "OPLUS VINTF manifest and devinfo procfs nodes"
 	depends on OF && PROC_FS
 	help
-	  Creates /proc/oplusVersion/{manifest,telephony_manifest} and
-	  /proc/oplusManifest/network_manifest symlinks from bootargs.
+	  Creates /proc/oplusVersion/{manifest,telephony_manifest},
+	  /proc/oplusManifest/network_manifest symlinks from bootargs,
+	  and /proc/devinfo/ddr_type from /memory ddr_device_type.
 
 config OPLUS_FEATURE_HANS
 	tristate "OPLUS HANS frozen-app wakeup monitor"
