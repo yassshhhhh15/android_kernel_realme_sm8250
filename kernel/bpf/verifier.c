@@ -19736,6 +19736,21 @@ static bool states_equal(struct bpf_verifier_env *env,
 	return true;
 }
 
+static bool is_unlinked_unbounded_scalar(const struct bpf_reg_state *reg)
+{
+	return reg->type == SCALAR_VALUE &&
+	       !reg->id &&
+	       reg->smin_value == S64_MIN &&
+	       reg->smax_value == S64_MAX &&
+	       reg->umin_value == 0 &&
+	       reg->umax_value == U64_MAX &&
+	       reg->s32_min_value == S32_MIN &&
+	       reg->s32_max_value == S32_MAX &&
+	       reg->u32_min_value == 0 &&
+	       reg->u32_max_value == U32_MAX &&
+	       tnum_is_unknown(reg->var_off);
+}
+
 /* find precise scalars in the previous equivalent state and
  * propagate them into the current state
  */
@@ -19755,7 +19770,8 @@ static int propagate_precision(struct bpf_verifier_env *env,
 		first = true;
 		for (i = 0; i < BPF_REG_FP; i++, state_reg++) {
 			if (state_reg->type != SCALAR_VALUE ||
-			    !state_reg->precise)
+			    !state_reg->precise ||
+			    is_unlinked_unbounded_scalar(state_reg))
 				continue;
 			if (env->log.level & BPF_LOG_LEVEL2) {
 				if (first)
@@ -19772,7 +19788,8 @@ static int propagate_precision(struct bpf_verifier_env *env,
 				continue;
 			state_reg = &state->stack[i].spilled_ptr;
 			if (state_reg->type != SCALAR_VALUE ||
-			    !state_reg->precise)
+			    !state_reg->precise ||
+			    is_unlinked_unbounded_scalar(state_reg))
 				continue;
 			if (env->log.level & BPF_LOG_LEVEL2) {
 				if (first)
