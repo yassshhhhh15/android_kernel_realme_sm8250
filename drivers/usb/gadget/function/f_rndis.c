@@ -1008,7 +1008,70 @@ static struct usb_function *rndis_alloc(struct usb_function_instance *fi)
 	return &rndis->port.func;
 }
 
-DECLARE_USB_FUNCTION_INIT(rndis, rndis_alloc_inst, rndis_alloc);
+/*
+ * Vendor init scripts of Qualcomm devices use the function gsi.rndis, which is
+ * RNDIS with hardware offload there. Provide it without the offload. The scripts
+ * and Android expect the name rndis0; Android takes usb0 for an Ethernet adapter
+ * and removes its address.
+ */
+static int gsi_set_inst_name(struct usb_function_instance *fi, const char *name)
+{
+	/* The other instances (rmnet, dpl...) are not RNDIS */
+	return strcmp(name, "rndis") ? -ENOENT : 0;
+}
+
+static struct usb_function_instance *gsi_alloc_inst(void)
+{
+	static const char ifname[] = "rndis%d";
+	struct usb_function_instance *fi;
+	struct f_rndis_opts *opts;
+	int ret;
+
+	fi = rndis_alloc_inst();
+	if (IS_ERR(fi))
+		return fi;
+
+	opts = container_of(fi, struct f_rndis_opts, func_inst);
+	ret = gether_set_ifname(opts->net, ifname, strlen(ifname));
+	if (ret) {
+		rndis_free_inst(fi);
+		return ERR_PTR(ret);
+	}
+
+	opts->class = USB_CLASS_WIRELESS_CONTROLLER;
+	opts->subclass = 0x01;
+	opts->protocol = 0x03;
+	fi->set_inst_name = gsi_set_inst_name;
+
+	return fi;
+}
+
+DECLARE_USB_FUNCTION(rndis, rndis_alloc_inst, rndis_alloc);
+DECLARE_USB_FUNCTION(gsi, gsi_alloc_inst, rndis_alloc);
+
+static int __init rndismod_init(void)
+{
+	int ret;
+
+	ret = usb_function_register(&rndisusb_func);
+	if (ret)
+		return ret;
+
+	ret = usb_function_register(&gsiusb_func);
+	if (ret)
+		usb_function_unregister(&rndisusb_func);
+
+	return ret;
+}
+
+static void __exit rndismod_exit(void)
+{
+	usb_function_unregister(&gsiusb_func);
+	usb_function_unregister(&rndisusb_func);
+}
+module_init(rndismod_init);
+module_exit(rndismod_exit);
+
 MODULE_DESCRIPTION("RNDIS link function driver");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("David Brownell");
