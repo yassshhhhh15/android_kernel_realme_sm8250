@@ -135,209 +135,211 @@
 
 #define Q6ROUTING_TX_MIXERS(id)						\
 	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_MI2S_TX", SECONDARY_MI2S_TX,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_MI2S_TX", TERTIARY_MI2S_TX,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_MI2S_TX", QUATERNARY_MI2S_TX,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_MI2S_TX", QUINARY_MI2S_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_0_TX", SLIMBUS_0_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_1_TX", SLIMBUS_1_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_2_TX", SLIMBUS_2_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_3_TX", SLIMBUS_3_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_4_TX", SLIMBUS_4_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_5_TX", SLIMBUS_5_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_6_TX", SLIMBUS_6_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_7_TX", SLIMBUS_7_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SLIM_7_TX", SLIMBUS_7_TX,			\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_0", PRIMARY_TDM_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_1", PRIMARY_TDM_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_2", PRIMARY_TDM_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_3", PRIMARY_TDM_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_4", PRIMARY_TDM_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_5", PRIMARY_TDM_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_6", PRIMARY_TDM_TX_6,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_7", PRIMARY_TDM_TX_7,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_0", SECONDARY_TDM_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_1", SECONDARY_TDM_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_2", SECONDARY_TDM_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_3", SECONDARY_TDM_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_4", SECONDARY_TDM_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_5", SECONDARY_TDM_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_6", SECONDARY_TDM_TX_6,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("SEC_TDM_TX_7", SECONDARY_TDM_TX_7,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_0", TERTIARY_TDM_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_1", TERTIARY_TDM_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_2", TERTIARY_TDM_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_3", TERTIARY_TDM_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_4", TERTIARY_TDM_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_5", TERTIARY_TDM_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_6", TERTIARY_TDM_TX_6,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TERT_TDM_TX_7", TERTIARY_TDM_TX_7,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_0", QUATERNARY_TDM_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_1", QUATERNARY_TDM_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_2", QUATERNARY_TDM_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_3", QUATERNARY_TDM_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_4", QUATERNARY_TDM_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_5", QUATERNARY_TDM_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_6", QUATERNARY_TDM_TX_6,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUAT_TDM_TX_7", QUATERNARY_TDM_TX_7,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_0", QUINARY_TDM_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_1", QUINARY_TDM_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_2", QUINARY_TDM_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_3", QUINARY_TDM_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_4", QUINARY_TDM_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_5", QUINARY_TDM_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_6", QUINARY_TDM_TX_6,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("QUIN_TDM_TX_7", QUINARY_TDM_TX_7,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("WSA_CODEC_DMA_TX_0", WSA_CODEC_DMA_TX_0,	\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("WSA_CODEC_DMA_TX_1", WSA_CODEC_DMA_TX_1,	\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("WSA_CODEC_DMA_TX_2", WSA_CODEC_DMA_TX_2,	\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("VA_CODEC_DMA_TX_0", VA_CODEC_DMA_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("VA_CODEC_DMA_TX_1", VA_CODEC_DMA_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("VA_CODEC_DMA_TX_2", VA_CODEC_DMA_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_0", TX_CODEC_DMA_TX_0,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_1", TX_CODEC_DMA_TX_1,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_2", TX_CODEC_DMA_TX_2,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_3", TX_CODEC_DMA_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_3", TX_CODEC_DMA_TX_3,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_4", TX_CODEC_DMA_TX_4,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_5", TX_CODEC_DMA_TX_5,		\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),				\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("USB_AUDIO_TX", USB_TX,				\
-		id, 1, 0, msm_routing_get_audio_mixer,			\
-		msm_routing_put_audio_mixer),
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),
+
+#define MAX_FRONTENDS	(MSM_FRONTEND_DAI_MULTIMEDIA16 + 1)
 
 struct session_data {
 	int state;
@@ -350,13 +352,13 @@ struct session_data {
 	int channels;
 	int perf_mode;
 	int numcopps;
-	int fedai_id;
 	unsigned long copp_map;
 	struct q6copp *copps[MAX_COPPS_PER_PORT];
 };
 
 struct msm_routing_data {
-	struct session_data sessions[MAX_SESSIONS];
+	/* by frontend and direction */
+	struct session_data sessions[MAX_FRONTENDS][SNDRV_PCM_STREAM_LAST + 1];
 	struct session_data port_data[AFE_MAX_PORTS];
 	struct device *dev;
 	struct mutex lock;
@@ -388,18 +390,19 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 		return -EINVAL;
 	}
 
-	session = &routing_data->sessions[stream_id - 1];
+	if (fedai_id < 0 || fedai_id >= MAX_FRONTENDS)
+		return -EINVAL;
+
+	session = &routing_data->sessions[fedai_id][stream_type];
 	if (session->port_id < 0) {
 		dev_err(routing_data->dev, "Routing not setup for MultiMedia%d Session\n",
-			session->fedai_id);
+			fedai_id + 1);
 		return -EINVAL;
 	}
 
 	pdata = &routing_data->port_data[session->port_id];
 
 	mutex_lock(&routing_data->lock);
-	session->fedai_id = fedai_id;
-
 	session->path_type = pdata->path_type;
 	session->sample_rate = pdata->sample_rate;
 	session->channels = pdata->channels;
@@ -439,19 +442,6 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_open);
 
-static struct session_data *get_session_from_id(struct msm_routing_data *data,
-						int fedai_id)
-{
-	int i;
-
-	for (i = 0; i < MAX_SESSIONS; i++) {
-		if (fedai_id == data->sessions[i].fedai_id)
-			return &data->sessions[i];
-	}
-
-	return NULL;
-}
-
 /**
  * q6routing_stream_close() - Deregister a stream
  *
@@ -465,9 +455,10 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	struct session_data *session;
 	int idx;
 
-	session = get_session_from_id(routing_data, fedai_id);
-	if (!session)
+	if (fedai_id < 0 || fedai_id >= MAX_FRONTENDS)
 		return;
+
+	session = &routing_data->sessions[fedai_id][stream_type];
 
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
@@ -476,13 +467,12 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 		}
 	}
 
-	session->fedai_id = -1;
 	session->copp_map = 0;
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
 
-static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
-				       struct snd_ctl_elem_value *ucontrol)
+static int msm_routing_get_mixer(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol, int dir)
 {
 	struct snd_soc_dapm_context *dapm =
 	    snd_soc_dapm_kcontrol_dapm(kcontrol);
@@ -491,7 +481,7 @@ static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
 	int session_id = mc->shift;
 	struct snd_soc_component *c = snd_soc_dapm_to_component(dapm);
 	struct msm_routing_data *priv = dev_get_drvdata(c->dev);
-	struct session_data *session = &priv->sessions[session_id];
+	struct session_data *session = &priv->sessions[session_id][dir];
 
 	if (session->port_id == mc->reg)
 		ucontrol->value.integer.value[0] = 1;
@@ -501,8 +491,8 @@ static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
-static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
-				       struct snd_ctl_elem_value *ucontrol)
+static int msm_routing_put_mixer(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol, int dir)
 {
 	struct snd_soc_dapm_context *dapm =
 				    snd_soc_dapm_kcontrol_dapm(kcontrol);
@@ -513,7 +503,7 @@ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
 	struct snd_soc_dapm_update *update = NULL;
 	int be_id = mc->reg;
 	int session_id = mc->shift;
-	struct session_data *session = &data->sessions[session_id];
+	struct session_data *session = &data->sessions[session_id][dir];
 
 	if (ucontrol->value.integer.value[0]) {
 		if (session->port_id == be_id)
@@ -530,6 +520,30 @@ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
 	}
 
 	return 1;
+}
+
+static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	return msm_routing_get_mixer(kcontrol, ucontrol, SNDRV_PCM_STREAM_PLAYBACK);
+}
+
+static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	return msm_routing_put_mixer(kcontrol, ucontrol, SNDRV_PCM_STREAM_PLAYBACK);
+}
+
+static int msm_routing_get_audio_tx_mixer(struct snd_kcontrol *kcontrol,
+					  struct snd_ctl_elem_value *ucontrol)
+{
+	return msm_routing_get_mixer(kcontrol, ucontrol, SNDRV_PCM_STREAM_CAPTURE);
+}
+
+static int msm_routing_put_audio_tx_mixer(struct snd_kcontrol *kcontrol,
+					  struct snd_ctl_elem_value *ucontrol)
+{
+	return msm_routing_put_mixer(kcontrol, ucontrol, SNDRV_PCM_STREAM_CAPTURE);
 }
 
 static const struct snd_kcontrol_new usb_rx_mixer_controls[] = {
@@ -1165,9 +1179,9 @@ static int msm_routing_probe(struct snd_soc_component *c)
 {
 	int i;
 
-	for (i = 0; i < MAX_SESSIONS; i++) {
-		routing_data->sessions[i].port_id = -1;
-		routing_data->sessions[i].fedai_id = -1;
+	for (i = 0; i < MAX_FRONTENDS; i++) {
+		routing_data->sessions[i][SNDRV_PCM_STREAM_PLAYBACK].port_id = -1;
+		routing_data->sessions[i][SNDRV_PCM_STREAM_CAPTURE].port_id = -1;
 	}
 
 	return 0;

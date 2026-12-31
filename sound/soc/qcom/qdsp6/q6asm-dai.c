@@ -402,7 +402,7 @@ static int q6asm_dai_open(struct snd_soc_component *component,
 	prtd->substream = substream;
 	prtd->perf_mode = q6asm_dai_get_perf_mode(stream_id);
 	prtd->audio_client = q6asm_audio_client_alloc(dev,
-				(q6asm_cb)event_handler, prtd, stream_id,
+				(q6asm_cb)event_handler, prtd,
 				prtd->perf_mode);
 	if (IS_ERR(prtd->audio_client)) {
 		dev_info(dev, "%s: Could not allocate memory\n", __func__);
@@ -634,15 +634,12 @@ static void compress_event_handler(uint32_t opcode, uint32_t token,
 static int q6asm_dai_compr_open(struct snd_soc_component *component,
 				struct snd_compr_stream *stream)
 {
-	struct snd_soc_pcm_runtime *rtd = stream->private_data;
 	struct snd_compr_runtime *runtime = stream->runtime;
-	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct q6asm_dai_data *pdata;
 	struct device *dev = component->dev;
 	struct q6asm_dai_rtd *prtd;
-	int stream_id, size, ret;
+	int size, ret;
 
-	stream_id = cpu_dai->driver->id;
 	pdata = snd_soc_component_get_drvdata(component);
 	if (!pdata) {
 		dev_err(dev, "Drv data not found ..\n");
@@ -659,7 +656,7 @@ static int q6asm_dai_compr_open(struct snd_soc_component *component,
 	prtd->cstream = stream;
 	prtd->audio_client = q6asm_audio_client_alloc(dev,
 					(q6asm_cb)compress_event_handler,
-					prtd, stream_id, LEGACY_PCM_MODE);
+					prtd, LEGACY_PCM_MODE);
 	if (IS_ERR(prtd->audio_client)) {
 		dev_err(dev, "Could not allocate memory\n");
 		ret = PTR_ERR(prtd->audio_client);
@@ -718,7 +715,7 @@ static int q6asm_dai_compr_free(struct snd_soc_component *component,
 		q6asm_audio_client_free(prtd->audio_client);
 		prtd->audio_client = NULL;
 	}
-	q6routing_stream_close(rtd->dai_link->id, stream->direction);
+	q6routing_stream_close(snd_soc_rtd_to_cpu(rtd, 0)->driver->id, stream->direction);
 	kfree(prtd);
 
 	return 0;
@@ -943,7 +940,7 @@ static int q6asm_dai_compr_set_params(struct snd_soc_component *component,
 	}
 
 	prtd->session_id = q6asm_get_session_id(prtd->audio_client);
-	ret = q6routing_stream_open(rtd->dai_link->id, LEGACY_PCM_MODE,
+	ret = q6routing_stream_open(snd_soc_rtd_to_cpu(rtd, 0)->driver->id, LEGACY_PCM_MODE,
 			      prtd->session_id, dir);
 	if (ret) {
 		dev_err(dev, "Stream reg failed ret:%d\n", ret);
@@ -973,7 +970,7 @@ static int q6asm_dai_compr_set_params(struct snd_soc_component *component,
 	return 0;
 
 q6_err:
-	q6routing_stream_close(rtd->dai_link->id, dir);
+	q6routing_stream_close(snd_soc_rtd_to_cpu(rtd, 0)->driver->id, dir);
 routing_err:
 	q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
 

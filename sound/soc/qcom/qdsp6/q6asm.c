@@ -842,34 +842,23 @@ EXPORT_SYMBOL_GPL(q6asm_get_session_id);
  * @dev: Pointer to asm child device.
  * @cb: event callback.
  * @priv: private data associated with this client.
- * @session_id: session id
  * @perf_mode: performace mode for this client
  *
  * Return: Will be an error pointer on error or a valid audio client
  * on success.
  */
 struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
-					      void *priv, int session_id,
-					      int perf_mode)
+					      void *priv, int perf_mode)
 {
 	struct q6asm *a = dev_get_drvdata(dev->parent);
 	struct audio_client *ac;
 	unsigned long flags;
-
-	ac = q6asm_get_audio_client(a, session_id + 1);
-	if (ac) {
-		dev_err(dev, "Audio Client already active\n");
-		return ac;
-	}
+	int i;
 
 	ac = kzalloc(sizeof(*ac), GFP_KERNEL);
 	if (!ac)
 		return ERR_PTR(-ENOMEM);
 
-	spin_lock_irqsave(&a->slock, flags);
-	a->session[session_id + 1] = ac;
-	spin_unlock_irqrestore(&a->slock, flags);
-	ac->session = session_id + 1;
 	ac->cb = cb;
 	ac->dev = dev;
 	ac->q6asm = a;
@@ -882,6 +871,23 @@ struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
 	init_waitqueue_head(&ac->cmd_wait);
 	mutex_init(&ac->cmd_lock);
 	spin_lock_init(&ac->lock);
+
+	/* The DSP knows the sessions 1 to 8, any free one will do */
+	spin_lock_irqsave(&a->slock, flags);
+	for (i = 1; i <= MAX_SESSIONS; i++) {
+		if (!a->session[i]) {
+			ac->session = i;
+			a->session[i] = ac;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&a->slock, flags);
+
+	if (i > MAX_SESSIONS) {
+		dev_err(dev, "No free session\n");
+		kfree(ac);
+		return ERR_PTR(-EBUSY);
+	}
 
 	return ac;
 }
