@@ -9,6 +9,8 @@
 #include <linux/device.h>
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/mutex.h>
@@ -524,6 +526,8 @@ static void oplus_check_port_temp(const struct oplus_chg_telemetry *t)
 	}
 }
 
+static void oplus_decimal_reset(void);
+
 static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
@@ -553,6 +557,10 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_apply_mp2650_policy(&t);
 	plc_changed = prev_plc != g_oplus_chg.plc_status;
 	mutex_unlock(&g_oplus_chg.lock);
+
+	/* Start again with the next charger */
+	if (!t.usb_online && !READ_ONCE(g_oplus_chg.sv_transition_keep))
+		oplus_decimal_reset();
 
 	oplus_rk826_evaluate_switch(&t);
 	oplus_chg_sync_bms_state();
@@ -1399,6 +1407,91 @@ static void oplus_destroy_oplus_chg_sysfs(void)
 
 static struct proc_dir_entry *oplus_proc_charger_dir;
 
+/*
+ * ColorOS shows the battery level with two decimals at the start of SuperVOOC
+ * charging. It reads the first and the current value in 0.01 percent. All
+ * values here are in 0.001 percent, times and limits are those of the vendor.
+ */
+#define OPLUS_DECIMAL_TIME_MS		(24 * MSEC_PER_SEC)
+#define OPLUS_DECIMAL_MAX_SPEED		500	/* per second */
+
+static DEFINE_MUTEX(oplus_decimal_lock);
+static struct {
+	bool active;
+	bool done;
+	int first;
+	int now;
+	u64 start_ms;
+	u64 last_ms;
+} oplus_decimal;
+
+static void oplus_decimal_start(const struct oplus_chg_telemetry *t, u64 now_ms)
+{
+	int level = t->soc * 1000;
+
+	if (t->soc < 100 && t->fcc_uah > 0 && t->rm_uah > 0)
+		level += div64_u64(100000ULL * t->rm_uah, t->fcc_uah) % 1000;
+
+	oplus_decimal.active = true;
+	oplus_decimal.first = level;
+	oplus_decimal.now = level;
+	oplus_decimal.start_ms = now_ms;
+	oplus_decimal.last_ms = now_ms;
+}
+
+static void oplus_decimal_advance(const struct oplus_chg_telemetry *t, u64 now_ms)
+{
+	u64 elapsed = now_ms - oplus_decimal.last_ms;
+	u64 speed = 0;
+
+	if (now_ms - oplus_decimal.start_ms > OPLUS_DECIMAL_TIME_MS) {
+		oplus_decimal.active = false;
+		oplus_decimal.done = true;
+		return;
+	}
+
+	/* A current of the full capacity charges 100 percent in an hour */
+	if (t->ibatt_ma > 0 && t->fcc_uah > 0)
+		speed = div64_u64(100000000ULL * t->ibatt_ma, 3600ULL * t->fcc_uah);
+	speed = min_t(u64, speed, OPLUS_DECIMAL_MAX_SPEED);
+
+	oplus_decimal.now = min_t(u64, oplus_decimal.now +
+				  div_u64(speed * elapsed, MSEC_PER_SEC), 100000);
+	oplus_decimal.last_ms = now_ms;
+}
+
+static void oplus_decimal_reset(void)
+{
+	mutex_lock(&oplus_decimal_lock);
+	memset(&oplus_decimal, 0, sizeof(oplus_decimal));
+	mutex_unlock(&oplus_decimal_lock);
+}
+
+static int oplus_ui_soc_decimal_show(struct seq_file *m, void *v)
+{
+	struct oplus_chg_telemetry t;
+	u64 now_ms = ktime_to_ms(ktime_get_boottime());
+	bool svooc;
+
+	mutex_lock(&g_oplus_chg.lock);
+	t = g_oplus_chg.telem;
+	svooc = g_oplus_chg.sv_active &&
+		g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_SVOOC;
+	mutex_unlock(&g_oplus_chg.lock);
+
+	mutex_lock(&oplus_decimal_lock);
+	if (oplus_decimal.active)
+		oplus_decimal_advance(&t, now_ms);
+	else if (svooc && t.valid && !oplus_decimal.done)
+		oplus_decimal_start(&t, now_ms);
+
+	seq_printf(m, "%d, %d", oplus_decimal.active ? oplus_decimal.first / 10 : 0,
+		   oplus_decimal.active ? oplus_decimal.now / 10 : 0);
+	mutex_unlock(&oplus_decimal_lock);
+
+	return 0;
+}
+
 static int oplus_hmac_proc_show(struct seq_file *m, void *v)
 {
 	struct oplus_bms_snapshot snap;
@@ -1461,6 +1554,8 @@ static const struct proc_ops oplus_zero_proc_ops = {
 
 static void oplus_create_charger_proc(void)
 {
+	proc_create_single("ui_soc_decimal", 0444, NULL, oplus_ui_soc_decimal_show);
+
 	oplus_proc_charger_dir = proc_mkdir("charger", NULL);
 	if (!oplus_proc_charger_dir)
 		return;
@@ -1472,6 +1567,7 @@ static void oplus_create_charger_proc(void)
 
 static void oplus_destroy_charger_proc(void)
 {
+	remove_proc_entry("ui_soc_decimal", NULL);
 	if (!oplus_proc_charger_dir)
 		return;
 	remove_proc_entry("passedchg_reset_count", oplus_proc_charger_dir);
