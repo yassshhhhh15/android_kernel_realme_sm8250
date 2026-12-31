@@ -10,6 +10,7 @@
 #include <linux/irq.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/usb.h>
 #include <linux/usb/hcd.h>
 
@@ -127,6 +128,38 @@ out:
 	return irq;
 }
 
+/*
+ * The audio DSP plays to USB headsets through its own event ring of this
+ * controller. A system suspend ends that stream and turns the power of the
+ * controller off, so do not suspend while a device is connected.
+ */
+static int dwc3_host_usb_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct dwc3 *dwc = container_of(nb, struct dwc3, host_nb);
+	struct usb_device *udev = data;
+
+	if (action != USB_DEVICE_ADD && action != USB_DEVICE_REMOVE)
+		return NOTIFY_DONE;
+	if (!dwc->xhci || !udev->parent || udev->bus->controller != &dwc->xhci->dev)
+		return NOTIFY_DONE;
+
+	if (action == USB_DEVICE_ADD) {
+		if (atomic_inc_return(&dwc->host_devices) == 1)
+			__pm_stay_awake(dwc->host_ws);
+	} else if (atomic_dec_and_test(&dwc->host_devices)) {
+		__pm_relax(dwc->host_ws);
+	}
+
+	return NOTIFY_OK;
+}
+
+static void dwc3_host_stop_notify(struct dwc3 *dwc)
+{
+	usb_unregister_notify(&dwc->host_nb);
+	wakeup_source_unregister(dwc->host_ws);
+	dwc->host_ws = NULL;
+}
+
 int dwc3_host_init(struct dwc3 *dwc)
 {
 	struct property_entry	props[7];
@@ -201,9 +234,15 @@ int dwc3_host_init(struct dwc3 *dwc)
 	if (ret)
 		goto err;
 
+	atomic_set(&dwc->host_devices, 0);
+	dwc->host_ws = wakeup_source_register(NULL, "usb_host");
+	dwc->host_nb.notifier_call = dwc3_host_usb_notify;
+	usb_register_notify(&dwc->host_nb);
+
 	ret = platform_device_add(xhci);
 	if (ret) {
 		dev_err(dwc->dev, "failed to register xHCI device\n");
+		dwc3_host_stop_notify(dwc);
 		goto err;
 	}
 
@@ -228,5 +267,6 @@ void dwc3_host_exit(struct dwc3 *dwc)
 
 	dwc3_enable_susphy(dwc, true);
 	platform_device_unregister(dwc->xhci);
+	dwc3_host_stop_notify(dwc);
 	dwc->xhci = NULL;
 }

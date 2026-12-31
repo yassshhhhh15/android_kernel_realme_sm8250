@@ -2698,6 +2698,7 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		reg &= ~DWC3_DCTL_RUN_STOP;
 
 		dwc->pullups_connected = false;
+		__pm_relax(dwc->gadget_ws);
 	}
 
 	dwc3_pre_run_stop(dwc, is_on);
@@ -4153,6 +4154,7 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	int			reg;
 
 	dwc->suspended = false;
+	__pm_relax(dwc->gadget_ws);
 
 	dwc3_gadget_set_link_state(dwc, DWC3_LINK_STATE_RX_DET);
 
@@ -4269,6 +4271,9 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 
 	if (!dwc->softconnect)
 		return;
+
+	/* A system suspend disconnects the gadget, so do not let it try */
+	__pm_stay_awake(dwc->gadget_ws);
 
 	reg = dwc3_readl(dwc, DWC3_DSTS);
 	speed = reg & DWC3_DSTS_CONNECTSPD;
@@ -4408,6 +4413,8 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 static void dwc3_gadget_wakeup_interrupt(struct dwc3 *dwc, unsigned int evtinfo)
 {
 	dwc->suspended = false;
+	if (dwc->connected)
+		__pm_stay_awake(dwc->gadget_ws);
 
 	/*
 	 * TODO take core out of low power mode when that's
@@ -4509,6 +4516,7 @@ static void dwc3_gadget_linksts_change_interrupt(struct dwc3 *dwc,
 			dwc3_gadget_enable_linksts_evts(dwc, false);
 			dwc3_resume_gadget(dwc);
 			dwc->suspended = false;
+			__pm_stay_awake(dwc->gadget_ws);
 		}
 		break;
 	case DWC3_LINK_STATE_U1:
@@ -4550,6 +4558,7 @@ static void dwc3_gadget_suspend_interrupt(struct dwc3 *dwc,
 	if (!dwc->suspended && next == DWC3_LINK_STATE_U3) {
 		dwc->suspended = true;
 		dwc3_suspend_gadget(dwc);
+		__pm_relax(dwc->gadget_ws);
 	}
 
 	dwc->link_state = next;
@@ -4863,6 +4872,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 	if (ret)
 		goto err4;
 
+	dwc->gadget_ws = wakeup_source_register(NULL, "usb_gadget");
+
 	ret = usb_add_gadget(dwc->gadget);
 	if (ret) {
 		dev_err(dwc->dev, "failed to add gadget\n");
@@ -4883,6 +4894,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 	return 0;
 
 err5:
+	wakeup_source_unregister(dwc->gadget_ws);
+	dwc->gadget_ws = NULL;
 	dwc3_gadget_free_endpoints(dwc);
 err4:
 	usb_put_gadget(dwc->gadget);
@@ -4911,6 +4924,8 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);
+	wakeup_source_unregister(dwc->gadget_ws);
+	dwc->gadget_ws = NULL;
 	dwc3_gadget_free_endpoints(dwc);
 	usb_put_gadget(dwc->gadget);
 	dma_free_coherent(dwc->sysdev, DWC3_BOUNCE_SIZE, dwc->bounce,

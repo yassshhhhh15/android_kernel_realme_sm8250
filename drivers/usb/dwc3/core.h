@@ -1029,10 +1029,14 @@ struct dwc3_glue_ops {
  * @dev: pointer to our struct device
  * @sysdev: pointer to the DMA-capable device
  * @xhci: pointer to our xHCI child
+ * @host_nb: counts the devices on the host controller
+ * @host_ws: active while a device is connected to the host controller
+ * @host_devices: number of these devices, without the root hubs
  * @xhci_resources: struct resources for our @xhci child
  * @ev_buf: struct dwc3_event_buffer pointer
  * @eps: endpoint array
  * @gadget: device side representation of the peripheral controller
+ * @gadget_ws: active while a host uses the gadget
  * @gadget_driver: pointer to the gadget driver
  * @glue_ops: Vendor callbacks for flattened device implementations.
  * @bus_clk: clock for accessing the registers
@@ -1214,12 +1218,16 @@ struct dwc3 {
 	struct device		*sysdev;
 
 	struct platform_device	*xhci;
+	struct notifier_block	host_nb;
+	struct wakeup_source	*host_ws;
+	atomic_t		host_devices;
 	struct resource		xhci_resources[DWC3_XHCI_RESOURCES_NUM];
 
 	struct dwc3_event_buffer *ev_buf;
 	struct dwc3_ep		*eps[DWC3_ENDPOINTS_NUM];
 
 	struct usb_gadget	*gadget;
+	struct wakeup_source	*gadget_ws;
 	struct usb_gadget_driver *gadget_driver;
 
 	const struct dwc3_glue_ops	*glue_ops;
