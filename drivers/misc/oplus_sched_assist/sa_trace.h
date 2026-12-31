@@ -112,6 +112,39 @@ TRACE_EVENT(oplus_sa_eas,
 );
 #endif
 
+#ifdef CONFIG_OPLUS_SCHED_ASSIST_BINDER
+TRACE_EVENT(oplus_sa_binder,
+	TP_PROTO(const char *op, int debug_id, pid_t from_tid, pid_t to_tid,
+		 u32 ux_type, u32 depth, u32 refs),
+	TP_ARGS(op, debug_id, from_tid, to_tid, ux_type, depth, refs),
+
+	TP_STRUCT__entry(
+		__string(op, op)
+		__field(int, debug_id)
+		__field(pid_t, from_tid)
+		__field(pid_t, to_tid)
+		__field(u32, ux_type)
+		__field(u32, depth)
+		__field(u32, refs)
+	),
+
+	TP_fast_assign(
+		__assign_str(op);
+		__entry->debug_id = debug_id;
+		__entry->from_tid = from_tid;
+		__entry->to_tid = to_tid;
+		__entry->ux_type = ux_type;
+		__entry->depth = depth;
+		__entry->refs = refs;
+	),
+
+	TP_printk("op=%s txn=%d from=%d to=%d ux=0x%x depth=%u refs=%u",
+		  __get_str(op), __entry->debug_id, __entry->from_tid,
+		  __entry->to_tid, __entry->ux_type, __entry->depth,
+		  __entry->refs)
+);
+#endif
+
 #endif /* _TRACE_OPLUS_SCHED_ASSIST_H */
 
 #undef TRACE_INCLUDE_PATH

@@ -24,13 +24,6 @@ bool sa_app_caller(void)
 	return appid == 1000 || (appid >= 10000 && appid <= 19999);
 }
 
-/* dup_task_struct() clears the OEM words. Both masks share one exec ID. */
-enum {
-	SA_IM_STATE = 3,
-	SA_UX_STATE = 4,
-	SA_EXEC_ID = 5,
-};
-
 static_assert(ARRAY_SIZE(((struct task_struct *)0)->android_oem_data1) > SA_EXEC_ID);
 
 int global_sched_assist_enabled = 1;
@@ -43,7 +36,7 @@ void hmbird_update_ux_state_cb_init(
 	WRITE_ONCE(hmbird_update_ux_state_cb, func);
 }
 
-int oplus_sa_get_ux_state(struct task_struct *task)
+u32 sa_task_static_system_ux(struct task_struct *task)
 {
 	u64 *data;
 	u64 exec_id;
@@ -52,10 +45,68 @@ int oplus_sa_get_ux_state(struct task_struct *task)
 	if (!task)
 		return 0;
 	data = task->android_oem_data1;
+	/* Pair with smp_store_release() in sa_task_lock() on exec reset. */
 	exec_id = smp_load_acquire(&data[SA_EXEC_ID]);
 	state = READ_ONCE(data[SA_UX_STATE]);
 	if (exec_id != READ_ONCE(task->self_exec_id))
 		return 0;
+	return state & SA_UX_TYPE_MASK;
+}
+
+bool sa_task_has_static_ux(struct task_struct *task)
+{
+	u64 *data;
+	u64 exec_id;
+	u32 state;
+
+	if (!task)
+		return false;
+	data = task->android_oem_data1;
+	/* Pair with smp_store_release() in sa_task_lock() on exec reset. */
+	exec_id = smp_load_acquire(&data[SA_EXEC_ID]);
+	state = READ_ONCE(data[SA_UX_STATE]);
+	if (exec_id != READ_ONCE(task->self_exec_id))
+		return false;
+	return !!(state & (SA_UX_TYPE_MASK | SA_UX_APP_MASK));
+}
+
+/*
+ * Safe under binder locks (node->lock -> proc->inner_lock -> pi_lock -> rq->lock).
+ * Pre-filter sleeping and on-CPU tasks to avoid unnecessary rq lock traffic.
+ */
+bool sa_notify_hmbird_ux(struct task_struct *task, int ux_state)
+{
+	int (*cb)(struct task_struct *p, int ux_state);
+
+	if (!task || task == current)
+		return false;
+	if (READ_ONCE(task->on_rq) != 1)
+		return false;
+#ifdef CONFIG_SMP
+	if (READ_ONCE(task->on_cpu))
+		return false;
+#endif
+	cb = READ_ONCE(hmbird_update_ux_state_cb);
+	if (!cb)
+		return false;
+	cb(task, ux_state);
+	return true;
+}
+
+int oplus_sa_get_ux_state(struct task_struct *task)
+{
+	u64 *data;
+	u64 exec_id;
+	u32 state = 0;
+
+	if (!task)
+		return 0;
+	data = task->android_oem_data1;
+	/* Pair with smp_store_release() in sa_task_lock() on exec reset. */
+	exec_id = smp_load_acquire(&data[SA_EXEC_ID]);
+	if (exec_id == READ_ONCE(task->self_exec_id))
+		state = READ_ONCE(data[SA_UX_STATE]);
+	state |= sa_binder_task_ux(task);
 	return (int)state;
 }
 EXPORT_SYMBOL_GPL(oplus_sa_get_ux_state);

@@ -713,6 +713,16 @@ config OPLUS_SCHED_ASSIST_EAS
 	  from those whose busy CPU wins the final energy comparison.
 	  No candidate is substituted or given priority.
 
+config OPLUS_SCHED_ASSIST_BINDER
+	bool "Synchronous Binder UX inheritance for OPLUS scheduler assist"
+	depends on OPLUS_SCHED_ASSIST && ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS
+	depends on DEBUG_FS && JUMP_LABEL
+	help
+	  Propagate trusted system UX hints across synchronous Binder
+	  transactions using zero-allocation bitfields in binder_transaction
+	  OEM data with bounded depth and deadline. Runtime-gated and
+	  disabled by default via /sys/kernel/debug/oplus_sa_binder/enable.
+
 config OPLUS_SCHED_ASSIST_KUNIT_TEST
 	tristate "KUnit tests for OPLUS scheduler hints" if !KUNIT_ALL_TESTS
 	depends on KUNIT && OPLUS_SCHED_ASSIST
