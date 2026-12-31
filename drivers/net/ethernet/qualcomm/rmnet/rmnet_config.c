@@ -406,7 +406,7 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 	port = rmnet_get_port_rtnl(real_dev);
 
 	if (data[IFLA_RMNET_DFC_QOS])
-		return sm8250_rmnet_ctl_change_link(real_dev,
+		return sm8250_rmnet_ctl_change_link(real_dev, priv->mux_id,
 						   nla_data(data[IFLA_RMNET_DFC_QOS]));
 
 	if (data[IFLA_RMNET_MUX_ID]) {

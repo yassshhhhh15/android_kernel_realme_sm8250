@@ -65,10 +65,10 @@ extern struct rtnl_link_ops rmnet_link_ops;
 struct tcmsg;
 
 #if IS_ENABLED(CONFIG_SM8250_RMNET_CTL)
-int sm8250_rmnet_ctl_change_link(struct net_device *real_dev,
+int sm8250_rmnet_ctl_change_link(struct net_device *real_dev, u8 mux_id,
 				 const struct tcmsg *tcm);
 #else
-static inline int sm8250_rmnet_ctl_change_link(struct net_device *real_dev,
+static inline int sm8250_rmnet_ctl_change_link(struct net_device *real_dev, u8 mux_id,
 					       const struct tcmsg *tcm)
 {
 	return -EOPNOTSUPP;

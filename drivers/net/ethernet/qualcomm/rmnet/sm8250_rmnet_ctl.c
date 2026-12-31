@@ -103,6 +103,8 @@
 #define QMAP_LL_SWITCH_STATUS	26
 
 /* Qualcomm IFLA_RMNET_DFC_QOS uses tcmsg as a client control message. */
+#define RMNET_DFC_FLOW_ACTIVATE		1
+#define RMNET_DFC_FLOW_DEACTIVATE	2
 #define RMNET_DFC_CLIENT_SETUP	4
 #define RMNET_DFC_CLIENT_DELETE	5
 #define RMNET_DFC_MODE_MASK	GENMASK(3, 0)
@@ -229,6 +231,15 @@ struct rmnet_priv_head {
  */
 #define RMNET_FC_MAX_MUX		8
 #define RMNET_FC_NBEARER		256
+#define RMNET_FC_NFLOW			16
+
+/* A connection that uses a bearer, set by netmgrd */
+struct rmnet_fc_flow {
+	bool used;
+	u8 bearer;
+	u32 id;
+	int ip_type;
+};
 
 struct rmnet_fc_mux {
 	bool used;
@@ -240,6 +251,7 @@ struct rmnet_fc_mux {
 	DECLARE_BITMAP(known, RMNET_FC_NBEARER);	/* seen with grant > 0 */
 	DECLARE_BITMAP(paused, RMNET_FC_NBEARER);	/* grant == 0 or tx_off */
 	DECLARE_BITMAP(tx_off, RMNET_FC_NBEARER);	/* tx-down indicated */
+	struct rmnet_fc_flow flow[RMNET_FC_NFLOW];
 };
 
 struct sm8250_rmnet_ctl {
@@ -710,7 +722,78 @@ static int rmnet_dfc_client_change(struct sm8250_rmnet_ctl *ctx,
 	return rc;
 }
 
-int sm8250_rmnet_ctl_change_link(struct net_device *real_dev,
+/* Forget a bearer that no flow uses, no grant will ever end its pause */
+static void rmnet_fc_put_bearer(struct sm8250_rmnet_ctl *ctx, struct rmnet_fc_mux *m,
+				u8 bearer)
+{
+	int i;
+
+	for (i = 0; i < RMNET_FC_NFLOW; i++)
+		if (m->flow[i].used && m->flow[i].bearer == bearer)
+			return;
+
+	clear_bit(bearer, m->known);
+	clear_bit(bearer, m->paused);
+	clear_bit(bearer, m->tx_off);
+	rmnet_fc_sync(ctx, m, "bearer removed");
+}
+
+/* tcm__pad1: bearer, tcm_parent: flow, tcm_ifindex: IP type */
+static int rmnet_fc_flow_change(struct sm8250_rmnet_ctl *ctx, u8 mux_id,
+				const struct tcmsg *tcm)
+{
+	bool add = tcm->tcm_family == RMNET_DFC_FLOW_ACTIVATE;
+	struct rmnet_fc_flow *flow = NULL, *free = NULL;
+	u8 bearer = tcm->tcm__pad1;
+	struct rmnet_fc_mux *m;
+	int i, rc = 0;
+
+	spin_lock_bh(&ctx->fc_lock);
+	if (ctx->fc_dying)
+		goto unlock;
+	m = rmnet_fc_find(ctx, mux_id, add);
+	if (!m)
+		goto unlock;
+
+	for (i = 0; i < RMNET_FC_NFLOW; i++) {
+		struct rmnet_fc_flow *f = &m->flow[i];
+
+		if (!f->used) {
+			if (!free)
+				free = f;
+		} else if (f->id == tcm->tcm_parent && f->ip_type == tcm->tcm_ifindex) {
+			flow = f;
+			break;
+		}
+	}
+
+	if (!add) {
+		if (flow) {
+			bearer = flow->bearer;
+			flow->used = false;
+		}
+		rmnet_fc_put_bearer(ctx, m, bearer);
+	} else if (flow) {
+		u8 old = flow->bearer;
+
+		/* The flow has moved to another bearer */
+		flow->bearer = bearer;
+		if (old != bearer)
+			rmnet_fc_put_bearer(ctx, m, old);
+	} else if (free) {
+		free->used = true;
+		free->bearer = bearer;
+		free->id = tcm->tcm_parent;
+		free->ip_type = tcm->tcm_ifindex;
+	} else {
+		rc = -ENOSPC;
+	}
+unlock:
+	spin_unlock_bh(&ctx->fc_lock);
+	return rc;
+}
+
+int sm8250_rmnet_ctl_change_link(struct net_device *real_dev, u8 mux_id,
 				 const struct tcmsg *tcm)
 {
 	struct device *dev = real_dev->dev.parent;
@@ -725,8 +808,12 @@ int sm8250_rmnet_ctl_change_link(struct net_device *real_dev,
 	list_for_each_entry(ctx, &rmnet_ctl_devices, node) {
 		if (dev->bus == ctx->mhi_dev->dev.bus &&
 		    dev->parent == ctx->mhi_dev->dev.parent &&
-		    !strcmp(to_mhi_device(dev)->name, "IP_HW0"))
+		    !strcmp(to_mhi_device(dev)->name, "IP_HW0")) {
+			if (tcm->tcm_family == RMNET_DFC_FLOW_ACTIVATE ||
+			    tcm->tcm_family == RMNET_DFC_FLOW_DEACTIVATE)
+				return rmnet_fc_flow_change(ctx, mux_id, tcm);
 			return rmnet_dfc_client_change(ctx, tcm);
+		}
 	}
 	return -ENODEV;
 }
