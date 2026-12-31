@@ -443,6 +443,18 @@ static int dwc3_drd_notifier(struct notifier_block *nb,
 
 #if IS_ENABLED(CONFIG_USB_ROLE_SWITCH)
 #define ROLE_SWITCH 1
+/*
+ * The controller stays in device mode without a cable and does not see that it
+ * is gone, so the gadget would stay connected for user space.
+ */
+static void dwc3_role_set_vbus(struct dwc3 *dwc, bool vbus)
+{
+	mutex_lock(&dwc->mutex);
+	if (dwc->gadget && dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE)
+		usb_udc_vbus_handler(dwc->gadget, vbus);
+	mutex_unlock(&dwc->mutex);
+}
+
 static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 				    enum usb_role role)
 {
@@ -466,6 +478,8 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 
 	dwc3_pre_set_role(dwc, role);
 	dwc3_set_mode(dwc, mode);
+	if (mode == DWC3_GCTL_PRTCAP_DEVICE)
+		dwc3_role_set_vbus(dwc, role == USB_ROLE_DEVICE);
 	return 0;
 }
 
