@@ -113,6 +113,7 @@ struct oplus_display_panel_desc {
 	size_t fod_lut_len;
 	bool sync_hbm_with_commit;
 	bool hbm_exit_wait_vblank;
+	bool hbm_exit_level_last;	/* set_hbm() ends with the level */
 	struct device_node *(*get_of_node)(void *priv);
 	struct drm_connector *(*get_connector)(void *priv);
 	bool (*is_prepared)(void *priv);

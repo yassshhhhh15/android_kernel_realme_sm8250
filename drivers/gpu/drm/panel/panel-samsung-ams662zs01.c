@@ -46,6 +46,7 @@ struct samsung_ams662zs01 {
 	bool prepared;
 	bool hbm_active;	/* full brightness for the fingerprint sensor */
 	bool global_hbm;	/* last_bl is above the normal levels */
+	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
 	u16 last_bl;
@@ -127,9 +128,12 @@ static void ams662zs01_write_hbm(struct samsung_ams662zs01 *ctx,
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0xe0);
 		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
 	} else {
-		/* Stock writes 0x7ff first and restores the level afterwards */
+		/*
+		 * The dim layer is still visible, so stay at the highest normal
+		 * level while the mode changes, and restore the level at the end.
+		 */
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x20);
-		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x51, 0x07, 0xff);
 		if (!dsi_ctx->accum_err && delay_us)
 			usleep_range(delay_us, delay_us + 50);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02, 0x01);
@@ -137,6 +141,8 @@ static void ams662zs01_write_hbm(struct samsung_ams662zs01 *ctx,
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x90, 0x18);
 	}
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+	if (!enable)
+		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
 }
 
 static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, bool enable)
@@ -380,6 +386,7 @@ static int ams662zs01_write_seed_locked(struct samsung_ams662zs01 *ctx, u32 mode
 	if (dsi_ctx.accum_err)
 		dev_warn(&ctx->dsi->dev, "ams662zs01 seed mode %u failed: %d\n",
 			 mode, dsi_ctx.accum_err);
+	ctx->seed_written = dsi_ctx.accum_err ? -1 : (int)mode;
 
 	return dsi_ctx.accum_err;
 }
@@ -398,7 +405,8 @@ static int ams662zs01_ofp_set_seed(void *priv, u32 mode)
 
 	mutex_lock(&ctx->lock);
 	ctx->seed_mode = mode;
-	if (ctx->prepared && !ctx->hbm_active)
+	/* Writing the same mode again takes 24 ms and shows on the display */
+	if (ctx->prepared && !ctx->hbm_active && ctx->seed_written != (int)mode)
 		ret = ams662zs01_write_seed_locked(ctx, mode, true);
 	mutex_unlock(&ctx->lock);
 
@@ -415,6 +423,9 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.fps = 120,
 	.fod_lut = ams662zs01_fod_ba_lut,
 	.fod_lut_len = ARRAY_SIZE(ams662zs01_fod_ba_lut),
+	.sync_hbm_with_commit = true,
+	.hbm_exit_wait_vblank = true,
+	.hbm_exit_level_last = true,
 	.get_connector = ams662zs01_ofp_get_connector,
 	.is_prepared = ams662zs01_ofp_is_prepared,
 	.is_hbm_active = ams662zs01_ofp_is_hbm_active,

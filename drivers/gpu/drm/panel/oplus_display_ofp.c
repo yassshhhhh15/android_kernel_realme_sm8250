@@ -305,8 +305,11 @@ static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 			 * not latch the restored brightness. Keep the masked
 			 * frame in panel GRAM until the next scan boundary
 			 * before kicking off the first unmasked frame.
+			 * If the level was the last command, the frame has to
+			 * follow at once, so that both take effect together.
 			 */
-			if (!ret && desc->hbm_exit_wait_vblank)
+			if (!ret && desc->hbm_exit_wait_vblank &&
+			    !desc->hbm_exit_level_last)
 				oplus_wait_crtc_vblanks(crtc, 1);
 			if (!ret && READ_ONCE(oplus_seed_set) && desc->set_seed)
 				desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
