@@ -8722,10 +8722,77 @@ const struct firmware *aw8697_rtp_request_firmware_oos(struct aw8697 *aw8697)
 	return rtp_file;
 }
 
+static unsigned int aw8697_rtp_max_num(const struct aw8697 *aw8697)
+{
+	if (aw8697->device_id == 815) {
+		if (aw8697->f0 <= 1670)
+			return ARRAY_SIZE(aw8697_rtp_name_165Hz);
+		else if (aw8697->f0 <= 1725)
+			return ARRAY_SIZE(aw8697_rtp_name);
+		else
+			return ARRAY_SIZE(aw8697_rtp_name_175Hz);
+	} else if (aw8697->device_id == 81538) {
+		if (aw8697->f0 <= 1470)
+			return ARRAY_SIZE(aw8697_rtp_name_145Hz);
+		else if (aw8697->f0 <= 1525)
+			return ARRAY_SIZE(aw8697_rtp_name_150Hz);
+		else
+			return ARRAY_SIZE(aw8697_rtp_name_155Hz);
+#ifdef CONFIG_OPLUS_HAPTIC_OOS
+	} else if (aw8697->device_id == 1815) {
+		return ARRAY_SIZE(aw8697_rtp_name_1815_170Hz);
+#endif
+	} else if (aw8697->device_id == 9595) {
+		return ARRAY_SIZE(aw8697_rtp_name_9595_170Hz);
+	} else if (aw8697->device_id == 619) {
+#ifdef CONFIG_OPLUS_HAPTIC_OOS
+		if (aw8697->f0 <= 1680)
+			return ARRAY_SIZE(aw8697_rtp_name_0619_166Hz);
+		else if (aw8697->f0 <= 1720)
+			return ARRAY_SIZE(aw8697_rtp_name_0619_170Hz);
+		else
+			return ARRAY_SIZE(aw8697_rtp_name_0619_174Hz);
+#else
+		return ARRAY_SIZE(aw8697_rtp_name);
+#endif
+	} else if (aw8697->device_id == 1040) {
+		return ARRAY_SIZE(aw8697_rtp_name);
+	} else if (aw8697->device_id == 832) {
+#ifndef CONFIG_OPLUS_HAPTIC_OOS
+		if (aw8697->f0 <= 2280)
+			return ARRAY_SIZE(aw8697_rtp_name_0832_226Hz);
+		else if (aw8697->f0 <= 2320)
+			return ARRAY_SIZE(aw8697_rtp_name_0832_230Hz);
+		else
+			return ARRAY_SIZE(aw8697_rtp_name_0832_234Hz);
+#else
+		return ARRAY_SIZE(aw8697_rtp_name_0832_234Hz);
+#endif /* CONFIG_OPLUS_HAPTIC_OOS */
+	} else {
+		if (aw8697->f0 <= 2280)
+			return ARRAY_SIZE(aw8697_rtp_name_0832_226Hz);
+		else if (aw8697->f0 <= 2320)
+			return ARRAY_SIZE(aw8697_rtp_name_0832_230Hz);
+		else if (aw8697->f0 <= 2350)
+			return ARRAY_SIZE(aw8697_rtp_name_0832_234Hz);
+		else
+			return ARRAY_SIZE(aw8697_rtp_name_0832_237Hz);
+	}
+}
+
 const struct firmware *aw8697_rtp_request_firmware(struct aw8697 *aw8697)
 {
 	const struct firmware *rtp_file = NULL;
 	int ret = -1;
+	unsigned int max_num = aw8697_rtp_max_num(aw8697);
+
+	if (aw8697->rtp_file_num >= max_num) {
+		pr_err("%s: rtp_file_num %u out of range (max %u, device_id=%d, f0=%d)\n",
+		       __func__, aw8697->rtp_file_num, max_num,
+		       aw8697->device_id, aw8697->f0);
+		aw8697->rtp_routine_on = 0;
+		return NULL;
+	}
 
 	if (aw8697->device_id == 815) {
 		if (aw8697->f0 <= 1670) {
@@ -10970,7 +11037,7 @@ static enum led_brightness aw8697_haptic_brightness_get(struct led_classdev *cde
     return aw8697->amplitude;
 }
 
-static void aw8697_haptic_brightness_set(struct led_classdev *cdev,
+static int aw8697_haptic_brightness_set(struct led_classdev *cdev,
                 enum led_brightness level)
 {
     int rtp_is_going_on = 0;
@@ -10980,7 +11047,7 @@ static void aw8697_haptic_brightness_set(struct led_classdev *cdev,
     rtp_is_going_on = aw8697_haptic_juge_RTP_is_going_on(aw8697);
     if (rtp_is_going_on)
     {
-        return ;
+        return 0;
     }
 
     aw8697->amplitude = level;
@@ -10995,6 +11062,7 @@ static void aw8697_haptic_brightness_set(struct led_classdev *cdev,
 
     mutex_unlock(&aw8697->lock);
 
+    return 0;
 }
 #endif
 
@@ -11767,6 +11835,17 @@ static ssize_t aw8697_rtp_store(struct device *dev, struct device_attribute *att
 	     val >= OPLUS_START_INDEX && val <= OPLUS_END_INDEX) {
                 val = val - 30;
         }
+
+	/*
+	 * OnePlus 8T (device_id 1815): effect_waveform.xml assigns Oplus
+	 * ringtone/notification/alarm/game RTPs to 201..301, while
+	 * aw8697_rtp_name_1815_170Hz places them at 171..271 (-30).
+	 * Keep 302..305 unshifted so mechanical keyboard RTPs hit rtp_key_work.
+	 */
+	if (aw8697->device_id == 1815 &&
+	    val >= OPLUS_START_INDEX && val <= 301) {
+		val = val - 30;
+	}
 #endif
 	if (aw8697->device_id == 9595 && val >= OPLUS_START_INDEX && val <= OPLUS_END_INDEX) {
 		if (val < 302 || val > 305) {
@@ -11822,17 +11901,7 @@ static ssize_t aw8697_rtp_store(struct device *dev, struct device_attribute *att
     aw8697_interrupt_clear(aw8697);
     mutex_unlock(&aw8697->lock);
 
-	if (aw8697->device_id == 9595) {
-		rtp_max_num = sizeof(aw8697_rtp_name_9595_170Hz) / AW8697_RTP_NAME_MAX;
-#ifdef CONFIG_OPLUS_HAPTIC_OOS
-	} else if (aw8697->device_id == 1815) {
-		rtp_max_num = sizeof(aw8697_rtp_name_1815_170Hz) / AW8697_RTP_NAME_MAX;
-	} else if (aw8697->device_id == 619) {
-		rtp_max_num = sizeof(aw8697_rtp_name_0619_170Hz) / AW8697_RTP_NAME_MAX;
-#endif
-	} else {
-		rtp_max_num = sizeof(aw8697_rtp_name) / AW8697_RTP_NAME_MAX;
-	}
+	rtp_max_num = aw8697_rtp_max_num(aw8697);
 
 	if (val < rtp_max_num) {
 		aw8697->rtp_file_num = val;
@@ -11845,7 +11914,7 @@ static ssize_t aw8697_rtp_store(struct device *dev, struct device_attribute *att
 				queue_work(system_unbound_wq, &aw8697->rtp_work);
 		}
 	} else {
-		pr_err("%s: rtp_file_num 0x%02x over max value \n", __func__, aw8697->rtp_file_num);
+		pr_err("%s: rtp_file_num 0x%02x over max value %d\n", __func__, val, rtp_max_num);
 	}
 
     return count;
@@ -13409,6 +13478,7 @@ static int aw8697_vibrator_init(struct aw8697 *aw8697)
     int ret = 0;
 
     pr_info("%s enter\n", __func__);
+    mutex_init(&aw8697->lock);
 
 #ifdef TIMED_OUTPUT
     aw8697->to_dev.name = "vibrator";
@@ -13429,7 +13499,7 @@ static int aw8697_vibrator_init(struct aw8697 *aw8697)
 #else
     aw8697->cdev.name = "vibrator";
     aw8697->cdev.brightness_get = aw8697_haptic_brightness_get;
-    aw8697->cdev.brightness_set = aw8697_haptic_brightness_set;
+    aw8697->cdev.brightness_set_blocking = aw8697_haptic_brightness_set;
 
     ret = devm_led_classdev_register(&aw8697->i2c->dev, &aw8697->cdev);
     if (ret < 0){
@@ -13452,7 +13522,6 @@ static int aw8697_vibrator_init(struct aw8697 *aw8697)
 
     INIT_WORK(&aw8697->rtp_single_cycle_work, aw8697_rtp_single_cycle_routine);
     INIT_WORK(&aw8697->rtp_regroup_work, aw8697_rtp_regroup_routine);
-    mutex_init(&aw8697->lock);
 
     return 0;
 }
