@@ -40,7 +40,6 @@ struct samsung_ams662zs01 {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;
-	bool seed_set;
 	u32 seed_mode;
 	u16 last_bl;
 	int vrefresh;
@@ -364,7 +363,6 @@ static int ams662zs01_ofp_set_seed(void *priv, u32 mode)
 
 	mutex_lock(&ctx->lock);
 	ctx->seed_mode = mode;
-	ctx->seed_set = true;
 	if (ctx->prepared && !ctx->hbm_active)
 		ret = ams662zs01_write_seed_locked(ctx, mode, true);
 	mutex_unlock(&ctx->lock);
@@ -538,8 +536,8 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 			mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, br);
 	}
 
-	if (ctx->seed_set)
-		ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
+	/* The vendor HAL may never set mode 0, which is the default */
+	ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
