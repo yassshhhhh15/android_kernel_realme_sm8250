@@ -214,6 +214,11 @@
 
 		#sound-dai-cells = <1>;
 	};
+
+	q6hostlessdai: audio-hostless {
+		compatible = "qcom,q6hostless-dais";
+		#sound-dai-cells = <1>;
+	};
 };
 
 &soc {
@@ -538,6 +543,9 @@
 };
 
 &q6afedai {
+	/* For the parameters of the speaker protection, the same as for q6asmdai */
+	iommus = <&apps_smmu 0x1801 0x0>;
+
 	dai@20 {
 		reg = <TERTIARY_MI2S_RX>;
 		qcom,sd-lines = <1>;
@@ -769,6 +777,15 @@
 		qcom,pcm-id = <15>;
 		cpu {
 			sound-dai = <&q6voicedai 1>;
+		};
+	};
+
+	/* The vendor HAL opens this number for the feedback of the amplifiers */
+	tert-mi2s-tx-hostless-dai-link {
+		link-name = "Tertiary MI2S TX_Hostless";
+		qcom,pcm-id = <32>;
+		cpu {
+			sound-dai = <&q6hostlessdai 0>;
 		};
 	};
 
@@ -1568,6 +1585,19 @@
 		link-name = "Tertiary MI2S Playback";
 		cpu {
 			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+		codec {
+			sound-dai = <&tfa98xx_34>, <&tfa98xx_35>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	tert-mi2s-capture-dai-link {
+		link-name = "Tertiary MI2S Capture";
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_TX>;
 		};
 		codec {
 			sound-dai = <&tfa98xx_34>, <&tfa98xx_35>;

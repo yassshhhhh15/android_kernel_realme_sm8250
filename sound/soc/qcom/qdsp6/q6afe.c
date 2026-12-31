@@ -3,8 +3,11 @@
 // Copyright (c) 2018, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/dma-mapping.h>
 #include <linux/slab.h>
+#include <linux/sizes.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/jiffies.h>
@@ -20,9 +23,11 @@
 #include <sound/soc-dai.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
+#include <sound/q6afe-tfa.h>
 #include "q6dsp-errno.h"
 #include "q6core.h"
 #include "q6afe.h"
+#include "q6cal.h"
 
 /* AFE CMDs */
 #define AFE_PORT_CMD_DEVICE_START	0x000100E5
@@ -30,12 +35,18 @@
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
 #define AFE_PORT_CMD_SET_PARAM_V3	0x000100FA
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
+#define AFE_CMD_ADD_TOPOLOGIES		0x000100f8
+#define AFE_CMD_SHARED_MEM_MAP_REGIONS	0x000100ea
+#define AFE_CMDRSP_SHARED_MEM_MAP_REGIONS	0x000100eb
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
 #define AFE_MODULE_TDM			0x0001028A
 #define AFE_MODULE_PORT			0x000102A6
 #define AFE_PARAM_ID_PORT_MEDIA_TYPE	0x000102A7
+#define AFE_PARAM_ID_SET_TOPOLOGY	0x0001025A
+#define AFE_PARAM_ID_DEREGISTER_TOPOLOGY	0x000102E8
+#define AFE_API_VERSION_TOPOLOGY	0x1
 #define AFE_PARAM_ID_RATE_MATCHED_PORT	0x000102BE
 #define AFE_API_VERSION_PORT_MEDIA_TYPE	0x1
 #define AFE_PORT_DATA_FORMAT_PCM	0x0
@@ -402,6 +413,21 @@
 #define AFE_API_VERSION_SLOT_MAPPING_CONFIG	1
 #define AFE_API_VERSION_CODEC_DMA_CONFIG	1
 
+/*
+ * The TFA9874 has no DSP. The algorithm that protects the speakers runs in the
+ * ADSP and gets current and voltage from the amplifiers through the TX port.
+ */
+#define AFE_TOPOLOGY_ID_TFADSP_RX	0x1000B910
+#define AFE_TOPOLOGY_ID_TFADSP_TX	0x1000B909
+#define AFE_MODULE_ID_TFADSP_RX		0x1000B911
+#define AFE_PARAM_ID_TFADSP_RX_CFG	0x1000B921
+#define AFE_TFADSP_CFG_SIZE		32
+
+/* Memory that is shared with the ADSP, with the stream ID above the address */
+#define AFE_SHM_SIZE			SZ_256K
+#define AFE_SHM_SID			1ULL
+#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	3
+
 #define TIMEOUT_MS 3000
 #define AFE_CMD_RESP_AVAIL	0
 #define AFE_CMD_RESP_NONE	1
@@ -420,7 +446,39 @@ struct q6afe {
 	wait_queue_head_t wait;
 	struct list_head port_list;
 	spinlock_t port_list_lock;
+	struct mutex shm_lock;		/* protects the shared memory */
+	struct device *shm_dev;
+	void *shm;
+	dma_addr_t shm_dma;
+	u32 shm_handle;
+	bool shm_mapped;
+	unsigned int afe_topologies;	/* generation that the ADSP has */
+	unsigned int core_topologies;
 };
+
+static DEFINE_MUTEX(q6afe_tfa_lock);
+static struct q6afe *q6afe_tfa;
+
+struct afe_cmd_shared_mem_map_regions {
+	u16 mem_pool_id;
+	u16 num_regions;
+	u32 property_flag;
+	u32 shm_addr_lsw;
+	u32 shm_addr_msw;
+	u32 mem_size_bytes;
+} __packed;
+
+struct afe_cmd_add_topologies {
+	u32 payload_addr_lsw;
+	u32 payload_addr_msw;
+	u32 mem_map_handle;
+	u32 payload_size;
+} __packed;
+
+struct afe_param_id_set_topology_cfg {
+	u32 minor_version;
+	u32 topology_id;
+} __packed;
 
 struct afe_port_cmd_device_start {
 	u16 port_id;
@@ -730,6 +788,7 @@ struct q6afe_port {
 	int token;
 	int id;
 	int cfg_type;
+	bool tfa_active;
 	struct q6afe *afe;
 	struct kref refcount;
 	struct list_head node;
@@ -1077,6 +1136,8 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 		switch (res->opcode) {
 		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
 		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
+		case AFE_CMD_SHARED_MEM_MAP_REGIONS:
+		case AFE_CMD_ADD_TOPOLOGIES:
 			afe->result = *res;
 			wake_up(&afe->wait);
 			break;
@@ -1100,6 +1161,14 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 			break;
 		}
 	}
+		break;
+	case AFE_CMDRSP_SHARED_MEM_MAP_REGIONS:
+		if (data->payload_size < sizeof(u32))
+			return -EINVAL;
+		afe->shm_handle = *(u32 *)data->payload;
+		afe->result.opcode = hdr->opcode;
+		afe->result.status = 0;
+		wake_up(&afe->wait);
 		break;
 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
 		if (data->payload_size < sizeof(u32) ||
@@ -1307,7 +1376,8 @@ static int q6afe_port_set_param_v3(struct q6afe_port *port, const void *data,
 	param = p + APR_HDR_SIZE;
 	pdata = p + APR_HDR_SIZE + sizeof(*param);
 	pl = p + APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata);
-	memcpy(pl, data, psize);
+	if (psize)
+		memcpy(pl, data, psize);
 
 	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 					   APR_HDR_LEN(APR_HDR_SIZE),
@@ -2281,6 +2351,306 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 }
 EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
 /**
+ * q6afe_set_shm_dev() - Set the device for memory that is shared with the ADSP
+ *
+ * @dev: child of the AFE service that has the stream ID of the ADSP
+ */
+void q6afe_set_shm_dev(struct device *dev)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+
+	mutex_lock(&afe->shm_lock);
+	afe->shm_dev = dev;
+	mutex_unlock(&afe->shm_lock);
+}
+EXPORT_SYMBOL_GPL(q6afe_set_shm_dev);
+
+static void q6afe_fill_hdr(struct apr_pkt *pkt, int size, int token, u32 opcode)
+{
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = size;
+	pkt->hdr.token = token;
+	pkt->hdr.opcode = opcode;
+}
+
+static dma_addr_t q6afe_shm_addr(struct q6afe *afe)
+{
+	return afe->shm_dma | (AFE_SHM_SID << 32);
+}
+
+/* Copy data to the shared memory, which is mapped once and then kept */
+static int q6afe_shm_write(struct q6afe *afe, const void *data, size_t size)
+{
+	struct afe_cmd_shared_mem_map_regions *cmd;
+	struct apr_pkt *pkt;
+	int ret, pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+
+	lockdep_assert_held(&afe->shm_lock);
+
+	if (!afe->shm_dev)
+		return -ENODEV;
+	if (size > AFE_SHM_SIZE)
+		return -E2BIG;
+
+	if (!afe->shm) {
+		afe->shm = dmam_alloc_coherent(afe->shm_dev, AFE_SHM_SIZE,
+					       &afe->shm_dma, GFP_KERNEL);
+		if (!afe->shm)
+			return -ENOMEM;
+	}
+
+	if (!afe->shm_mapped) {
+		void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+
+		if (!p)
+			return -ENOMEM;
+
+		pkt = p;
+		cmd = p + APR_HDR_SIZE;
+		q6afe_fill_hdr(pkt, pkt_size, AFE_CLK_TOKEN, AFE_CMD_SHARED_MEM_MAP_REGIONS);
+		cmd->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
+		cmd->num_regions = 1;
+		cmd->shm_addr_lsw = lower_32_bits(q6afe_shm_addr(afe));
+		cmd->shm_addr_msw = upper_32_bits(q6afe_shm_addr(afe));
+		cmd->mem_size_bytes = AFE_SHM_SIZE;
+
+		ret = afe_apr_send_pkt(afe, pkt, NULL, AFE_CMDRSP_SHARED_MEM_MAP_REGIONS);
+		if (ret)
+			return ret;
+		afe->shm_mapped = true;
+	}
+
+	memcpy(afe->shm, data, size);
+	/* The ADSP must see the data before the command that refers to it */
+	wmb();
+
+	return 0;
+}
+
+static int q6afe_add_afe_topologies(struct q6afe *afe)
+{
+	struct afe_cmd_add_topologies *cmd;
+	int ret, pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+	unsigned int generation;
+	size_t size;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	void *data __free(kvfree) = q6cal_get_cust_topologies(Q6CAL_AFE_CUST_TOPOLOGY,
+							     &size, &generation);
+	if (!data)
+		return -ENOENT;
+	if (generation == afe->afe_topologies)
+		return 0;
+
+	ret = q6afe_shm_write(afe, data, size);
+	if (ret)
+		return ret;
+
+	cmd = p + APR_HDR_SIZE;
+	q6afe_fill_hdr(p, pkt_size, AFE_CLK_TOKEN, AFE_CMD_ADD_TOPOLOGIES);
+	cmd->payload_addr_lsw = lower_32_bits(q6afe_shm_addr(afe));
+	cmd->payload_addr_msw = upper_32_bits(q6afe_shm_addr(afe));
+	cmd->mem_map_handle = afe->shm_handle;
+	cmd->payload_size = size;
+
+	ret = afe_apr_send_pkt(afe, p, NULL, AFE_CMD_ADD_TOPOLOGIES);
+	if (!ret)
+		afe->afe_topologies = generation;
+
+	return ret;
+}
+
+static int q6afe_add_core_topologies(struct q6afe *afe)
+{
+	unsigned int generation;
+	size_t size;
+	int ret;
+
+	void *data __free(kvfree) = q6cal_get_cust_topologies(Q6CAL_CORE_CUST_TOPOLOGY,
+							     &size, &generation);
+	if (!data)
+		return -ENOENT;
+	if (generation == afe->core_topologies)
+		return 0;
+
+	ret = q6afe_shm_write(afe, data, size);
+	if (ret)
+		return ret;
+
+	ret = q6core_register_topologies(q6afe_shm_addr(afe), AFE_SHM_SIZE, size);
+	if (!ret)
+		afe->core_topologies = generation;
+
+	return ret;
+}
+
+/* The HAL has them for the AFE service, for the core service or for both */
+static int q6afe_add_topologies(struct q6afe *afe)
+{
+	int core = q6afe_add_core_topologies(afe);
+	int ret = q6afe_add_afe_topologies(afe);
+
+	dev_dbg(afe->dev, "topologies: core %d, afe %d\n", core, ret);
+
+	return core ? ret : 0;
+}
+
+/* The parameters of all modules, with their headers */
+static int q6afe_port_send_cal(struct q6afe_port *port, int path, int acdb_id)
+{
+	struct afe_port_cmd_set_param_v3 *cmd;
+	int ret, pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+	struct q6afe *afe = port->afe;
+	size_t size;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	void *data __free(kvfree) = q6cal_get_afe_common(path, acdb_id, &size);
+	if (!data)
+		return -ENOENT;
+
+	ret = q6afe_shm_write(afe, data, size);
+	if (ret)
+		return ret;
+
+	cmd = p + APR_HDR_SIZE;
+	q6afe_fill_hdr(p, pkt_size, port->token, AFE_PORT_CMD_SET_PARAM_V3);
+	cmd->port_id = port->id;
+	cmd->payload_address_lsw = lower_32_bits(q6afe_shm_addr(afe));
+	cmd->payload_address_msw = upper_32_bits(q6afe_shm_addr(afe));
+	cmd->mem_map_handle = afe->shm_handle;
+	cmd->payload_size = size;
+
+	return afe_apr_send_pkt(afe, p, port, AFE_PORT_CMD_SET_PARAM_V3);
+}
+
+static int q6afe_port_drop_topology(struct q6afe_port *port)
+{
+	return q6afe_port_set_param_v3(port, NULL, AFE_PARAM_ID_DEREGISTER_TOPOLOGY,
+				       AFE_MODULE_AUDIO_DEV_INTERFACE, 0, 0);
+}
+
+/* Off until it has been tested, takes effect with the next playback */
+static bool tfa_protection;
+module_param(tfa_protection, bool, 0644);
+MODULE_PARM_DESC(tfa_protection, "Load the speaker protection of the TFA9874 in the ADSP");
+
+/*
+ * Load the speaker protection if the HAL has selected it. All other topologies
+ * are ignored. The sound also works without, so errors do not stop the port.
+ */
+static void q6afe_port_load_tfa(struct q6afe_port *port)
+{
+	struct afe_param_id_set_topology_cfg cfg = {
+		.minor_version = AFE_API_VERSION_TOPOLOGY,
+	};
+	struct q6afe *afe = port->afe;
+	struct q6cal_topology top;
+	const char *step;
+	int ret, path;
+	u32 topology;
+
+	port->tfa_active = false;
+	if (!READ_ONCE(tfa_protection))
+		return;
+
+	switch (port->id) {
+	case AFE_PORT_ID_TERTIARY_MI2S_RX:
+		path = Q6CAL_PATH_RX;
+		topology = AFE_TOPOLOGY_ID_TFADSP_RX;
+		break;
+	case AFE_PORT_ID_TERTIARY_MI2S_TX:
+		path = Q6CAL_PATH_TX;
+		topology = AFE_TOPOLOGY_ID_TFADSP_TX;
+		break;
+	default:
+		return;
+	}
+
+	ret = q6cal_get_afe_topology(path, &top);
+	if (ret || top.topology != topology) {
+		dev_warn(afe->dev, "port %#x: no speaker protection, topology %#x\n",
+			 port->id, ret ? 0 : top.topology);
+		return;
+	}
+
+	mutex_lock(&afe->shm_lock);
+	step = "definitions";
+	ret = q6afe_add_topologies(afe);
+	if (ret)
+		goto unlock;
+
+	if (afe->ainfo.api_version >= 9)
+		q6afe_port_drop_topology(port);
+
+	step = "topology";
+	cfg.topology_id = topology;
+	ret = q6afe_port_set_param_v3(port, &cfg, AFE_PARAM_ID_SET_TOPOLOGY,
+				      AFE_MODULE_AUDIO_DEV_INTERFACE, 0, sizeof(cfg));
+	if (ret)
+		goto unlock;
+
+	step = "parameters";
+	ret = q6afe_port_send_cal(port, path, top.acdb_id);
+	/* Do not run the algorithm with unknown parameters */
+	if (ret)
+		q6afe_port_drop_topology(port);
+unlock:
+	mutex_unlock(&afe->shm_lock);
+
+	port->tfa_active = !ret;
+	if (ret)
+		dev_err(afe->dev, "port %#x: no speaker protection, %s failed: %d\n",
+			port->id, step, ret);
+	else
+		dev_info(afe->dev, "port %#x: speaker protection loaded\n", port->id);
+}
+
+/**
+ * q6afe_tfa_send_config() - Send a message to the speaker protection
+ *
+ * @data: message, like the calibrated impedance of the speakers
+ * @size: size of the message
+ *
+ * Return: Zero on success, -ENODEV if the protection is not loaded.
+ */
+int q6afe_tfa_send_config(const void *data, size_t size)
+{
+	u8 cfg[AFE_TFADSP_CFG_SIZE] = {};
+	struct q6afe_port *port;
+	int ret = -ENODEV;
+
+	if (size > sizeof(cfg))
+		return -EINVAL;
+	memcpy(cfg, data, size);
+
+	mutex_lock(&q6afe_tfa_lock);
+	if (!q6afe_tfa)
+		goto unlock;
+
+	port = q6afe_find_port(q6afe_tfa, TERTIARY_MI2S_RX);
+	if (!port)
+		goto unlock;
+
+	if (port->tfa_active)
+		ret = q6afe_port_set_param_v3(port, cfg, AFE_PARAM_ID_TFADSP_RX_CFG,
+					      AFE_MODULE_ID_TFADSP_RX, 0, sizeof(cfg));
+	kref_put(&port->refcount, q6afe_port_free);
+unlock:
+	mutex_unlock(&q6afe_tfa_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_tfa_send_config);
+
+/**
  * q6afe_port_start() - Start a afe port
  *
  * @port: Instance of port to start
@@ -2302,6 +2672,8 @@ int q6afe_port_start(struct q6afe_port *port)
 	     port->a2dp_dec_cfg.format != Q6AFE_MEDIA_FMT_NONE))
 		port->port_cfg.slim_cfg.data_format =
 			AFE_SB_DATA_FORMAT_GENERIC_COMPRESSED;
+
+	q6afe_port_load_tfa(port);
 
 	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
@@ -2598,10 +2970,19 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 }
 EXPORT_SYMBOL(q6afe_vote_lpass_core_hw);
 
+static void q6afe_tfa_release(void *data)
+{
+	mutex_lock(&q6afe_tfa_lock);
+	if (q6afe_tfa == data)
+		q6afe_tfa = NULL;
+	mutex_unlock(&q6afe_tfa_lock);
+}
+
 static int q6afe_probe(struct apr_device *adev)
 {
 	struct q6afe *afe;
 	struct device *dev = &adev->dev;
+	int ret;
 
 	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
 	if (!afe)
@@ -2611,12 +2992,20 @@ static int q6afe_probe(struct apr_device *adev)
 	afe->apr = adev;
 	mutex_init(&afe->lock);
 	mutex_init(&afe->vote_lock);
+	mutex_init(&afe->shm_lock);
 	init_waitqueue_head(&afe->wait);
 	afe->dev = dev;
 	INIT_LIST_HEAD(&afe->port_list);
 	spin_lock_init(&afe->port_list_lock);
 
 	dev_set_drvdata(dev, afe);
+
+	mutex_lock(&q6afe_tfa_lock);
+	q6afe_tfa = afe;
+	mutex_unlock(&q6afe_tfa_lock);
+	ret = devm_add_action_or_reset(dev, q6afe_tfa_release, afe);
+	if (ret)
+		return ret;
 
 	return devm_of_platform_populate(dev);
 }

@@ -25,6 +25,8 @@
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
+	struct mutex tert_mi2s_lock;	/* protects the users of the clock */
+	int tert_mi2s_users;
 	struct snd_soc_card *card;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
@@ -100,8 +102,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->min = channels->max = q6voice_tx_active ? 1 : sm8250_tx_cdc_dma_tx3_ch;
 	else
 		channels->min = channels->max = 2;
-	if (cpu_dai->id == TERTIARY_MI2S_RX)
-		snd_mask_none(fmt); /* TFA9874 playback uses 32-bit slots. */
+	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
+		snd_mask_none(fmt); /* The TFA9874 uses 32-bit slots. */
 	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
 		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
 	else
@@ -115,6 +117,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	unsigned int fmt = SND_SOC_DAIFMT_BP_FP;
 	unsigned int codec_dai_fmt = SND_SOC_DAIFMT_BC_FC;
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 
@@ -141,9 +144,13 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		int j;
 
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
-			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
-			MI2S_BCLK_RATE * 2, substream->stream);
+		/* Playback and the feedback of the amplifiers share the clock */
+		mutex_lock(&data->tert_mi2s_lock);
+		if (!data->tert_mi2s_users++)
+			snd_soc_dai_set_sysclk(cpu_dai,
+				Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+				MI2S_BCLK_RATE * 2, substream->stream);
+		mutex_unlock(&data->tert_mi2s_lock);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		for_each_rtd_codec_dais(rtd, j, c_dai)
 			snd_soc_dai_set_fmt(c_dai, codec_dai_fmt);
@@ -159,12 +166,17 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
-	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX)
-		snd_soc_dai_set_sysclk(cpu_dai,
-			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
-			0, substream->stream);
+	if (cpu_dai->id == TERTIARY_MI2S_RX || cpu_dai->id == TERTIARY_MI2S_TX) {
+		mutex_lock(&data->tert_mi2s_lock);
+		if (!--data->tert_mi2s_users)
+			snd_soc_dai_set_sysclk(cpu_dai,
+				Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+				0, substream->stream);
+		mutex_unlock(&data->tert_mi2s_lock);
+	}
 
 	qcom_snd_sdw_shutdown(substream);
 }
@@ -598,6 +610,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	if (!data)
 		return -ENOMEM;
 
+	mutex_init(&data->tert_mi2s_lock);
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);

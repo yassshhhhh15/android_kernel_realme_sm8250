@@ -34,5 +34,6 @@ bool q6core_is_adsp_ready(void);
 int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo);
 int q6core_avcs_load_unload_modules(
 		struct avcs_load_unload_modules_payload *payload, bool load);
+int q6core_register_topologies(u64 addr, u32 map_size, u32 size);
 
 #endif /* __Q6CORE_H__ */

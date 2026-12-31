@@ -1580,6 +1580,9 @@ static int q6afe_dai_dev_probe(struct platform_device *pdev)
 	g_q6afe_dai_data = dai_data;
 	of_q6afe_parse_dai_data(dev, dai_data);
 
+	if (device_iommu_mapped(dev))
+		q6afe_set_shm_dev(dev);
+
 	cfg.q6hdmi_ops = &q6hdmi_ops;
 	cfg.q6slim_ops = &q6slim_ops;
 	cfg.q6i2s_ops = &q6i2s_ops;

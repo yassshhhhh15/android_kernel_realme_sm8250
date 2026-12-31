@@ -11,6 +11,7 @@
 
 #include <linux/module.h>
 #include <linux/i2c.h>
+#include <sound/q6afe-tfa.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -181,7 +182,7 @@ extern int send_tfa_cal_in_band(void *buf, int cmd_size);
 extern void set_smartpa_info(int pa_id, int mi2s_id);
 #else /*OPLUS_FEATURE_TFA98XX_VI_FEEDBACK*/
 #define send_tfa_cal_apr(buf, cmd_size, bRead) (0)
-#define send_tfa_cal_in_band(buf, cmd_size) (0)
+#define send_tfa_cal_in_band(buf, cmd_size) q6afe_tfa_send_config(buf, cmd_size)
 #endif /*OPLUS_FEATURE_TFA98XX_VI_FEEDBACK*/
 
 #ifdef OPLUS_ARCH_EXTENDS

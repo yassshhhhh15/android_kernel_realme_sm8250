@@ -23,6 +23,13 @@
 #define AVCS_GET_VERSIONS_RSP   0x00012906
 #define AVCS_CMD_GET_FWK_VERSION	0x001292c
 #define AVCS_CMDRSP_GET_FWK_VERSION	0x001292d
+#define AVCS_CMD_REGISTER_TOPOLOGIES	0x00012923
+#define AVCS_CMD_SHARED_MEM_MAP_REGIONS	0x00012924
+#define AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS	0x00012925
+#define AVCS_CMD_SHARED_MEM_UNMAP_REGIONS	0x00012926
+#define AVCS_CMD_DEREGISTER_TOPOLOGIES	0x0001292A
+#define AVCS_MODE_DEREGISTER_ALL_CUSTOM_TOPOLOGIES	2
+#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	3
 #define AVCS_CMD_LOAD_MODULES		0x00012989
 #define AVCS_CMD_UNLOAD_MODULES		0x0001298A
 #define AVCS_CMD_RSP_LOAD_MODULES	0x0001298B
@@ -32,6 +39,27 @@ struct avcs_load_unload_modules_meminfo {
 	uint32_t data_payload_addr_msw;
 	uint32_t mem_map_handle;
 	uint32_t buffer_size;
+} __packed;
+
+struct avcs_cmd_shared_mem_map_regions {
+	uint16_t mem_pool_id;
+	uint16_t num_regions;
+	uint32_t property_flag;
+	uint32_t shm_addr_lsw;
+	uint32_t shm_addr_msw;
+	uint32_t mem_size_bytes;
+} __packed;
+
+struct avcs_cmd_register_topologies {
+	uint32_t payload_addr_lsw;
+	uint32_t payload_addr_msw;
+	uint32_t mem_map_handle;
+	uint32_t payload_size;
+} __packed;
+
+struct avcs_cmd_deregister_topologies {
+	struct avcs_cmd_register_topologies mem;
+	uint32_t mode;
 } __packed;
 
 struct avcs_svc_info {
@@ -77,6 +105,8 @@ struct q6core {
 	struct avcs_load_unload_modules_payload *mod_rsp;
 	bool mod_resp_received;
 	int mod_status;
+	uint32_t mem_map_handle;
+	uint32_t cmd_status;
 };
 
 static struct q6core *g_core;
@@ -107,6 +137,13 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 				core->get_state_supported = false;
 			core->resp_received = true;
 			break;
+		case AVCS_CMD_REGISTER_TOPOLOGIES:
+		case AVCS_CMD_SHARED_MEM_MAP_REGIONS:
+		case AVCS_CMD_SHARED_MEM_UNMAP_REGIONS:
+		case AVCS_CMD_DEREGISTER_TOPOLOGIES:
+			core->cmd_status = result->status;
+			core->resp_received = true;
+			break;
 		case AVCS_CMD_LOAD_MODULES:
 		case AVCS_CMD_UNLOAD_MODULES:
 			if (result->status) {
@@ -122,6 +159,13 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 		}
 		break;
 	}
+	case AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS:
+		if (data->payload_size < sizeof(uint32_t))
+			return -EINVAL;
+		core->mem_map_handle = *(uint32_t *)data->payload;
+		core->cmd_status = 0;
+		core->resp_received = true;
+		break;
 	case AVCS_CMD_RSP_LOAD_MODULES: {
 		size_t expected;
 
@@ -443,6 +487,95 @@ done:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(q6core_avcs_load_unload_modules);
+
+static int q6core_send_cmd(struct q6core *core, uint32_t opcode,
+			   const void *data, size_t size)
+{
+	struct apr_pkt *pkt;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	pkt = kzalloc(APR_HDR_SIZE + size, GFP_KERNEL);
+	if (!pkt)
+		return -ENOMEM;
+
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+	pkt->hdr.pkt_size = APR_HDR_SIZE + size;
+	pkt->hdr.opcode = opcode;
+	memcpy((void *)pkt + APR_HDR_SIZE, data, size);
+
+	core->resp_received = false;
+	core->cmd_status = 0;
+
+	ret = apr_send_pkt(core->adev, pkt);
+	kfree(pkt);
+	if (ret < 0)
+		return ret;
+
+	if (!wait_event_timeout(core->wait, core->resp_received, msecs_to_jiffies(1000)))
+		return -ETIMEDOUT;
+	core->resp_received = false;
+	if (core->cmd_status) {
+		dev_err(&core->adev->dev, "command %#x failed: %#x\n",
+			opcode, core->cmd_status);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/**
+ * q6core_register_topologies() - Replace the custom topologies of the ADSP
+ *
+ * @addr: address of the definitions in shared memory, with the stream ID
+ * @map_size: size of the shared memory
+ * @size: size of the definitions
+ *
+ * Return: Zero on success and error code on failure.
+ */
+int q6core_register_topologies(u64 addr, u32 map_size, u32 size)
+{
+	struct avcs_cmd_shared_mem_map_regions map = {
+		.mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL,
+		.num_regions = 1,
+		.shm_addr_lsw = lower_32_bits(addr),
+		.shm_addr_msw = upper_32_bits(addr),
+		.mem_size_bytes = map_size,
+	};
+	struct avcs_cmd_deregister_topologies dereg = {
+		.mode = AVCS_MODE_DEREGISTER_ALL_CUSTOM_TOPOLOGIES,
+	};
+	struct avcs_cmd_register_topologies reg = {
+		.payload_addr_lsw = lower_32_bits(addr),
+		.payload_addr_msw = upper_32_bits(addr),
+		.payload_size = size,
+	};
+	uint32_t handle;
+	int ret;
+
+	if (!g_core)
+		return -ENODEV;
+
+	mutex_lock(&g_core->lock);
+	/* Fails if there are none yet */
+	q6core_send_cmd(g_core, AVCS_CMD_DEREGISTER_TOPOLOGIES, &dereg, sizeof(dereg));
+
+	ret = q6core_send_cmd(g_core, AVCS_CMD_SHARED_MEM_MAP_REGIONS, &map, sizeof(map));
+	if (ret)
+		goto unlock;
+
+	handle = g_core->mem_map_handle;
+	reg.mem_map_handle = handle;
+	ret = q6core_send_cmd(g_core, AVCS_CMD_REGISTER_TOPOLOGIES, &reg, sizeof(reg));
+	q6core_send_cmd(g_core, AVCS_CMD_SHARED_MEM_UNMAP_REGIONS, &handle, sizeof(handle));
+unlock:
+	mutex_unlock(&g_core->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6core_register_topologies);
 
 static int q6core_probe(struct apr_device *adev)
 {
