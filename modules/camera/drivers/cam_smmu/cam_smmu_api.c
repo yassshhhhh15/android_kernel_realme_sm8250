@@ -2006,6 +2006,7 @@ int cam_smmu_reserve_buf_region(enum cam_smmu_region_id region,
 		goto err_out;
 	}
 
+	get_dma_buf(buf);
 	buf_info->buf = buf;
 	buf_info->attach = dma_buf_attach(buf_info->buf,
 		cb_info->dev);
@@ -2055,6 +2056,9 @@ err_detach:
 		buf_info->attach);
 err_put:
 	dma_buf_put(buf_info->buf);
+	buf_info->buf = NULL;
+	buf_info->attach = NULL;
+	buf_info->table = NULL;
 err_out:
 	mutex_unlock(&cb_info->lock);
 	return rc;
@@ -2132,6 +2136,9 @@ int cam_smmu_release_buf_region(enum cam_smmu_region_id region,
 		buf_info->table, DMA_BIDIRECTIONAL);
 	dma_buf_detach(buf_info->buf, buf_info->attach);
 	dma_buf_put(buf_info->buf);
+	buf_info->buf = NULL;
+	buf_info->attach = NULL;
+	buf_info->table = NULL;
 	*is_buf_allocated = false;
 	mutex_unlock(&cb_info->lock);
 
