@@ -1374,6 +1374,12 @@ static const struct adreno_a6xx_core adreno_gpu_core_a650v2 = {
 		.gmem_size = SZ_1M + SZ_128K, /* verified 1152kB */
 		.bus_width = 32,
 		.snapshot_size = 2 * SZ_1M,
+		.speedbins = KGSL_SPEEDBINS(
+			{ 0, 0 },
+			{ 1, 1 },
+			{ 2, 3 }, /* The OPP table has 2 and 3 swapped */
+			{ 3, 2 },
+		),
 		.highest_bank_bit = 16,
 	},
 	.prim_fifo_threshold = 0x00300000,
