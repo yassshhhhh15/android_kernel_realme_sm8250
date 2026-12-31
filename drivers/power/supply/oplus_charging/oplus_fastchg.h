@@ -176,6 +176,7 @@ extern struct oplus_fastchg_state g_oplus_chg;
 extern bool oplus_enable_mp2650_ctrl;
 extern bool oplus_enable_svooc;
 extern int oplus_svooc_max_lvl;
+extern bool allow_otg_boost;
 
 /* What the phone supports, the project comes from the device tree */
 static inline int oplus_device_power_mw(void)

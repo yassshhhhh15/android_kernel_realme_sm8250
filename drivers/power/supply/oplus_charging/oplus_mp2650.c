@@ -84,10 +84,10 @@ struct oplus_mp2650_dev {
 
 static struct oplus_mp2650_dev *g_mp2650;
 
-static bool allow_otg_boost;
+bool allow_otg_boost = true;
 module_param(allow_otg_boost, bool, 0644);
 MODULE_PARM_DESC(allow_otg_boost,
-		 "Allow MP2650 2S OTG 5V boost without ColorOS otg_switch (default: 0)");
+		 "Allow MP2650 2S OTG 5V boost without ColorOS otg_switch (default: 1)");
 
 static int mp2650_read_byte(struct oplus_mp2650_dev *mp, u8 reg, u8 *val)
 {
