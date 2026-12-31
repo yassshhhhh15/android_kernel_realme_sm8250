@@ -312,3 +312,12 @@ void sm8250_esoc_subsys_unregister(void)
 	device_unregister(&ss->dev);
 	put_device(&pdev->dev);
 }
+
+/*
+ * The ramdump service of the vendor reads this parameter of the vendor kernel, and
+ * init restarts it again and again if it does not exist. Ramdumps stay off.
+ */
+#undef MODULE_PARAM_PREFIX
+#define MODULE_PARAM_PREFIX "subsystem_restart."
+static int enable_ramdumps;
+module_param(enable_ramdumps, int, 0644);
