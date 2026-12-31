@@ -53,6 +53,8 @@ struct samsung_ams662zs01 {
 	bool aod;		/* low power mode of the always-on display */
 	struct notifier_block ofp_nb;
 	struct delayed_work esd_work;
+	struct delayed_work on_work;
+	bool display_on;	/* sent after the first frame */
 	bool esd_valid;		/* the registers were right at least once */
 	bool esd_off;
 	int esd_fails;
@@ -635,6 +637,48 @@ static int ams662zs01_ofp_set_osc_clock(void *priv, u32 khz)
 	return ret;
 }
 
+/* After a reset the memory of the panel is not empty, so wait for a frame */
+#define AMS662ZS01_ON_TIMEOUT_MS	200
+
+static int ams662zs01_turn_on_locked(struct samsung_ams662zs01 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	if (!ctx->prepared || ctx->display_on)
+		return 0;
+
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (!dsi_ctx.accum_err)
+		ctx->display_on = true;
+
+	return dsi_ctx.accum_err;
+}
+
+static int ams662zs01_ofp_post_first_frame(void *priv)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	int ret;
+
+	if (READ_ONCE(ctx->display_on))
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	ret = ams662zs01_turn_on_locked(ctx);
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
+/* Never stay dark if there is no frame */
+static void ams662zs01_on_work(struct work_struct *work)
+{
+	struct samsung_ams662zs01 *ctx =
+		container_of(to_delayed_work(work), struct samsung_ams662zs01, on_work);
+
+	ams662zs01_ofp_post_first_frame(ctx);
+}
+
 static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.version = "AMS662ZS01",
 	.manufacture = "samsung1024",
@@ -664,6 +708,7 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.set_refresh_rate = ams662zs01_ofp_set_refresh_rate,
 	.set_seed = ams662zs01_ofp_set_seed,
 	.set_osc_clock = ams662zs01_ofp_set_osc_clock,
+	.post_first_frame = ams662zs01_ofp_post_first_frame,
 };
 
 static inline struct samsung_ams662zs01 *to_samsung_ams662zs01(struct drm_panel *panel)
@@ -749,8 +794,6 @@ static int samsung_ams662zs01_on(struct samsung_ams662zs01 *ams662zs01)
 
 	mipi_dsi_dcs_write_seq_multi(&ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 
-	mipi_dsi_dcs_set_display_on_multi(&ctx);
-
 	return ctx.accum_err;
 }
 
@@ -807,6 +850,9 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	}
 
 	ctx->prepared = true;
+	WRITE_ONCE(ctx->display_on, false);
+	mod_delayed_work(system_wq, &ctx->on_work,
+			 msecs_to_jiffies(AMS662ZS01_ON_TIMEOUT_MS));
 	ctx->hbm_active = false;
 	ctx->global_hbm = false;
 	ctx->aod = false;
@@ -846,6 +892,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 
 	/* Not the sync version, the reset by this work also gets here */
 	cancel_delayed_work(&ctx->esd_work);
+	cancel_delayed_work(&ctx->on_work);
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->hbm_active = false;
@@ -1037,6 +1084,7 @@ static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 	ctx->osc_khz = ams662zs01_oplus_desc.osc_khz;
 	mutex_init(&ctx->lock);
 	INIT_DELAYED_WORK(&ctx->esd_work, ams662zs01_esd_work);
+	INIT_DELAYED_WORK(&ctx->on_work, ams662zs01_on_work);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&ams662zs01_oplus_desc, ctx);
 
@@ -1096,6 +1144,7 @@ static void samsung_ams662zs01_remove(struct mipi_dsi_device *dsi)
 	sm8250_ofp_unregister_client(&ctx->ofp_nb);
 	ctx->esd_off = true;
 	cancel_delayed_work_sync(&ctx->esd_work);
+	cancel_delayed_work_sync(&ctx->on_work);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "Failed to detach AMS662ZS01 from DSI host: %d\n", ret);
