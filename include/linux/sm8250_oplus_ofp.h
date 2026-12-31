@@ -91,6 +91,9 @@ enum sm8250_ofp_event {
 	SM8250_OFP_UI_READY = 1,
 	SM8250_OFP_SCR_OFF = 2,
 	SM8250_OFP_SCR_ON = 3,
+	/* The always-on display begins and ends, the panel stays on */
+	SM8250_OFP_AOD_ON = 4,
+	SM8250_OFP_AOD_OFF = 5,
 };
 
 struct oplus_display_bl_alpha {

@@ -36,6 +36,9 @@ static int sm8250_dsi_add_blob(struct drm_connector *connector,
 static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 					 struct drm_connector *connector)
 {
+	static const struct drm_prop_enum_list lp_modes[] = {
+		{ 0, "ON" }, { 1, "LP1" }, { 2, "LP2" }, { 5, "OFF" },
+	};
 	struct drm_device *dev = connector->dev;
 	struct device_node *dsi_np = dsi->pdev ? dsi->pdev->dev.of_node : NULL;
 	struct device_node *panel_np = NULL;
@@ -178,6 +181,12 @@ static int sm8250_dsi_add_connector_caps(struct msm_dsi *dsi,
 
 	property = drm_property_create(dev, DRM_MODE_PROP_BLOB,
 				       "SDE_PP_DITHER_V1", 0);
+	if (!property)
+		return -ENOMEM;
+	drm_object_attach_property(&connector->base, property, 0);
+
+	/* The composer tells the always-on display with LP1 and LP2 */
+	property = drm_property_create_enum(dev, 0, "LP", lp_modes, ARRAY_SIZE(lp_modes));
 	if (!property)
 		return -ENOMEM;
 	drm_object_attach_property(&connector->base, property, 0);

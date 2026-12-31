@@ -1149,6 +1149,9 @@ struct drm_connector_state {
 	 * @drm_atomic_helper_connector_hdmi_check().
 	 */
 	struct drm_connector_hdmi_state hdmi;
+
+	/** @sde_lp: power mode of the vendor composer, 0 is on (SM8250) */
+	u32 sde_lp;
 };
 
 struct drm_connector_hdmi_audio_funcs {

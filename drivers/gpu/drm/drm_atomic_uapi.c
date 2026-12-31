@@ -42,6 +42,7 @@
 #include <linux/uaccess.h>
 #include <linux/sync_file.h>
 #include <linux/file.h>
+#include <linux/sm8250_oplus_ofp.h>
 
 #include "drm_crtc_internal.h"
 
@@ -1009,6 +1010,8 @@ static int drm_atomic_connector_set_property(struct drm_connector *connector,
 			val);
 	} else if (sm8250_sde_property(property, "SDE_PP_DITHER_V1")) {
 		return 0;
+	} else if (sm8250_sde_property(property, "LP")) {
+		state->sde_lp = val;
 	} else if (property == config->writeback_out_fence_ptr_property) {
 		s32 __user *fence_ptr = u64_to_user_ptr(val);
 
@@ -1101,6 +1104,8 @@ drm_atomic_connector_get_property(struct drm_connector *connector,
 		   sm8250_sde_property(property, "RETIRE_FENCE") ||
 		   sm8250_sde_property(property, "SDE_PP_DITHER_V1")) {
 		*val = 0;
+	} else if (sm8250_sde_property(property, "LP")) {
+		*val = state->sde_lp;
 	} else if (property == connector->max_bpc_property) {
 		*val = state->max_requested_bpc;
 	} else if (property == connector->privacy_screen_sw_state_property) {
@@ -1755,6 +1760,28 @@ set_async_flip(struct drm_atomic_state *state)
 	}
 }
 
+/*
+ * Returns the event for a change of the "LP" property, or -1. It is 0 for on, 1 or
+ * 2 for the always-on display and 5 for off, which the panel driver reports.
+ */
+static int sm8250_sde_lp_event(struct drm_atomic_state *state)
+{
+	struct drm_connector_state *old, *new;
+	struct drm_connector *connector;
+	int i;
+
+	for_each_oldnew_connector_in_state(state, connector, old, new, i) {
+		if (old->sde_lp == new->sde_lp)
+			continue;
+		if (new->sde_lp == 1 || new->sde_lp == 2)
+			return SM8250_OFP_AOD_ON;
+		if (!new->sde_lp)
+			return SM8250_OFP_AOD_OFF;
+	}
+
+	return -1;
+}
+
 int drm_mode_atomic_ioctl(struct drm_device *dev,
 			  void *data, struct drm_file *file_priv)
 {
@@ -1770,6 +1797,7 @@ int drm_mode_atomic_ioctl(struct drm_device *dev,
 	int ret = 0;
 	unsigned int i, j, num_fences;
 	bool async_flip = false;
+	int lp_event;
 
 	/* disallow for drivers not supporting atomic: */
 	if (!drm_core_check_feature(dev, DRIVER_ATOMIC))
@@ -1823,6 +1851,7 @@ int drm_mode_atomic_ioctl(struct drm_device *dev,
 	state->plane_color_pipeline = file_priv->plane_color_pipeline;
 
 retry:
+	lp_event = -1;
 	copied_objs = 0;
 	copied_props = 0;
 	fence_state = NULL;
@@ -1911,10 +1940,12 @@ retry:
 
 	if (arg->flags & DRM_MODE_ATOMIC_TEST_ONLY) {
 		ret = drm_atomic_check_only(state);
-	} else if (arg->flags & DRM_MODE_ATOMIC_NONBLOCK) {
-		ret = drm_atomic_nonblocking_commit(state);
 	} else {
-		ret = drm_atomic_commit(state);
+		lp_event = sm8250_sde_lp_event(state);
+		if (arg->flags & DRM_MODE_ATOMIC_NONBLOCK)
+			ret = drm_atomic_nonblocking_commit(state);
+		else
+			ret = drm_atomic_commit(state);
 	}
 
 out:
@@ -1931,6 +1962,9 @@ out:
 
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
+
+	if (!ret && lp_event >= 0)
+		sm8250_ofp_notify(lp_event);
 
 	return ret;
 }

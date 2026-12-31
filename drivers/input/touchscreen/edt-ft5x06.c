@@ -180,6 +180,8 @@ struct edt_ft5x06_ts_data {
 	bool irq_disabled;
 	bool pm_suspended;
 	bool panel_off;
+	bool aod;
+	struct notifier_block ofp_nb;
 	bool sleeping;
 
 	/* FT3658U only; changed with the interrupt disabled */
@@ -1690,7 +1692,7 @@ static void edt_ft5x06_ft3658u_sleep(struct edt_ft5x06_ts_data *tsdata)
 static void edt_ft5x06_ft3658u_wake(struct edt_ft5x06_ts_data *tsdata)
 {
 	mutex_lock(&tsdata->mutex);
-	if (!tsdata->sleeping || tsdata->pm_suspended || tsdata->panel_off) {
+	if (!tsdata->sleeping || tsdata->pm_suspended || tsdata->panel_off || tsdata->aod) {
 		mutex_unlock(&tsdata->mutex);
 		return;
 	}
@@ -1733,7 +1735,28 @@ static void ft3658u_resume_work(struct work_struct *work)
 	struct edt_ft5x06_ts_data *tsdata =
 		container_of(work, struct edt_ft5x06_ts_data, resume_work);
 
-	edt_ft5x06_ft3658u_wake(tsdata);
+	if (READ_ONCE(tsdata->aod))
+		edt_ft5x06_ft3658u_sleep(tsdata);
+	else
+		edt_ft5x06_ft3658u_wake(tsdata);
+}
+
+/* Android ignores touches in the always-on display, but wants the gestures */
+static int ft3658u_ofp_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(nb, struct edt_ft5x06_ts_data, ofp_nb);
+
+	if (event != SM8250_OFP_AOD_ON && event != SM8250_OFP_AOD_OFF)
+		return NOTIFY_OK;
+
+	mutex_lock(&tsdata->mutex);
+	WRITE_ONCE(tsdata->aod, event == SM8250_OFP_AOD_ON);
+	if (!tsdata->pm_suspended && !tsdata->panel_off)
+		schedule_work(&tsdata->resume_work);
+	mutex_unlock(&tsdata->mutex);
+
+	return NOTIFY_OK;
 }
 
 void ft3658u_panel_notify(bool on)
@@ -2268,6 +2291,8 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 		ft3658u_tsdata = tsdata;
 		mutex_unlock(&ft3658u_lock);
 		ft3658u_create_proc(tsdata);
+		tsdata->ofp_nb.notifier_call = ft3658u_ofp_notify;
+		sm8250_ofp_register_client(&tsdata->ofp_nb);
 	}
 
 	dev_dbg(&client->dev,
@@ -2284,6 +2309,7 @@ static void edt_ft5x06_ts_remove(struct i2c_client *client)
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 
 	if (tsdata->tdata_cmd == 0x01) {
+		sm8250_ofp_unregister_client(&tsdata->ofp_nb);
 		remove_proc_subtree("touchpanel", NULL);
 		mutex_lock(&ft3658u_lock);
 		if (ft3658u_tsdata == tsdata)
@@ -2302,6 +2328,8 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 	int ret;
 
 	if (tsdata->tdata_cmd == 0x01) {
+		/* The gestures may be about to be enabled */
+		flush_work(&tsdata->resume_work);
 		mutex_lock(&tsdata->mutex);
 		WRITE_ONCE(tsdata->pm_suspended, true);
 		if (tsdata->gesture_mode)

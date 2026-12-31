@@ -633,6 +633,7 @@ static int samsung_ams662zs01_get_modes(struct drm_panel *panel,
 		snprintf(mode->name, DRM_DISPLAY_MODE_LEN, "%dx%dx%dcmd",
 			 mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode));
 		mode->type = samsung_ams662zs01_modes[i].type;
+		mode->flags |= DRM_MODE_FLAG_CMD_MODE_PANEL;
 		connector->display_info.width_mm = mode->width_mm;
 		connector->display_info.height_mm = mode->height_mm;
 		drm_mode_probed_add(connector, mode);
