@@ -301,22 +301,51 @@ static int _iopgtbl_unmap(struct kgsl_iommu_pt *pt, u64 gpuaddr, size_t size)
 	return 0;
 }
 
+/* Map contiguous memory and add the size that was mapped */
+static int _iopgtbl_map_range(struct kgsl_iommu_pt *pt, u64 addr,
+		phys_addr_t phys, size_t size, int prot, size_t *mapped)
+{
+	struct io_pgtable_ops *ops = pt->pgtbl_ops;
+
+	while (size) {
+		size_t count, map_size = 0;
+		size_t pgsize = iommu_pgsize(pt->cfg.pgsize_bitmap,
+				addr, phys, size, &count);
+		int ret = ops->map_pages(ops, addr, phys, pgsize, count,
+				prot, GFP_KERNEL, &map_size);
+
+		*mapped += map_size;
+		if (ret || !map_size)
+			return ret ? ret : -EINVAL;
+
+		addr += map_size;
+		phys += map_size;
+		size -= map_size;
+	}
+
+	return 0;
+}
+
 static size_t _iopgtbl_map_pages(struct kgsl_iommu_pt *pt, u64 gpuaddr,
 		struct page **pages, int npages, int prot)
 {
-	struct io_pgtable_ops *ops = pt->pgtbl_ops;
 	size_t mapped = 0;
-	u64 addr = gpuaddr;
-	int ret, i;
+	int i, count;
 
-	for (i = 0; i < npages; i++) {
-		ret = ops->map_pages(ops, addr, page_to_phys(pages[i]), PAGE_SIZE, 1,
-			prot, GFP_KERNEL, &mapped);
-		if (ret) {
+	for (i = 0; i < npages; i += count) {
+		phys_addr_t phys = page_to_phys(pages[i]);
+
+		/* The pools give out larger blocks, map each of them at once */
+		for (count = 1; i + count < npages; count++)
+			if (page_to_phys(pages[i + count]) !=
+				phys + ((phys_addr_t)count << PAGE_SHIFT))
+				break;
+
+		if (_iopgtbl_map_range(pt, gpuaddr + mapped, phys,
+				(size_t)count << PAGE_SHIFT, prot, &mapped)) {
 			_iopgtbl_unmap(pt, gpuaddr, mapped);
 			return 0;
 		}
-		addr += PAGE_SIZE;
 	}
 
 	return mapped;
@@ -325,36 +354,16 @@ static size_t _iopgtbl_map_pages(struct kgsl_iommu_pt *pt, u64 gpuaddr,
 static size_t _iopgtbl_map_sg(struct kgsl_iommu_pt *pt, u64 gpuaddr,
 		struct sg_table *sgt, int prot)
 {
-	struct io_pgtable_ops *ops = pt->pgtbl_ops;
 	struct scatterlist *sg;
 	size_t mapped = 0;
-	u64 addr = gpuaddr;
-	int ret, i;
+	int i;
 
 	for_each_sg(sgt->sgl, sg, sgt->nents, i) {
-		size_t size = sg->length;
-		phys_addr_t phys = sg_phys(sg);
-
-		while (size) {
-			size_t count, map_size = 0;
-			size_t pgsize = iommu_pgsize(pt->cfg.pgsize_bitmap,
-					addr, phys, size, &count);
-
-			ret = ops->map_pages(ops, addr, phys, pgsize, count,
-					     prot, GFP_KERNEL, &map_size);
-
-			mapped += map_size;
-
-			if (ret) {
-				_iopgtbl_unmap(pt, gpuaddr, mapped);
-				return 0;
-			}
-
-			addr += map_size;
-			phys += map_size;
-			size -= map_size;
+		if (_iopgtbl_map_range(pt, gpuaddr + mapped, sg_phys(sg),
+				sg->length, prot, &mapped)) {
+			_iopgtbl_unmap(pt, gpuaddr, mapped);
+			return 0;
 		}
-
 	}
 
 	return mapped;
