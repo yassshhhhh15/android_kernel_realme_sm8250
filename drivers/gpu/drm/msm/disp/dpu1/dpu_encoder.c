@@ -215,6 +215,9 @@ struct dpu_encoder_virt {
 
 	/* DSC configuration */
 	struct drm_dsc_config *dsc;
+
+	/* the dither changes with every frame */
+	bool dither_temporal;
 };
 
 #define to_dpu_encoder_virt(x) container_of(x, struct dpu_encoder_virt, base)
@@ -384,7 +387,8 @@ int dpu_encoder_get_crc(const struct drm_encoder *drm_enc, u32 *crcs, int pos)
 	return entries_added;
 }
 
-static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp, unsigned bpc)
+static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp, unsigned bpc,
+				      bool temporal)
 {
 	struct dpu_hw_dither_cfg dither_cfg = { 0 };
 
@@ -399,6 +403,21 @@ static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp, unsigned bp
 		dither_cfg.c3_bitdepth = 6;
 		dither_cfg.temporal_en = 0;
 		break;
+	case 0: /* not set by the panel driver */
+	case 8:
+		/*
+		 * The dim layer of the fingerprint sensor leaves few of the 256
+		 * steps at a low brightness, the picture looks painted then.
+		 */
+		if (of_machine_is_compatible("qcom,sm8250")) {
+			dither_cfg.c0_bitdepth = 8;
+			dither_cfg.c1_bitdepth = 8;
+			dither_cfg.c2_bitdepth = 8;
+			dither_cfg.c3_bitdepth = 8;
+			dither_cfg.temporal_en = temporal;
+			break;
+		}
+		fallthrough;
 	default:
 		hw_pp->ops.setup_dither(hw_pp, NULL);
 		return;
@@ -1298,7 +1317,8 @@ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
 		for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
 			if (!dpu_enc->hw_pp[i])
 				continue;
-			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i], bpc);
+			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i], bpc,
+						  dpu_enc->dither_temporal);
 		}
 	}
 }
@@ -2059,6 +2079,30 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 					 dsc, dsc_common_mode, initial_lines);
 }
 
+/* Like the vendor kernel, change the dither with every frame under the dim layer */
+static void dpu_encoder_update_dither(struct dpu_encoder_virt *dpu_enc)
+{
+	struct drm_crtc *crtc = dpu_enc->base.crtc;
+	bool temporal;
+	int i;
+
+	if (dpu_enc->disp_info.intf_type != INTF_DSI || !dpu_enc->connector ||
+	    !crtc || !crtc->state || !of_machine_is_compatible("qcom,sm8250"))
+		return;
+
+	temporal = to_dpu_crtc_state(crtc->state)->fod_want_dim;
+	if (temporal == dpu_enc->dither_temporal)
+		return;
+
+	dpu_enc->dither_temporal = temporal;
+	for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
+		if (dpu_enc->hw_pp[i])
+			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i],
+						  dpu_enc->connector->display_info.bpc,
+						  temporal);
+	}
+}
+
 /**
  * dpu_encoder_prepare_for_kickoff - schedule double buffer flip of the ctl
  *	path (i.e. ctl flush and start) at next appropriate time.
@@ -2089,6 +2133,7 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 	DPU_ATRACE_END("enc_prepare_for_kickoff");
 
 	dpu_encoder_resource_control(drm_enc, DPU_ENC_RC_EVENT_KICKOFF);
+	dpu_encoder_update_dither(dpu_enc);
 
 	/* if any phys needs reset, reset all phys, in-order */
 	if (needs_hw_reset) {
