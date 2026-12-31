@@ -46,10 +46,34 @@ enum tsens_irq_type {
 	CRITICAL,
 };
 
+#define TSENS_MAX_ZONES_PER_SENSOR	4
+
+struct tsens_sensor;
+
+/**
+ * struct tsens_zone - per-thermal-zone state sharing a physical TSENS channel
+ * @sensor: physical TSENS sensor backing this zone
+ * @tzd: registered thermal zone device
+ * @low_trip: clamped lower threshold last requested by this zone
+ * @high_trip: clamped upper threshold last requested by this zone
+ * @active: true once this zone has submitted a threshold window
+ */
+struct tsens_zone {
+	struct tsens_sensor		*sensor;
+	struct thermal_zone_device	*tzd;
+	int				low_trip;
+	int				high_trip;
+	bool				active;
+};
+
 /**
  * struct tsens_sensor - data for each sensor connected to the tsens device
  * @priv: tsens device instance that this sensor is connected to
- * @tzd: pointer to the thermal zone that this sensor is in
+ * @zones: thermal zones attached to this physical sensor channel
+ * @num_zones: number of registered thermal zones in @zones
+ * @eff_low_trip: effective lower threshold currently programmed in HW
+ * @eff_high_trip: effective upper threshold currently programmed in HW
+ * @trips_programmed: true once HW thresholds have been programmed
  * @offset: offset of temperature adjustment curve
  * @hw_id: HW ID can be used in case of platform-specific IDs
  * @slope: slope of temperature adjustment curve
@@ -57,7 +81,11 @@ enum tsens_irq_type {
  */
 struct tsens_sensor {
 	struct tsens_priv		*priv;
-	struct thermal_zone_device	*tzd;
+	struct tsens_zone		zones[TSENS_MAX_ZONES_PER_SENSOR];
+	unsigned int			num_zones;
+	int				eff_low_trip;
+	int				eff_high_trip;
+	bool				trips_programmed;
 	int				offset;
 	unsigned int			hw_id;
 	int				slope;

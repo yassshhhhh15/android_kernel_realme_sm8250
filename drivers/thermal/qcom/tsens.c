@@ -659,7 +659,7 @@ static irqreturn_t tsens_critical_irq_thread(int irq, void *data)
 		const struct tsens_sensor *s = &priv->sensor[i];
 		u32 hw_id = s->hw_id;
 
-		if (!s->tzd)
+		if (!s->num_zones)
 			continue;
 		if (!tsens_threshold_violated(priv, hw_id, &d))
 			continue;
@@ -701,17 +701,22 @@ static irqreturn_t tsens_irq_thread(int irq, void *data)
 	struct tsens_priv *priv = data;
 	struct tsens_irq_data d;
 	int i;
+	unsigned int j;
 
 	for (i = 0; i < priv->num_sensors; i++) {
 		const struct tsens_sensor *s = &priv->sensor[i];
 		u32 hw_id = s->hw_id;
 
-		if (!s->tzd)
+		if (!s->num_zones)
 			continue;
 		if (!tsens_threshold_violated(priv, hw_id, &d))
 			continue;
 
-		thermal_zone_device_update(s->tzd, THERMAL_EVENT_UNSPECIFIED);
+		for (j = 0; j < s->num_zones; j++) {
+			if (s->zones[j].tzd)
+				thermal_zone_device_update(s->zones[j].tzd,
+							   THERMAL_EVENT_UNSPECIFIED);
+		}
 
 		if (tsens_version(priv) < VER_0_1) {
 			/* Constraint: There is only 1 interrupt control register for all
@@ -749,12 +754,15 @@ static irqreturn_t tsens_combined_irq_thread(int irq, void *data)
 
 static int tsens_set_trips(struct thermal_zone_device *tz, int low, int high)
 {
-	struct tsens_sensor *s = thermal_zone_device_priv(tz);
+	struct tsens_zone *z = thermal_zone_device_priv(tz);
+	struct tsens_sensor *s = z->sensor;
 	struct tsens_priv *priv = s->priv;
 	struct device *dev = priv->dev;
 	struct tsens_irq_data d;
 	unsigned long flags;
 	int high_val, low_val, cl_high, cl_low;
+	int eff_low, eff_high;
+	unsigned int k;
 	u32 hw_id = s->hw_id;
 
 	if (tsens_version(priv) < VER_0_1) {
@@ -764,16 +772,45 @@ static int tsens_set_trips(struct thermal_zone_device *tz, int low, int high)
 		hw_id = 0;
 	}
 
-	dev_dbg(dev, "[%u] %s: proposed thresholds: (%d:%d)\n",
-		hw_id, __func__, low, high);
+	dev_dbg(dev, "[%u] %s: slot=%td proposed thresholds: (%d:%d)\n",
+		hw_id, __func__, z - s->zones, low, high);
 
 	cl_high = clamp_val(high, priv->feat->trip_min_temp, priv->feat->trip_max_temp);
 	cl_low  = clamp_val(low, priv->feat->trip_min_temp, priv->feat->trip_max_temp);
 
-	high_val = tsens_mC_to_hw(s, cl_high);
-	low_val  = tsens_mC_to_hw(s, cl_low);
-
 	spin_lock_irqsave(&priv->ul_lock, flags);
+
+	z->low_trip = cl_low;
+	z->high_trip = cl_high;
+	z->active = true;
+
+	eff_low = priv->feat->trip_min_temp;
+	eff_high = priv->feat->trip_max_temp;
+	for (k = 0; k < TSENS_MAX_ZONES_PER_SENSOR; k++) {
+		if (!s->zones[k].active)
+			continue;
+		if (s->zones[k].low_trip > eff_low)
+			eff_low = s->zones[k].low_trip;
+		if (s->zones[k].high_trip < eff_high)
+			eff_high = s->zones[k].high_trip;
+	}
+
+	/*
+	 * If one sibling zone has not caught up to a rapid temperature jump
+	 * yet, keep the hardware window non-inverted so the stale zone's
+	 * threshold remains armed until it updates.
+	 */
+	if (eff_low > eff_high)
+		eff_low = eff_high;
+
+	if (s->trips_programmed &&
+	    eff_low == s->eff_low_trip && eff_high == s->eff_high_trip) {
+		spin_unlock_irqrestore(&priv->ul_lock, flags);
+		return 0;
+	}
+
+	high_val = tsens_mC_to_hw(s, eff_high);
+	low_val  = tsens_mC_to_hw(s, eff_low);
 
 	tsens_read_irq_state(priv, hw_id, s, &d);
 
@@ -783,10 +820,15 @@ static int tsens_set_trips(struct thermal_zone_device *tz, int low, int high)
 	tsens_set_interrupt(priv, hw_id, LOWER, true);
 	tsens_set_interrupt(priv, hw_id, UPPER, true);
 
+	s->eff_low_trip = eff_low;
+	s->eff_high_trip = eff_high;
+	s->trips_programmed = true;
+
 	spin_unlock_irqrestore(&priv->ul_lock, flags);
 
-	dev_dbg(dev, "[%u] %s: (%d:%d)->(%d:%d)\n",
-		hw_id, __func__, d.low_thresh, d.up_thresh, cl_low, cl_high);
+	dev_dbg(dev, "[%u] %s: (%d:%d)->(%d:%d) [slot=%td (%d:%d)]\n",
+		hw_id, __func__, d.low_thresh, d.up_thresh,
+		eff_low, eff_high, z - s->zones, cl_low, cl_high);
 
 	return 0;
 }
@@ -1121,7 +1163,8 @@ err_put_device:
 
 static int tsens_get_temp(struct thermal_zone_device *tz, int *temp)
 {
-	struct tsens_sensor *s = thermal_zone_device_priv(tz);
+	struct tsens_zone *z = thermal_zone_device_priv(tz);
+	struct tsens_sensor *s = z->sensor;
 	struct tsens_priv *priv = s->priv;
 
 	return priv->ops->get_temp(s, temp);
@@ -1258,6 +1301,14 @@ static int tsens_register_irq(struct tsens_priv *priv, char *irqname,
 #ifdef CONFIG_SUSPEND
 static int tsens_reinit(struct tsens_priv *priv)
 {
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&priv->ul_lock, flags);
+	for (i = 0; i < priv->num_sensors; i++)
+		priv->sensor[i].trips_programmed = false;
+	spin_unlock_irqrestore(&priv->ul_lock, flags);
+
 	if (tsens_version(priv) >= VER_2_X) {
 		/*
 		 * Re-enable the watchdog, unmask the bark.
@@ -1288,20 +1339,51 @@ int tsens_resume_common(struct tsens_priv *priv)
 static int tsens_register(struct tsens_priv *priv)
 {
 	int i, ret;
+	unsigned int z_idx;
 	struct thermal_zone_device *tzd;
 
 	for (i = 0;  i < priv->num_sensors; i++) {
-		priv->sensor[i].priv = priv;
-		tzd = devm_thermal_of_zone_register(priv->dev, priv->sensor[i].hw_id,
-						    &priv->sensor[i],
-						    &tsens_of_ops);
-		if (IS_ERR(tzd))
-			continue;
-		priv->sensor[i].tzd = tzd;
-		if (priv->ops->enable)
-			priv->ops->enable(priv, i);
+		struct tsens_sensor *s = &priv->sensor[i];
 
-		devm_thermal_add_hwmon_sysfs(priv->dev, tzd);
+		s->priv = priv;
+		s->num_zones = 0;
+		s->trips_programmed = false;
+
+		for (z_idx = 0; z_idx < TSENS_MAX_ZONES_PER_SENSOR; z_idx++) {
+			struct tsens_zone *z = &s->zones[z_idx];
+
+			z->sensor = s;
+			z->tzd = NULL;
+			z->low_trip = priv->feat->trip_min_temp;
+			z->high_trip = priv->feat->trip_max_temp;
+			z->active = false;
+
+			tzd = devm_thermal_of_zone_register_idx(priv->dev,
+								s->hw_id,
+								z_idx, z,
+								&tsens_of_ops);
+			if (IS_ERR(tzd)) {
+				unsigned long flags;
+
+				spin_lock_irqsave(&priv->ul_lock, flags);
+				z->active = false;
+				spin_unlock_irqrestore(&priv->ul_lock, flags);
+				if (PTR_ERR(tzd) != -ENODEV)
+					dev_warn(priv->dev,
+						 "[%u] zone match %u register failed: %ld\n",
+						 s->hw_id, z_idx, PTR_ERR(tzd));
+				break;
+			}
+
+			z->tzd = tzd;
+			s->num_zones = z_idx + 1;
+
+			if (z_idx == 0)
+				devm_thermal_add_hwmon_sysfs(priv->dev, tzd);
+		}
+
+		if (s->num_zones && priv->ops->enable)
+			priv->ops->enable(priv, i);
 	}
 
 	/* VER_0 require to set MIN and MAX THRESH

@@ -129,9 +129,12 @@ static struct thermal_trip *thermal_of_trips_init(struct device_node *np, int *n
 	return no_free_ptr(tt);
 }
 
-static struct device_node *of_thermal_zone_find(struct device_node *sensor, int id)
+static struct device_node *of_thermal_zone_find_idx(struct device_node *sensor,
+						    int id,
+						    unsigned int match_idx)
 {
 	struct of_phandle_args sensor_specs;
+	unsigned int seen = 0;
 
 	struct device_node *np __free(device_node) = of_find_node_by_name(NULL, "thermal-zones");
 	if (!np) {
@@ -169,8 +172,12 @@ static struct device_node *of_thermal_zone_find(struct device_node *sensor, int 
 			of_node_put(sensor_specs.np);
 			if ((sensor == sensor_specs.np) && id == (sensor_specs.args_count ?
 								  sensor_specs.args[0] : 0)) {
-				pr_debug("sensor %pOFn id=%d belongs to %pOFn\n", sensor, id, child);
-				return no_free_ptr(child);
+				if (seen++ == match_idx) {
+					pr_debug("sensor %pOFn id=%d match=%u belongs to %pOFn\n",
+						 sensor, id, match_idx, child);
+					return no_free_ptr(child);
+				}
+				break;
 			}
 		}
 	}
@@ -372,8 +379,10 @@ static void thermal_of_zone_unregister(struct thermal_zone_device *tz)
  *	- ENOMEM: if one structure can not be allocated
  *	- Other negative errors are returned by the underlying called functions
  */
-static struct thermal_zone_device *thermal_of_zone_register(struct device_node *sensor, int id, void *data,
-							    const struct thermal_zone_device_ops *ops)
+static struct thermal_zone_device *thermal_of_zone_register_idx(struct device_node *sensor,
+								int id, unsigned int match_idx,
+								void *data,
+								const struct thermal_zone_device_ops *ops)
 {
 	struct thermal_zone_device_ops of_ops = *ops;
 	struct thermal_zone_device *tz;
@@ -385,7 +394,7 @@ static struct thermal_zone_device *thermal_of_zone_register(struct device_node *
 	int ntrips;
 	int ret;
 
-	np = of_thermal_zone_find(sensor, id);
+	np = of_thermal_zone_find_idx(sensor, id, match_idx);
 	if (IS_ERR(np)) {
 		if (PTR_ERR(np) != -ENODEV)
 			pr_err("Failed to find thermal zone for %pOFn id=%d\n", sensor, id);
@@ -476,8 +485,9 @@ static int devm_thermal_of_zone_match(struct device *dev, void *res,
  * @data: a pointer to a private data to be stored in the thermal zone 'devdata' field
  * @ops: a pointer to the ops structure associated with the sensor
  */
-struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, int sensor_id, void *data,
-							  const struct thermal_zone_device_ops *ops)
+struct thermal_zone_device *devm_thermal_of_zone_register_idx(struct device *dev, int sensor_id,
+							      unsigned int match_idx, void *data,
+							      const struct thermal_zone_device_ops *ops)
 {
 	struct thermal_zone_device **ptr, *tzd;
 
@@ -486,7 +496,7 @@ struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, in
 	if (!ptr)
 		return ERR_PTR(-ENOMEM);
 
-	tzd = thermal_of_zone_register(dev->of_node, sensor_id, data, ops);
+	tzd = thermal_of_zone_register_idx(dev->of_node, sensor_id, match_idx, data, ops);
 	if (IS_ERR(tzd)) {
 		devres_free(ptr);
 		return tzd;
@@ -496,6 +506,13 @@ struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, in
 	devres_add(dev, ptr);
 
 	return tzd;
+}
+EXPORT_SYMBOL_GPL(devm_thermal_of_zone_register_idx);
+
+struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, int sensor_id, void *data,
+							  const struct thermal_zone_device_ops *ops)
+{
+	return devm_thermal_of_zone_register_idx(dev, sensor_id, 0, data, ops);
 }
 EXPORT_SYMBOL_GPL(devm_thermal_of_zone_register);
 
