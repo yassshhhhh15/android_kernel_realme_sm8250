@@ -54,36 +54,42 @@ static const struct oplus_adapter_info oplus_adapter_table[] = {
 	{ 0x15, 0x16, 20000, OPLUS_CHG_SUBTYPE_VOOC },
 	{ 0x17, 0x19, 30000, OPLUS_CHG_SUBTYPE_VOOC },
 	{ 0x1a, 0x1b, 33000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x1c, 0x1e, 45000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x1c, 0x1c, 45000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x1d, 0x1e, 44000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x21, 0x21, 50000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x22, 0x22, 44000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x23, 0x23, 50000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x24, 0x27, 55000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x28, 0x28, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x29, 0x29, 30000, OPLUS_CHG_SUBTYPE_VOOC },
-	{ 0x2a, 0x2e, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x2a, 0x2a, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x2b, 0x2b, 66000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x2c, 0x2e, 67000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x31, 0x31, 50000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x32, 0x32, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x32, 0x32, 120000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x33, 0x33, 50000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x34, 0x34, 20000, OPLUS_CHG_SUBTYPE_VOOC },
-	{ 0x35, 0x3e, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x35, 0x35, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x36, 0x36, 66000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x37, 0x3a, 88000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x3b, 0x3e, 100000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x41, 0x44, 30000, OPLUS_CHG_SUBTYPE_VOOC },
 	{ 0x45, 0x45, 20000, OPLUS_CHG_SUBTYPE_VOOC },
 	{ 0x46, 0x46, 30000, OPLUS_CHG_SUBTYPE_VOOC },
-	{ 0x47, 0x48, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x47, 0x48, 120000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x49, 0x4a, 33000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x4b, 0x4e, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x51, 0x51, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x4b, 0x4e, 80000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x51, 0x51, 125000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x61, 0x61, 33000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x62, 0x62, 50000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x63, 0x63, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x64, 0x64, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x65, 0x65, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x64, 0x64, 66000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x65, 0x65, 80000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x66, 0x66, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x67, 0x68, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x69, 0x6a, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x6b, 0x6b, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
-	{ 0x6c, 0x6d, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x67, 0x68, 125000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x69, 0x6a, 100000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x6b, 0x6b, 120000, OPLUS_CHG_SUBTYPE_SVOOC },
+	{ 0x6c, 0x6d, 67000, OPLUS_CHG_SUBTYPE_SVOOC },
 	{ 0x6e, 0x6e, 65000, OPLUS_CHG_SUBTYPE_SVOOC },
 };
 
@@ -120,6 +126,7 @@ struct oplus_rk826_dev {
 	u32 vooc_version;
 	u32 vooc_fw_type;
 	u32 reply_bits;
+	bool high_watt;		/* more than 65 W */
 	int low_temp;
 	int high_temp;
 	int normal_high_temp;
@@ -459,7 +466,7 @@ static int rk826_strategy1_temp_level(struct oplus_rk826_dev *rk, int temp_deci)
 static int rk826_compute_current_level(struct oplus_rk826_dev *rk,
 				       const struct oplus_chg_telemetry *t)
 {
-	int max_lvl = (rk->reply_bits == 7) ? 12 : 6;
+	int max_lvl = (rk->reply_bits == 7) ? (rk->high_watt ? 15 : 12) : 6;
 	int lvl = rk826_strategy1_temp_level(rk, t->temp_deci);
 	int cap_lvl = clamp(oplus_svooc_max_lvl, 1, max_lvl);
 
@@ -1003,7 +1010,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		g_oplus_chg.fast_chg_type = data ? data : OPLUS_CHG_SUBTYPE_VOOC;
 		g_oplus_chg.protocol_type = stype;
 		g_oplus_chg.adapter_power_mw = pwr;
-		g_oplus_chg.ui_power_mw = min(pwr, OPLUS_DEVICE_POWER_MW);
+		g_oplus_chg.ui_power_mw = min(pwr, oplus_device_power_mw());
 		oplus_psy_bridge_kick_refresh();
 		dev_info(rk->dev, "rk826: adapter_id=0x%02x subtype=%d power=%dmW\n",
 			 data, stype, pwr);
@@ -1480,6 +1487,7 @@ static int oplus_rk826_parse_dt(struct oplus_rk826_dev *rk)
 	of_property_read_u32(np, "qcom,vooc-fw-type", &rk->vooc_fw_type);
 	if (of_property_read_u32(np, "qcom,vooc_reply_mcu_bits", &rk->reply_bits))
 		rk->reply_bits = 4;
+	rk->high_watt = of_property_read_bool(np, "qcom,support_high_watt_svooc");
 	if (of_property_read_u32(np, "qcom,vooc-version", &rk->vooc_version))
 		rk->vooc_version = (rk->reply_bits == 7) ? 5 : 0;
 	if (of_property_read_u32(np, "qcom,vooc-low-temp", &rk->low_temp))

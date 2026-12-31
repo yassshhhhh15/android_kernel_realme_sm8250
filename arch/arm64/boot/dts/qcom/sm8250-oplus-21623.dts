@@ -497,8 +497,7 @@
 };
 
 /*
- * SuperVOOC controller, with the values of the stock overlay. The driver never
- * asks for more than level 12 (6.5 A).
+ * SuperVOOC controller, with the values of the stock overlay.
  */
 &i2c16 {
 	rk826_fastcg@a {

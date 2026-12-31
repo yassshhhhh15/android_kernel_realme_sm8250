@@ -23,7 +23,7 @@ enum oplus_charger_subtype {
 
 /* OPLUS VOOC project type (SM8250 DT: qcom,vooc_project = <3>) */
 #define OPLUS_VOOC_PROJECT_65W_2S		3
-#define OPLUS_DEVICE_POWER_MW		65000
+#define OPLUS_VOOC_PROJECT_80W_2S		7
 #define OPLUS_UI_POWER_SHOW_LIMIT_MW	33000
 
 /* SM8250 2S pack hard safety limits (from PEDM00/20061 effective DT) */
@@ -176,6 +176,12 @@ extern struct oplus_fastchg_state g_oplus_chg;
 extern bool oplus_enable_mp2650_ctrl;
 extern bool oplus_enable_svooc;
 extern int oplus_svooc_max_lvl;
+
+/* What the phone supports, the project comes from the device tree */
+static inline int oplus_device_power_mw(void)
+{
+	return g_oplus_chg.vooc_project == OPLUS_VOOC_PROJECT_80W_2S ? 80000 : 65000;
+}
 
 static inline bool oplus_chg_enabled(void)
 {

@@ -35,9 +35,9 @@ bool oplus_enable_svooc = true;
 module_param_named(enable_svooc, oplus_enable_svooc, bool, 0644);
 MODULE_PARM_DESC(enable_svooc, "Enable RK826 SuperVOOC/VOOC handshake (default: 1)");
 
-int oplus_svooc_max_lvl = 12;
+int oplus_svooc_max_lvl = 15;
 module_param_named(svooc_max_lvl, oplus_svooc_max_lvl, int, 0644);
-MODULE_PARM_DESC(svooc_max_lvl, "Max RK826 current level index 1..12 (12=6.5A, default: 12)");
+MODULE_PARM_DESC(svooc_max_lvl, "Max RK826 current level index 1..15 (12=6.5A, 15=8A), above 12 only for high watt devices");
 
 static unsigned int plc_timeout_ms;
 module_param(plc_timeout_ms, uint, 0644);
@@ -1139,7 +1139,7 @@ static DEVICE_ATTR_RO(adapter_power);
 static ssize_t device_power_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "%d\n", OPLUS_DEVICE_POWER_MW);
+	return sysfs_emit(buf, "%d\n", oplus_device_power_mw());
 }
 static DEVICE_ATTR_RO(device_power);
 
@@ -1158,7 +1158,8 @@ static DEVICE_ATTR_RO(ui_power);
 static ssize_t cpa_power_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "%d\n", g_oplus_chg.adapter_power_mw);
+	return sysfs_emit(buf, "%d\n",
+			  min(g_oplus_chg.adapter_power_mw, oplus_device_power_mw()));
 }
 static DEVICE_ATTR_RO(cpa_power);
 
