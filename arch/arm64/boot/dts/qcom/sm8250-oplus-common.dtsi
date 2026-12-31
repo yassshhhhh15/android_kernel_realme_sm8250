@@ -582,6 +582,13 @@
 	dai@7 {
 		reg = <7>;
 	};
+	/* Not used, but the DAIs are looked up by their position */
+	dai@8 {
+		reg = <8>;
+	};
+	dai@9 {
+		reg = <9>;
+	};
 };
 
 &lpass_tlmm {
@@ -748,11 +755,12 @@
 		};
 	};
 
-	mm6-dai-link {
-		link-name = "MultiMedia6";
+	/* The vendor HAL uses it for internet calls */
+	mm10-dai-link {
+		link-name = "MultiMedia10";
 		qcom,pcm-id = <12>;
 		cpu {
-			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA6>;
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA10>;
 		};
 	};
 

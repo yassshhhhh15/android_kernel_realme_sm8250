@@ -50,6 +50,9 @@
 	msm_routing_put_audio_mixer),					\
 	SOC_SINGLE_EXT("MultiMedia8", id,				\
 	MSM_FRONTEND_DAI_MULTIMEDIA8, 1, 0, msm_routing_get_audio_mixer,\
+	msm_routing_put_audio_mixer),					\
+	SOC_SINGLE_EXT("MultiMedia10", id,				\
+	MSM_FRONTEND_DAI_MULTIMEDIA10, 1, 0, msm_routing_get_audio_mixer,\
 	msm_routing_put_audio_mixer),
 
 #define Q6ROUTING_RX_DAPM_ROUTE(mix_name, s)	\
@@ -61,6 +64,7 @@
 	{ mix_name, "MultiMedia6", "MM_DL6" },	\
 	{ mix_name, "MultiMedia7", "MM_DL7" },	\
 	{ mix_name, "MultiMedia8", "MM_DL8" },	\
+	{ mix_name, "MultiMedia10", "MM_DL10" },	\
 	{ s, NULL, mix_name }
 
 #define Q6ROUTING_TX_DAPM_ROUTE(mix_name)		\
@@ -129,6 +133,7 @@
 	{ mix_name, "TX_CODEC_DMA_TX_2", "TX_CODEC_DMA_TX_2"},	\
 	{ mix_name, "TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3"},	\
 	{ mix_name, "TX_CDC_DMA_TX_3", "TX_CODEC_DMA_TX_3"},	\
+	{ mix_name, "TX_CDC_DMA_TX_4", "TX_CODEC_DMA_TX_3"},	\
 	{ mix_name, "TX_CODEC_DMA_TX_4", "TX_CODEC_DMA_TX_4"},	\
 	{ mix_name, "TX_CODEC_DMA_TX_5", "TX_CODEC_DMA_TX_5"},	\
 	{ mix_name, "USB_AUDIO_TX", "USB_TX"}
@@ -327,6 +332,10 @@
 		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
 		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_3", TX_CODEC_DMA_TX_3,		\
+		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
+		msm_routing_put_audio_tx_mixer),				\
+	/* There is only one link to the microphones */			\
+	SOC_SINGLE_EXT("TX_CDC_DMA_TX_4", TX_CODEC_DMA_TX_3,		\
 		id, 1, 0, msm_routing_get_audio_tx_mixer,			\
 		msm_routing_put_audio_tx_mixer),				\
 	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_4", TX_CODEC_DMA_TX_4,		\
@@ -769,6 +778,9 @@ static const struct snd_kcontrol_new mmul7_mixer_controls[] = {
 static const struct snd_kcontrol_new mmul8_mixer_controls[] = {
 	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA8) };
 
+static const struct snd_kcontrol_new mmul10_mixer_controls[] = {
+	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA10) };
+
 static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 	/* Mixer definitions */
 	SND_SOC_DAPM_MIXER("HDMI Mixer", SND_SOC_NOPM, 0, 0,
@@ -949,7 +961,7 @@ static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 	SND_SOC_DAPM_MIXER("WSA_CODEC_DMA_RX_1 Audio Mixer", SND_SOC_NOPM, 0, 0,
 		wsa_codec_dma_rx_1_mixer_controls,
 		ARRAY_SIZE(wsa_codec_dma_rx_1_mixer_controls)),
-	SND_SOC_DAPM_MIXER("RX_CODEC_DMA_RX_0 Audio Mixer", SND_SOC_NOPM, 0, 0,
+	SND_SOC_DAPM_MIXER("RX_CDC_DMA_RX_0 Audio Mixer", SND_SOC_NOPM, 0, 0,
 		rx_codec_dma_rx_0_mixer_controls,
 		ARRAY_SIZE(rx_codec_dma_rx_0_mixer_controls)),
 	SND_SOC_DAPM_MIXER("RX_CODEC_DMA_RX_1 Audio Mixer", SND_SOC_NOPM, 0, 0,
@@ -992,6 +1004,8 @@ static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 		mmul7_mixer_controls, ARRAY_SIZE(mmul7_mixer_controls)),
 	SND_SOC_DAPM_MIXER("MultiMedia8 Mixer", SND_SOC_NOPM, 0, 0,
 		mmul8_mixer_controls, ARRAY_SIZE(mmul8_mixer_controls)),
+	SND_SOC_DAPM_MIXER("MultiMedia10 Mixer", SND_SOC_NOPM, 0, 0,
+		mmul10_mixer_controls, ARRAY_SIZE(mmul10_mixer_controls)),
 };
 
 static const struct snd_soc_dapm_route intercon[] = {
@@ -1061,7 +1075,7 @@ static const struct snd_soc_dapm_route intercon[] = {
 	Q6ROUTING_RX_DAPM_ROUTE("QUIN_TDM_RX_7 Audio Mixer", "QUIN_TDM_RX_7"),
 	Q6ROUTING_RX_DAPM_ROUTE("WSA_CODEC_DMA_RX_0 Audio Mixer", "WSA_CODEC_DMA_RX_0"),
 	Q6ROUTING_RX_DAPM_ROUTE("WSA_CODEC_DMA_RX_1 Audio Mixer", "WSA_CODEC_DMA_RX_1"),
-	Q6ROUTING_RX_DAPM_ROUTE("RX_CODEC_DMA_RX_0 Audio Mixer", "RX_CODEC_DMA_RX_0"),
+	Q6ROUTING_RX_DAPM_ROUTE("RX_CDC_DMA_RX_0 Audio Mixer", "RX_CODEC_DMA_RX_0"),
 	Q6ROUTING_RX_DAPM_ROUTE("RX_CODEC_DMA_RX_1 Audio Mixer", "RX_CODEC_DMA_RX_1"),
 	Q6ROUTING_RX_DAPM_ROUTE("RX_CODEC_DMA_RX_2 Audio Mixer", "RX_CODEC_DMA_RX_2"),
 	Q6ROUTING_RX_DAPM_ROUTE("RX_CODEC_DMA_RX_3 Audio Mixer", "RX_CODEC_DMA_RX_3"),
@@ -1078,6 +1092,7 @@ static const struct snd_soc_dapm_route intercon[] = {
 	Q6ROUTING_TX_DAPM_ROUTE("MultiMedia6 Mixer"),
 	Q6ROUTING_TX_DAPM_ROUTE("MultiMedia7 Mixer"),
 	Q6ROUTING_TX_DAPM_ROUTE("MultiMedia8 Mixer"),
+	Q6ROUTING_TX_DAPM_ROUTE("MultiMedia10 Mixer"),
 
 	{"MM_UL1", NULL, "MultiMedia1 Mixer"},
 	{"MM_UL2", NULL, "MultiMedia2 Mixer"},
@@ -1087,6 +1102,7 @@ static const struct snd_soc_dapm_route intercon[] = {
 	{"MM_UL6", NULL, "MultiMedia6 Mixer"},
 	{"MM_UL7", NULL, "MultiMedia7 Mixer"},
 	{"MM_UL8", NULL, "MultiMedia8 Mixer"},
+	{"MM_UL10", NULL, "MultiMedia10 Mixer"},
 };
 
 static unsigned int slim7_rx_adm_channels;
