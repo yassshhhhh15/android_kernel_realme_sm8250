@@ -21,6 +21,8 @@
 #include <linux/mux/consumer.h>
 #include <linux/regulator/consumer.h>
 
+#include <linux/usb/fsa4480.h>
+
 #include "wcd-clsh-v2.h"
 #include "wcd-common.h"
 #include "wcd-mbhc-v2.h"
@@ -170,6 +172,7 @@ struct wcd938x_priv {
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *us_euro_gpio;
 	struct mux_control *us_euro_mux;
+	struct notifier_block typec_audio_nb;
 	unsigned int mux_state;
 	int hphr_pdm_wd_int;
 	int hphl_pdm_wd_int;
@@ -2545,6 +2548,26 @@ static const struct snd_kcontrol_new impedance_detect_controls[] = {
 		       wcd938x_hph_impedance_get, NULL),
 };
 
+static int wcd938x_typec_audio_event(struct notifier_block *nb, unsigned long plugged, void *data)
+{
+	struct wcd938x_priv *wcd938x = container_of(nb, struct wcd938x_priv, typec_audio_nb);
+
+	if (plugged)
+		wcd_mbhc_typec_report_plug(wcd938x->wcd_mbhc);
+	else
+		wcd_mbhc_typec_report_unplug(wcd938x->wcd_mbhc);
+
+	return NOTIFY_OK;
+}
+
+static void wcd938x_typec_audio_unregister(struct wcd938x_priv *wcd938x)
+{
+	if (!wcd938x->typec_audio_nb.notifier_call)
+		return;
+	fsa4480_unregister_audio_notifier(&wcd938x->typec_audio_nb);
+	wcd938x->typec_audio_nb.notifier_call = NULL;
+}
+
 static int wcd938x_mbhc_init(struct snd_soc_component *component)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
@@ -2581,6 +2604,7 @@ static void wcd938x_mbhc_deinit(struct snd_soc_component *component)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 
+	wcd938x_typec_audio_unregister(wcd938x);
 	wcd_mbhc_deinit(wcd938x->wcd_mbhc);
 }
 
@@ -3154,13 +3178,22 @@ static int wcd938x_codec_set_jack(struct snd_soc_component *comp,
 				  struct snd_soc_jack *jack, void *data)
 {
 	struct wcd938x_priv *wcd = dev_get_drvdata(comp->dev);
+	int ret;
 
-	if (jack)
-		return wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
-	else
+	if (!jack) {
+		wcd938x_typec_audio_unregister(wcd);
 		wcd_mbhc_stop(wcd->wcd_mbhc);
+		return 0;
+	}
 
-	return 0;
+	ret = wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+	/* The detection has to run before the first event */
+	if (!ret && wcd->mbhc_cfg.typec_analog_mux && !wcd->typec_audio_nb.notifier_call) {
+		wcd->typec_audio_nb.notifier_call = wcd938x_typec_audio_event;
+		ret = fsa4480_register_audio_notifier(&wcd->typec_audio_nb);
+	}
+
+	return ret;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_wcd938x = {

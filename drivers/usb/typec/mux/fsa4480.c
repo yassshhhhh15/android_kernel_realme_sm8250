@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/regmap.h>
+#include <linux/usb/fsa4480.h>
 #include <linux/usb/typec_dp.h>
 #include <linux/usb/typec_mux.h>
 #include <linux/regulator/consumer.h>
@@ -67,6 +68,41 @@ struct fsa4480 {
 	u8 cur_enable;
 	bool swap_sbu_lanes;
 };
+
+static BLOCKING_NOTIFIER_HEAD(fsa4480_audio_chain);
+static DEFINE_MUTEX(fsa4480_audio_lock);	/* protects fsa4480_audio */
+static bool fsa4480_audio;
+
+/* The audio codec does not see by itself that there is an adapter */
+int fsa4480_register_audio_notifier(struct notifier_block *nb)
+{
+	int ret;
+
+	mutex_lock(&fsa4480_audio_lock);
+	ret = blocking_notifier_chain_register(&fsa4480_audio_chain, nb);
+	if (!ret && fsa4480_audio)
+		nb->notifier_call(nb, 1, NULL);
+	mutex_unlock(&fsa4480_audio_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(fsa4480_register_audio_notifier);
+
+void fsa4480_unregister_audio_notifier(struct notifier_block *nb)
+{
+	blocking_notifier_chain_unregister(&fsa4480_audio_chain, nb);
+}
+EXPORT_SYMBOL_GPL(fsa4480_unregister_audio_notifier);
+
+static void fsa4480_set_audio(bool audio)
+{
+	mutex_lock(&fsa4480_audio_lock);
+	if (fsa4480_audio != audio) {
+		fsa4480_audio = audio;
+		blocking_notifier_call_chain(&fsa4480_audio_chain, audio, NULL);
+	}
+	mutex_unlock(&fsa4480_audio_lock);
+}
 
 static const struct regmap_config fsa4480_regmap_config = {
 	.reg_bits = 8,
@@ -177,6 +213,10 @@ static int fsa4480_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *st
 	}
 
 	mutex_unlock(&fsa->lock);
+
+	/* After the switch is set, the detection of the headset needs it */
+	if (!ret)
+		fsa4480_set_audio(state->mode == TYPEC_MODE_AUDIO);
 
 	return ret;
 }
