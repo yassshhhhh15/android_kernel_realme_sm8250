@@ -5,6 +5,7 @@
  */
 #include <linux/alarmtimer.h>
 #include <linux/atomic.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
@@ -359,7 +360,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		notify |= BIT(2); /* bat_ovp / cell_imbalance */
 	}
 
-	if (!g_oplus_chg.mmi_charging_enable)
+	if (!oplus_chg_enabled())
 		allow_chg = false;
 
 	if (g_oplus_chg.limit_cutoff || g_oplus_chg.plc_bypass_active)
@@ -379,6 +380,13 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		if (!allow_chg)
 			oplus_mp2650_enable_charging(false);
 		oplus_mp2650_suspend_charger(false);
+		return;
+	}
+
+	/* Draw nothing through a hot connector, the system runs from the battery */
+	if (g_oplus_chg.usb_port_hot) {
+		oplus_mp2650_enable_charging(false);
+		oplus_mp2650_suspend_charger(true);
 		return;
 	}
 
@@ -444,7 +452,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 			oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
 			return;
 		}
-		if (!notify && g_oplus_chg.mmi_charging_enable &&
+		if (!notify && oplus_chg_enabled() &&
 		    (g_oplus_chg.plc_bypass_active || g_oplus_chg.limit_cutoff))
 			target_icl = oplus_bypass_icl(t, target_icl);
 	}
@@ -459,11 +467,67 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		oplus_mp2650_enable_charging(true);
 }
 
+/* Dirt or moisture in the connector can heat it up a lot */
+static bool oplus_port_too_hot(int temp, int last, int batt)
+{
+	int limit = batt > OPLUS_PORT_BATT_HOT ? batt + OPLUS_PORT_BATT_GAP :
+						 OPLUS_PORT_TEMP_MAX;
+
+	/* Outside of this the sensor is not connected, or there is no danger */
+	if (temp < OPLUS_PORT_TEMP_VALID_MIN || temp >= OPLUS_PORT_TEMP_VALID_MAX)
+		return false;
+	if (temp >= limit)
+		return true;
+
+	return last > 0 && temp - batt >= OPLUS_PORT_RISE_GAP &&
+	       temp - last >= OPLUS_PORT_RISE;
+}
+
+static void oplus_check_port_temp(const struct oplus_chg_telemetry *t)
+{
+	static int last[OPLUS_PORT_SENSORS];
+	bool present = t->usb_present || READ_ONCE(g_oplus_chg.sv_active) ||
+		       READ_ONCE(g_oplus_chg.sv_transition_keep);
+	int batt = t->valid ? t->temp_deci / 10 : 25;
+	int i, j, temp, hottest = 0;
+
+	if (!present && !g_oplus_chg.usb_port_hot) {
+		memset(last, 0, sizeof(last));
+		return;
+	}
+
+	for (i = 0; i < OPLUS_PORT_SENSORS; i++) {
+		/* Trust only a value that stays */
+		for (j = 0; j < 3; j++) {
+			temp = oplus_mp2650_get_port_temp(i);
+			if (temp < 0 || !oplus_port_too_hot(temp, last[i], batt))
+				break;
+			usleep_range(10000, 11000);
+		}
+		if (j == 3 && present && !g_oplus_chg.usb_port_hot) {
+			pr_err("oplus_fastchg: USB port sensor %d at %d C, battery %d C, charging stopped\n",
+			       i, temp, batt);
+			WRITE_ONCE(g_oplus_chg.usb_port_hot, true);
+		}
+		if (temp >= 0) {
+			last[i] = temp;
+			if (temp < OPLUS_PORT_TEMP_VALID_MAX)
+				hottest = max(hottest, temp);
+		}
+	}
+
+	/* Stay off until the cable has been removed and the port is cool again */
+	if (g_oplus_chg.usb_port_hot && !present && hottest < OPLUS_PORT_TEMP_RECOVER) {
+		pr_info("oplus_fastchg: USB port at %d C, charging allowed again\n", hottest);
+		WRITE_ONCE(g_oplus_chg.usb_port_hot, false);
+	}
+}
+
 static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
 	int prev_proto, prev_plc;
-	bool prev_cutoff, plc_changed;
+	bool prev_cutoff, prev_hot, plc_changed;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
 		return;
@@ -474,6 +538,8 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	 * during the RK826 private SVOOC window without touching i2c-3.
 	 */
 	oplus_chg_read_telemetry_ex(&t, false);
+	prev_hot = READ_ONCE(g_oplus_chg.usb_port_hot);
+	oplus_check_port_temp(&t);
 	mutex_lock(&g_oplus_chg.lock);
 	prev_proto = g_oplus_chg.protocol_type;
 	prev_plc = g_oplus_chg.plc_status;
@@ -490,7 +556,8 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_rk826_evaluate_switch(&t);
 	oplus_chg_sync_bms_state();
 
-	if (plc_changed || prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
+	if (plc_changed || prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff) ||
+	    prev_hot != READ_ONCE(g_oplus_chg.usb_port_hot))
 		oplus_chg_notify_psy_changed();
 	if (plc_changed || prev_proto != g_oplus_chg.protocol_type)
 		oplus_chg_notify_hal_uevent();
@@ -1000,7 +1067,8 @@ static DEVICE_ATTR_RO(primal_type);
 static ssize_t usb_status_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "0\n");
+	/* Android warns about a hot connector if bit 0 is set */
+	return sysfs_emit(buf, "%d\n", READ_ONCE(g_oplus_chg.usb_port_hot) ? 1 : 0);
 }
 static DEVICE_ATTR_RO(usb_status);
 

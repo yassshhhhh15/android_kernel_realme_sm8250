@@ -217,7 +217,7 @@ static int compute_batt_status(struct oplus_psy_bridge *b,
 			return POWER_SUPPLY_STATUS_FULL;
 	}
 
-	if (!g_oplus_chg.mmi_charging_enable || READ_ONCE(g_oplus_chg.limit_cutoff) ||
+	if (!oplus_chg_enabled() || READ_ONCE(g_oplus_chg.limit_cutoff) ||
 	    READ_ONCE(g_oplus_chg.plc_bypass_active))
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
 

@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/gpio.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -77,6 +78,7 @@ struct oplus_mp2650_dev {
 	struct pinctrl_state *otg_en_active;
 	struct pinctrl_state *otg_en_sleep;
 	struct regulator_dev *vbus_rdev;
+	struct iio_channel *port_temp[OPLUS_PORT_SENSORS];
 	atomic_t suspended;
 };
 
@@ -253,6 +255,23 @@ int oplus_mp2650_suspend_charger(bool suspend)
 	if (!ret)
 		g_oplus_chg.mp2650_suspended = suspend;
 	return ret;
+}
+
+/* Returns the temperature in degrees Celsius, or a negative error */
+int oplus_mp2650_get_port_temp(int sensor)
+{
+	struct oplus_mp2650_dev *mp = g_mp2650;
+	int ret, val;
+
+	if (!mp || !mp->port_temp[sensor])
+		return -ENODEV;
+
+	ret = iio_read_channel_processed(mp->port_temp[sensor], &val);
+	if (ret < 0)
+		return ret;
+
+	/* Below zero is not of interest here, and an open sensor reads as -40 */
+	return max(val, 0) / 1000;
 }
 
 int oplus_mp2650_kick_wdt(void)
@@ -569,7 +588,7 @@ int oplus_mp2650_hw_init(void)
 	oplus_mp2650_suspend_charger(false);
 	oplus_mp2650_enable_charging(!READ_ONCE(g_oplus_chg.limit_cutoff) &&
 				     !READ_ONCE(g_oplus_chg.plc_bypass_active) &&
-				     g_oplus_chg.mmi_charging_enable);
+				     oplus_chg_enabled());
 	oplus_mp2650_kick_wdt();
 
 	dev_info(mp->dev, "mp2650: 2S hardware init complete (vfloat=%dmV, wdt=40s)\n",
@@ -611,8 +630,11 @@ static int oplus_mp2650_probe(struct i2c_client *client)
 {
 	struct oplus_mp2650_dev *mp;
 	struct regulator_config rcfg = { };
+	static const char * const port_names[OPLUS_PORT_SENSORS] = {
+		"usb_temp", "usb_supplementary_temp",
+	};
 	u8 status_reg = 0;
-	int ret;
+	int ret, i;
 
 	mp = devm_kzalloc(&client->dev, sizeof(*mp), GFP_KERNEL);
 	if (!mp)
@@ -624,6 +646,15 @@ static int oplus_mp2650_probe(struct i2c_client *client)
 	mutex_init(&mp->i2c_lock);
 	atomic_set(&mp->suspended, 0);
 	i2c_set_clientdata(client, mp);
+
+	for (i = 0; i < OPLUS_PORT_SENSORS; i++) {
+		mp->port_temp[i] = devm_iio_channel_get(&client->dev, port_names[i]);
+		if (PTR_ERR(mp->port_temp[i]) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		/* Not all boards describe them */
+		if (IS_ERR(mp->port_temp[i]))
+			mp->port_temp[i] = NULL;
+	}
 
 	/* Verify I2C communication before claiming ready */
 	ret = mp2650_read_byte(mp, MP2650_REG_STATUS, &status_reg);

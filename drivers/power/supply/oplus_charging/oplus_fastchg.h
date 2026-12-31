@@ -52,6 +52,17 @@ enum oplus_charger_subtype {
 #define OPLUS_FCC_PD_COOL_MA		1450
 #define OPLUS_FCC_PD_NORMAL_MA		2000
 #define OPLUS_ICL_SDP_MA			500
+
+/* Temperature of the USB connector in degrees Celsius, limits of the vendor kernel */
+#define OPLUS_PORT_SENSORS		2
+#define OPLUS_PORT_TEMP_MAX		57
+#define OPLUS_PORT_TEMP_RECOVER		55
+#define OPLUS_PORT_BATT_HOT		50	/* then the limit follows the battery */
+#define OPLUS_PORT_BATT_GAP		7
+#define OPLUS_PORT_RISE_GAP		15	/* above the battery, and rising */
+#define OPLUS_PORT_RISE			3
+#define OPLUS_PORT_TEMP_VALID_MIN	30
+#define OPLUS_PORT_TEMP_VALID_MAX	100
 #define OPLUS_ICL_CDP_MA			1500
 #define OPLUS_ICL_DCP_MA			2000
 #define OPLUS_ICL_PD_9V_MA		2000
@@ -107,6 +118,7 @@ struct oplus_fastchg_state {
 
 	/* Module parameters / user controls */
 	bool mmi_charging_enable;
+	bool usb_port_hot;	/* charging stopped to protect the connector */
 	int cool_down;
 	int normal_cool_down;
 	bool limit_enabled;
@@ -165,6 +177,11 @@ extern bool oplus_enable_mp2650_ctrl;
 extern bool oplus_enable_svooc;
 extern int oplus_svooc_max_lvl;
 
+static inline bool oplus_chg_enabled(void)
+{
+	return g_oplus_chg.mmi_charging_enable && !READ_ONCE(g_oplus_chg.usb_port_hot);
+}
+
 /* Core telemetry & uevent helpers */
 void oplus_chg_eval_limit_locked(const struct oplus_chg_telemetry *t);
 int oplus_chg_read_telemetry(struct oplus_chg_telemetry *t);
@@ -195,6 +212,7 @@ int oplus_mp2650_set_vsys_threshold(u8 val);
 int oplus_mp2650_burst_mode_enable(bool enable);
 int oplus_mp2650_get_vbus_mv(void);
 int oplus_mp2650_get_ibus_ma(void);
+int oplus_mp2650_get_port_temp(int sensor);
 bool oplus_mp2650_is_vin_pg(void);
 int oplus_mp2650_otg_enable(void);
 int oplus_mp2650_otg_disable(void);

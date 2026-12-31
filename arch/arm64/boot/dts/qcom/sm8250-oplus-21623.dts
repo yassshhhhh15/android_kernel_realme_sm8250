@@ -426,6 +426,41 @@
 
 /delete-node/ &pm8150b_ss_in;
 
+/* Two sensors at the USB connector */
+&pm8150b_adc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_temp_default>;
+
+	channel@50 {
+		reg = <ADC5_AMUX_THM4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "usb_temp";
+	};
+
+	channel@55 {
+		reg = <ADC5_GPIO4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "usb_supplementary_temp";
+	};
+};
+
+&pm8150b_gpios {
+	/* A pull-down on one of them makes the sensors read much too hot */
+	usb_temp_default: usb-temp-default-state {
+		pins = "gpio1", "gpio8";
+		function = "normal";
+		bias-high-impedance;
+	};
+};
+
+&mp2650_charger {
+	io-channels = <&pm8150b_adc ADC5_AMUX_THM4_100K_PU>,
+		      <&pm8150b_adc ADC5_GPIO4_100K_PU>;
+	io-channel-names = "usb_temp", "usb_supplementary_temp";
+};
+
 &i2c5 {
 	/* One of DA9313, SD77313, MAX77932 or MAX77938, the driver finds out. */
 	charge_pump-divider@68 {

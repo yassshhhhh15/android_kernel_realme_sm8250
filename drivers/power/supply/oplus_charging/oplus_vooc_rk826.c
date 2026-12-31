@@ -1062,7 +1062,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 
 		mod_timer(&rk->wdt_timer, jiffies + msecs_to_jiffies(RK826_WATCHDOG_MS));
 
-		safety_trip = !t.valid || !g_oplus_chg.mmi_charging_enable ||
+		safety_trip = !t.valid || !oplus_chg_enabled() ||
 			      !oplus_enable_svooc || !oplus_enable_mp2650_ctrl ||
 			      g_oplus_chg.otg_active ||
 			      READ_ONCE(g_oplus_chg.plc_bypass_active) ||
@@ -1076,8 +1076,8 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 		/* Hard safety guardrails during active SuperVOOC */
 		if (safety_trip) {
 			dev_warn(rk->dev,
-				 "rk826: safety_limit valid=%d mmi=%d temp=%d vpack=%d c1=%d c2=%d diff=%d\n",
-				 t.valid ? 1 : 0, g_oplus_chg.mmi_charging_enable ? 1 : 0,
+				 "rk826: safety_limit valid=%d enabled=%d temp=%d vpack=%d c1=%d c2=%d diff=%d\n",
+				 t.valid ? 1 : 0, oplus_chg_enabled() ? 1 : 0,
 				 t.temp_deci, t.vpack_mv, t.cell1_mv, t.cell2_mv, t.cell_diff_mv);
 			rk826_hw_disengage_locked(rk);
 			pending_exit = true;
@@ -1086,7 +1086,7 @@ static void rk826_fastchg_work_fn(struct work_struct *work)
 			exit_to_normal = !exit_to_warm &&
 					 (t.vpack_mv >= OPLUS_VPACK_HARD_OVP_MV ||
 					  (t.cells_valid && t.vcell_max_mv >= OPLUS_VCELL_HARD_OVP_MV));
-			exit_keep = g_oplus_chg.mmi_charging_enable &&
+			exit_keep = oplus_chg_enabled() &&
 				    !READ_ONCE(g_oplus_chg.plc_bypass_active) &&
 				    !READ_ONCE(g_oplus_chg.limit_cutoff);
 			exit_delay_350ms = true;
@@ -1248,7 +1248,7 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	mutex_lock(&rk->proto_lock);
 
 	if (g_oplus_chg.otg_active || !oplus_enable_svooc ||
-	    !oplus_enable_mp2650_ctrl || !g_oplus_chg.mmi_charging_enable ||
+	    !oplus_enable_mp2650_ctrl || !oplus_chg_enabled() ||
 	    READ_ONCE(g_oplus_chg.plc_bypass_active) ||
 	    READ_ONCE(g_oplus_chg.limit_cutoff)) {
 		if (g_oplus_chg.sv_active || g_oplus_chg.sv_transition_keep ||
@@ -1319,7 +1319,7 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 		   g_oplus_chg.mp2650_ready && oplus_enable_mp2650_ctrl &&
 		   (!t->cells_valid || (t->vcell_max_mv < OPLUS_VCELL_HARD_OVP_MV &&
 					t->cell_diff_mv < OPLUS_VCELL_MAX_DIFF_MV)) &&
-		   g_oplus_chg.mmi_charging_enable &&
+		   oplus_chg_enabled() &&
 		   !g_oplus_chg.sv_to_normal &&
 		   !g_oplus_chg.sv_to_warm &&
 		   (t->usb_type == POWER_SUPPLY_TYPE_USB_DCP ||
