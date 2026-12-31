@@ -231,6 +231,15 @@
 			chip-name = "G_OPTICAL_G3S";
 		};
 	};
+
+	/* Same pins and supply as goodix_fp, the sensor ID selects the driver */
+	jiiov_fp {
+		compatible = "jiiov,fingerprint";
+		ldo-supply = <&vreg_l16a_2p7>;
+		reset-gpios = <&tlmm 68 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&goodix_irq_default &goodix_reset_default>;
+	};
 };
 
 /* Volume down is on the PMIC RESIN input (pon_resin). */

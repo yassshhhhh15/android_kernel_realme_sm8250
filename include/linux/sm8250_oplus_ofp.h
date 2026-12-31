@@ -39,7 +39,9 @@ enum fp_vendor {
 	FP_FPC_1023_GLASS = 14,
 	FP_EGIS_OPTICAL_ET713 = 15,
 	FP_GOODIX_3626 = 16,
+	FP_JIIOV_0302 = 23,
 	FP_GOODIX_3688 = 25,
+	FP_JIIOV_0301 = 32,
 	FP_UNKNOWN = 35,
 };
 
@@ -121,6 +123,11 @@ struct oplus_display_panel_desc {
 			     u16 *slice_width, u16 *slice_height);
 	int (*post_first_frame)(void *priv);
 };
+
+static inline bool fp_vendor_is_jiiov(enum fp_vendor vendor)
+{
+	return vendor == FP_JIIOV_0301 || vendor == FP_JIIOV_0302;
+}
 
 typedef int (*opticalfp_handler)(struct fp_underscreen_info *tp_info);
 

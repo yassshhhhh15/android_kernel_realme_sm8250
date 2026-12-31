@@ -733,6 +733,13 @@ config SM8250_GOODIX_FP
 	  Provides /proc/fp_id, /dev/goodix_fp, Netlink 25 Goodix optical
 	  fingerprint ABI, and OFP display/touch notifier bridge for SM8250.
 
+config SM8250_JIIOV_FP
+	bool "SM8250 OPLUS JIIOV optical fingerprint"
+	depends on SM8250_GOODIX_FP
+	help
+	  Provides /dev/jiiov_fp and the netlink events for the vendor
+	  fingerprint HAL on devices with a JIIOV sensor under the display.
+
 config NFC_NQ
 	bool "NXP SN100T / QCOM nq-nci NFC controller"
 	depends on I2C

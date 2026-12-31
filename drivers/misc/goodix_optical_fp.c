@@ -553,6 +553,10 @@ static int gf_probe(struct platform_device *pdev)
 	u32 ldo_cfg[3] = { 3300000, 3300000, 150000 };
 	int rc;
 
+	/* Leave the pins and the events to the JIIOV driver */
+	if (fp_vendor_is_jiiov(get_fpsensor_type()))
+		return -ENODEV;
+
 	gf = devm_kzalloc(dev, sizeof(*gf), GFP_KERNEL);
 	if (!gf)
 		return -ENOMEM;

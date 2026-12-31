@@ -259,6 +259,7 @@ CONFIG_SM8250_SSC=y
 
 # Phase 2.5 (T1.5): Goodix Optical Fingerprint + oplus_fp_common
 CONFIG_SM8250_GOODIX_FP=y
+CONFIG_SM8250_JIIOV_FP=y
 
 # Phase 2.6 (T1.3 + T1.4): SN100T NFC + Alert Slider (tri_state_key)
 CONFIG_NFC_NQ=y

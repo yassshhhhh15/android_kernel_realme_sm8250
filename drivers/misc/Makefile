@@ -84,6 +84,7 @@ obj-$(CONFIG_OPLUS_FEATURE_HANS)	+= oplus_hans/
 obj-$(CONFIG_SM8250_BTPOWER)	+= sm8250_btpower.o
 obj-$(CONFIG_SM8250_SSC)	+= sm8250_ssc.o
 obj-$(CONFIG_SM8250_GOODIX_FP)	+= oplus_fp_common.o goodix_optical_fp.o
+obj-$(CONFIG_SM8250_JIIOV_FP)	+= jiiov_optical_fp.o
 obj-$(CONFIG_NFC_NQ)		+= nq-nci.o
 obj-$(CONFIG_OPLUS_TRI_STATE_KEY) += tri_state_key/
 obj-$(CONFIG_OPLUS_HAPTIC_AW8697) += aw8697/
