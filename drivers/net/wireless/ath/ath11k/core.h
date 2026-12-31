@@ -689,6 +689,8 @@ struct ath11k {
 	u32 chan_tx_pwr;
 	u32 num_stations;
 	u32 max_num_stations;
+	/* active while an AP is up */
+	struct wakeup_source *ap_ws;
 	/* To synchronize concurrent synchronous mac80211 callback operations,
 	 * concurrent debugfs configuration and concurrent FW statistics events.
 	 */
@@ -751,6 +753,13 @@ struct ath11k {
 	bool ch_info_can_report_survey;
 	struct survey_info survey[ATH11K_NUM_CHANS];
 	struct completion bss_survey_done;
+
+	/* Channel selection for hostapd, see acs.c */
+	struct {
+		struct delayed_work work;
+		struct wireless_dev *wdev;
+		struct cfg80211_chan_def chandef;
+	} acs;
 
 	struct work_struct regd_update_work;
 	struct work_struct channel_update_work;

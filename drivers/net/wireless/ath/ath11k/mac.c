@@ -13,6 +13,7 @@
 #include <net/if_inet6.h>
 #include <net/ipv6.h>
 
+#include "acs.h"
 #include "mac.h"
 #include "core.h"
 #include "debug.h"
@@ -890,6 +891,26 @@ static void ath11k_mac_station_cleanup(struct ieee80211_sta *sta)
 	arsta->rx_stats = NULL;
 }
 
+/*
+ * cfg80211 stops an AP for good when the system suspends, even if the suspend
+ * is aborted later. Do not let it try while an AP is up.
+ */
+static void ath11k_mac_update_ap_awake(struct ath11k *ar)
+{
+	struct ath11k_vif *arvif;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->vdev_type == WMI_VDEV_TYPE_AP && arvif->is_up) {
+			__pm_stay_awake(ar->ap_ws);
+			return;
+		}
+	}
+
+	__pm_relax(ar->ap_ws);
+}
+
 void ath11k_mac_peer_cleanup_all(struct ath11k *ar)
 {
 	struct ath11k_peer *peer, *tmp;
@@ -1724,6 +1745,7 @@ static void ath11k_control_beaconing(struct ath11k_vif *arvif,
 				    arvif->vdev_id, ret);
 
 		arvif->is_up = false;
+		ath11k_mac_update_ap_awake(ar);
 		return;
 	}
 
@@ -1752,6 +1774,7 @@ static void ath11k_control_beaconing(struct ath11k_vif *arvif,
 	}
 
 	arvif->is_up = true;
+	ath11k_mac_update_ap_awake(ar);
 
 	ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "vdev %d up\n", arvif->vdev_id);
 }
@@ -6418,6 +6441,7 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 	ar->num_created_vdevs = 0;
 	ar->num_peers = 0;
 	ar->num_stations = 0;
+	__pm_relax(ar->ap_ws);
 	ar->allocated_vdev_map = 0;
 
 	/* Configure monitor status ring with default rx_filter to get rx status
@@ -7121,6 +7145,7 @@ err_vdev_del:
 	spin_lock_bh(&ar->data_lock);
 	list_del(&arvif->list);
 	spin_unlock_bh(&ar->data_lock);
+	ath11k_mac_update_ap_awake(ar);
 
 	ath11k_peer_cleanup(ar, arvif->vdev_id);
 
@@ -10302,6 +10327,9 @@ static void __ath11k_mac_unregister(struct ath11k *ar)
 	cancel_work_sync(&ar->regd_update_work);
 
 	ieee80211_unregister_hw(ar->hw);
+	ath11k_acs_deinit(ar);
+	wakeup_source_unregister(ar->ap_ws);
+	ar->ap_ws = NULL;
 
 	ath11k_mac_tx_mgmt_pending_free(ar);
 	idr_destroy(&ar->txmgmt_idr);
@@ -10533,6 +10561,8 @@ static int __ath11k_mac_register(struct ath11k *ar)
 	    ab->hw_params.bios_sar_capa)
 		ar->hw->wiphy->sar_capa = ab->hw_params.bios_sar_capa;
 
+	ath11k_acs_init(ar);
+
 	ret = ieee80211_register_hw(ar->hw);
 	if (ret) {
 		ath11k_err(ar->ab, "ieee80211 registration failed: %d\n", ret);
@@ -10562,6 +10592,8 @@ static int __ath11k_mac_register(struct ath11k *ar)
 				    "failed set cc code for mac register: %d\n", ret);
 	}
 
+	ar->ap_ws = wakeup_source_register(NULL, "ath11k_ap");
+
 	ret = ath11k_debugfs_register(ar);
 	if (ret) {
 		ath11k_err(ar->ab, "debugfs registration failed: %d\n", ret);
@@ -10572,6 +10604,9 @@ static int __ath11k_mac_register(struct ath11k *ar)
 
 err_unregister_hw:
 	ieee80211_unregister_hw(ar->hw);
+	ath11k_acs_deinit(ar);
+	wakeup_source_unregister(ar->ap_ws);
+	ar->ap_ws = NULL;
 
 err_free_if_combs:
 	kfree(ar->hw->wiphy->iface_combinations[0].limits);
