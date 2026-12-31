@@ -426,6 +426,13 @@
 
 /delete-node/ &pm8150b_ss_in;
 
+&i2c16 {
+	bq27541-battery@55 {
+		charge-full-design-microamp-hours = <5000000>;
+		oplus,battery-type = "BLP887-2S-5000mAh";
+	};
+};
+
 /* Two sensors at the USB connector */
 &pm8150b_adc {
 	pinctrl-names = "default";

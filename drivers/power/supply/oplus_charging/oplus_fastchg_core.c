@@ -10,6 +10,7 @@
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/proc_fs.h>
@@ -951,7 +952,15 @@ static DEVICE_ATTR_RO(normal_current_now);
 static ssize_t battery_type_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "BLP831-2S-4500mAh\n");
+	struct device_node *np = of_find_compatible_node(NULL, NULL, "oplus,bq27541-battery");
+	const char *type = "BLP831-2S-4500mAh";
+	int len;
+
+	of_property_read_string(np, "oplus,battery-type", &type);
+	len = sysfs_emit(buf, "%s\n", type);
+	of_node_put(np);
+
+	return len;
 }
 static DEVICE_ATTR_RO(battery_type);
 
