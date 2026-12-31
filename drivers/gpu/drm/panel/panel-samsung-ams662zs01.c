@@ -18,16 +18,20 @@
 #include <linux/of.h>
 #include <linux/init.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 #include <linux/sm8250_oplus_ofp.h>
 
 #include <video/mipi_display.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_atomic_helper.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_panel.h>
 
 /* The levels above need the high brightness mode, like the fingerprint sensor */
@@ -48,6 +52,11 @@ struct samsung_ams662zs01 {
 	bool global_hbm;	/* last_bl is above the normal levels */
 	bool aod;		/* low power mode of the always-on display */
 	struct notifier_block ofp_nb;
+	struct delayed_work esd_work;
+	bool esd_valid;		/* the registers were right at least once */
+	bool esd_off;
+	int esd_fails;
+	int esd_resets;
 	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
@@ -232,6 +241,9 @@ static int ams662zs01_set_level_locked(struct samsung_ams662zs01 *ctx, u16 level
 	return ret < 0 ? ret : 0;
 }
 
+static void ams662zs01_start_esd(struct samsung_ams662zs01 *ctx, unsigned int ms);
+#define AMS662ZS01_ESD_INTERVAL_MS	5000
+
 static int ams662zs01_set_aod_locked(struct samsung_ams662zs01 *ctx, bool enable)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
@@ -249,6 +261,8 @@ static int ams662zs01_set_aod_locked(struct samsung_ams662zs01 *ctx, bool enable
 		ctx->global_hbm = false;
 	}
 	ctx->aod = enable;
+	if (!enable)
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
 
 	return enable ? 0 : ams662zs01_set_level_locked(ctx, ctx->last_bl);
 }
@@ -269,6 +283,98 @@ static int ams662zs01_ofp_notify(struct notifier_block *nb, unsigned long event,
 		dev_warn(&ctx->dsi->dev, "failed to set the AOD mode: %d\n", ret);
 
 	return NOTIFY_OK;
+}
+
+static bool esd_check = true;
+module_param(esd_check, bool, 0644);
+MODULE_PARM_DESC(esd_check, "Reset the display if the panel does not work any more");
+
+#define AMS662ZS01_ESD_RETRY_MS		500
+#define AMS662ZS01_ESD_MAX_FAILS	3
+#define AMS662ZS01_ESD_MAX_RESETS	3
+
+static void ams662zs01_start_esd(struct samsung_ams662zs01 *ctx, unsigned int ms)
+{
+	if (READ_ONCE(esd_check) && !ctx->esd_off)
+		mod_delayed_work(system_freezable_wq, &ctx->esd_work, msecs_to_jiffies(ms));
+}
+
+/* Stock qcom,mdss-dsi-panel-status-command and -value */
+static bool ams662zs01_panel_works(struct samsung_ams662zs01 *ctx)
+{
+	static const u8 regs[][2] = {
+		{ 0x0a, 0x9f }, { 0x05, 0x00 }, { 0x03, 0x01 }, { 0x0e, 0x80 },
+	};
+	unsigned long flags = ctx->dsi->mode_flags;
+	bool ok = true;
+	int i;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	for (i = 0; i < ARRAY_SIZE(regs) && ok; i++) {
+		u8 val = 0;
+		ssize_t ret = mipi_dsi_dcs_read(ctx->dsi, regs[i][0], &val, 1);
+
+		ok = ret == 1 && val == regs[i][1];
+		if (!ok)
+			dev_dbg(&ctx->dsi->dev, "status %#x is %#x (%zd)\n",
+				regs[i][0], val, ret);
+	}
+	ctx->dsi->mode_flags = flags;
+
+	return ok;
+}
+
+static void ams662zs01_reset_display(struct samsung_ams662zs01 *ctx)
+{
+	struct drm_connector *connector = READ_ONCE(ctx->connector);
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	int ret = 0;
+
+	if (!connector)
+		return;
+
+	DRM_MODESET_LOCK_ALL_BEGIN(connector->dev, acquire_ctx, 0, ret);
+	if (connector->state && connector->state->crtc)
+		ret = drm_atomic_helper_reset_crtc(connector->state->crtc, &acquire_ctx);
+	DRM_MODESET_LOCK_ALL_END(connector->dev, acquire_ctx, ret);
+	if (ret)
+		dev_err(&ctx->dsi->dev, "failed to reset the display: %d\n", ret);
+}
+
+static void ams662zs01_esd_work(struct work_struct *work)
+{
+	struct samsung_ams662zs01 *ctx =
+		container_of(to_delayed_work(work), struct samsung_ams662zs01, esd_work);
+	bool reset = false;
+
+	mutex_lock(&ctx->lock);
+	/* It starts again when the display turns on or leaves the AOD */
+	if (!ctx->prepared || ctx->aod)
+		goto unlock;
+
+	if (ctx->hbm_active) {
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
+	} else if (ams662zs01_panel_works(ctx)) {
+		ctx->esd_valid = true;
+		ctx->esd_fails = 0;
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
+	} else if (++ctx->esd_fails < AMS662ZS01_ESD_MAX_FAILS) {
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_RETRY_MS);
+	} else if (!ctx->esd_valid || ctx->esd_resets >= AMS662ZS01_ESD_MAX_RESETS) {
+		dev_warn(&ctx->dsi->dev, "the panel status is of no use, check turned off\n");
+		ctx->esd_off = true;
+	} else {
+		dev_err(&ctx->dsi->dev, "the panel does not work any more, reset\n");
+		ctx->esd_fails = 0;
+		ctx->esd_resets++;
+		reset = true;
+	}
+unlock:
+	mutex_unlock(&ctx->lock);
+
+	/* This turns the panel off and on, which also starts the check again */
+	if (reset)
+		ams662zs01_reset_display(ctx);
 }
 
 static struct drm_connector *ams662zs01_ofp_get_connector(void *priv)
@@ -720,6 +826,8 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	/* The display can also turn on for the always-on display */
 	if (ams662zs01_wants_aod(ctx))
 		ams662zs01_set_aod_locked(ctx, true);
+	else
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
@@ -736,6 +844,8 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	ft3658u_panel_notify(false);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_OFF);
 
+	/* Not the sync version, the reset by this work also gets here */
+	cancel_delayed_work(&ctx->esd_work);
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->hbm_active = false;
@@ -926,6 +1036,7 @@ static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 	ctx->last_bl = 1024;
 	ctx->osc_khz = ams662zs01_oplus_desc.osc_khz;
 	mutex_init(&ctx->lock);
+	INIT_DELAYED_WORK(&ctx->esd_work, ams662zs01_esd_work);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&ams662zs01_oplus_desc, ctx);
 
@@ -983,6 +1094,8 @@ static void samsung_ams662zs01_remove(struct mipi_dsi_device *dsi)
 	int ret;
 
 	sm8250_ofp_unregister_client(&ctx->ofp_nb);
+	ctx->esd_off = true;
+	cancel_delayed_work_sync(&ctx->esd_work);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "Failed to detach AMS662ZS01 from DSI host: %d\n", ret);
