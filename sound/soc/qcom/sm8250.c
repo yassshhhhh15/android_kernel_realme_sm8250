@@ -2,12 +2,18 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/compat.h>
+#include <linux/dma-buf.h>
 #include <linux/fs.h>
+#include <linux/ioctl.h>
+#include <linux/iosys-map.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -17,6 +23,7 @@
 #include <linux/input-event-codes.h>
 #include "qdsp6/q6afe.h"
 #include "qdsp6/q6cal.h"
+#include "qdsp6/q6lsm.h"
 #include "common.h"
 #include "usb_offload_utils.h"
 #include "sdw.h"
@@ -76,6 +83,9 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 
 extern bool q6voice_tx_active;
 static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
+static unsigned int sm8250_va_cdc_dma_tx0_ch = 2;
+static unsigned int sm8250_va_cdc_dma_tx0_fmt;
+static unsigned int sm8250_va_cdc_dma_tx0_rate = 2; /* KHZ_16 */
 static unsigned int sm8250_bt_rate_rx = 8000;
 static unsigned int sm8250_bt_rate_tx = 8000;
 
@@ -128,6 +138,28 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->min = channels->max = cfg->channels + 1;
 		snd_mask_none(fmt);
 		snd_mask_set_format(fmt, sm8250_usb_formats[cfg->format]);
+	} else if (cpu_dai->id == VA_CODEC_DMA_TX_0) {
+		static const unsigned int va_rates[] = {
+			48000, 8000, 16000, 32000, 44100, 96000, 192000
+		};
+		static const snd_pcm_format_t va_fmts[] = {
+			SNDRV_PCM_FORMAT_S16_LE, SNDRV_PCM_FORMAT_S24_LE,
+			SNDRV_PCM_FORMAT_S24_3LE, SNDRV_PCM_FORMAT_S32_LE,
+			SNDRV_PCM_FORMAT_S16_LE
+		};
+
+		rate->min = rate->max =
+			(sm8250_va_cdc_dma_tx0_rate < ARRAY_SIZE(va_rates)) ?
+			va_rates[sm8250_va_cdc_dma_tx0_rate] : 16000;
+		channels->min = channels->max =
+			(sm8250_va_cdc_dma_tx0_ch > 0 &&
+			 sm8250_va_cdc_dma_tx0_ch <= 4) ?
+			sm8250_va_cdc_dma_tx0_ch : 2;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt,
+			(sm8250_va_cdc_dma_tx0_fmt < ARRAY_SIZE(va_fmts)) ?
+			va_fmts[sm8250_va_cdc_dma_tx0_fmt] :
+			SNDRV_PCM_FORMAT_S16_LE);
 		return 0;
 	}
 
@@ -323,9 +355,200 @@ static unsigned int sm8250_instance_id_support = 1;
 static DEFINE_MUTEX(sm8250_audio_cal_lock);
 static bool sm8250_audio_cal_registered;
 
+struct sm8250_cal_dmabuf_slot {
+	s32 cal_type;
+	s32 buffer_number;
+	struct dma_buf *dmabuf;
+};
+
+#define SM8250_CAL_DMABUF_SLOTS 8
+static struct sm8250_cal_dmabuf_slot sm8250_cal_slots[SM8250_CAL_DMABUF_SLOTS];
+
+static bool sm8250_cal_type_uses_dmabuf(s32 cal_type)
+{
+	return cal_type == Q6LSM_LSM_CUST_TOPOLOGY_CAL_TYPE ||
+	       cal_type == Q6LSM_LSM_CAL_TYPE;
+}
+
+static void sm8250_cal_slot_store(s32 cal_type, s32 buf_num, int fd)
+{
+	struct dma_buf *dmabuf;
+	int i, empty = -1;
+
+	if (fd <= 0)
+		return;
+
+	dmabuf = dma_buf_get(fd);
+	if (IS_ERR(dmabuf))
+		return;
+
+	mutex_lock(&sm8250_audio_cal_lock);
+	for (i = 0; i < SM8250_CAL_DMABUF_SLOTS; i++) {
+		if (sm8250_cal_slots[i].dmabuf &&
+		    sm8250_cal_slots[i].cal_type == cal_type &&
+		    sm8250_cal_slots[i].buffer_number == buf_num) {
+			dma_buf_put(sm8250_cal_slots[i].dmabuf);
+			sm8250_cal_slots[i].dmabuf = dmabuf;
+			mutex_unlock(&sm8250_audio_cal_lock);
+			return;
+		}
+		if (!sm8250_cal_slots[i].dmabuf && empty < 0)
+			empty = i;
+	}
+	if (empty >= 0) {
+		sm8250_cal_slots[empty].cal_type = cal_type;
+		sm8250_cal_slots[empty].buffer_number = buf_num;
+		sm8250_cal_slots[empty].dmabuf = dmabuf;
+		mutex_unlock(&sm8250_audio_cal_lock);
+		return;
+	}
+	mutex_unlock(&sm8250_audio_cal_lock);
+	dma_buf_put(dmabuf);
+}
+
+static void sm8250_cal_slot_release(s32 cal_type, s32 buf_num)
+{
+	int i;
+
+	mutex_lock(&sm8250_audio_cal_lock);
+	for (i = 0; i < SM8250_CAL_DMABUF_SLOTS; i++) {
+		if (sm8250_cal_slots[i].dmabuf &&
+		    sm8250_cal_slots[i].cal_type == cal_type &&
+		    (buf_num < 0 || sm8250_cal_slots[i].buffer_number == buf_num)) {
+			dma_buf_put(sm8250_cal_slots[i].dmabuf);
+			sm8250_cal_slots[i].dmabuf = NULL;
+		}
+	}
+	mutex_unlock(&sm8250_audio_cal_lock);
+}
+
+static void *sm8250_cal_copy_dmabuf(s32 cal_type, s32 buf_num, int fd,
+				    size_t cal_size)
+{
+	struct dma_buf *dmabuf = NULL;
+	struct iosys_map map = IOSYS_MAP_INIT_VADDR(NULL);
+	void *out = NULL;
+	int i, ret;
+
+	if (!cal_size || cal_size > (16 * 1024 * 1024))
+		return NULL;
+
+	mutex_lock(&sm8250_audio_cal_lock);
+	for (i = 0; i < SM8250_CAL_DMABUF_SLOTS; i++) {
+		if (sm8250_cal_slots[i].dmabuf &&
+		    sm8250_cal_slots[i].cal_type == cal_type &&
+		    sm8250_cal_slots[i].buffer_number == buf_num) {
+			dmabuf = sm8250_cal_slots[i].dmabuf;
+			get_dma_buf(dmabuf);
+			break;
+		}
+	}
+	mutex_unlock(&sm8250_audio_cal_lock);
+
+	if (!dmabuf && fd > 0) {
+		dmabuf = dma_buf_get(fd);
+		if (IS_ERR(dmabuf))
+			return NULL;
+	}
+	if (!dmabuf)
+		return NULL;
+
+	if (cal_size > dmabuf->size) {
+		dma_buf_put(dmabuf);
+		return NULL;
+	}
+
+	dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+	ret = dma_buf_vmap_unlocked(dmabuf, &map);
+	if (!ret && !iosys_map_is_null(&map)) {
+		out = kmalloc(cal_size, GFP_KERNEL);
+		if (out)
+			iosys_map_memcpy_from(out, &map, 0, cal_size);
+		dma_buf_vunmap_unlocked(dmabuf, &map);
+	}
+	dma_buf_end_cpu_access(dmabuf, DMA_FROM_DEVICE);
+	dma_buf_put(dmabuf);
+	return out;
+}
+
+/* Keep what the voice wakeup needs, the rest is for q6cal */
+static void sm8250_lsm_cal_ioctl(unsigned int cmd, unsigned long arg)
+{
+	void __user *uarg;
+	struct q6lsm_audio_cal_basic basic;
+
+	if (_IOC_TYPE(cmd) != 'a')
+		return;
+
+	uarg = in_compat_syscall() ? compat_ptr(arg) : (void __user *)arg;
+
+	if (cmd == Q6LSM_AUDIO_ALLOCATE_CALIBRATION ||
+	    cmd == Q6LSM_AUDIO_ALLOCATE_CALIBRATION32) {
+		if (!copy_from_user(&basic, uarg, sizeof(basic)) &&
+		    sm8250_cal_type_uses_dmabuf(basic.cal_type))
+			sm8250_cal_slot_store(basic.cal_type,
+					      basic.buffer_number,
+					      basic.mem_handle);
+		return;
+	}
+
+	if (cmd == Q6LSM_AUDIO_DEALLOCATE_CALIBRATION ||
+	    cmd == Q6LSM_AUDIO_DEALLOCATE_CALIBRATION32) {
+		if (!copy_from_user(&basic, uarg, sizeof(basic)) &&
+		    sm8250_cal_type_uses_dmabuf(basic.cal_type))
+			sm8250_cal_slot_release(basic.cal_type,
+						basic.buffer_number);
+		return;
+	}
+
+	if (cmd == Q6LSM_AUDIO_SET_CALIBRATION ||
+	    cmd == Q6LSM_AUDIO_SET_CALIBRATION32) {
+		if (copy_from_user(&basic, uarg, sizeof(basic)))
+			return;
+
+		if (basic.cal_type == Q6LSM_LSM_TOPOLOGY_CAL_TYPE) {
+			struct q6lsm_audio_cal_lsm_top cal;
+
+			if (basic.data_size >= sizeof(cal) &&
+			    !copy_from_user(&cal, uarg, sizeof(cal)))
+				q6lsm_set_topology((u32)cal.app_type,
+						   (u32)cal.acdb_id,
+						   (u32)cal.topology);
+		} else if (basic.cal_type == Q6LSM_LSM_CUST_TOPOLOGY_CAL_TYPE &&
+			   basic.cal_size > 0) {
+			void *buf = sm8250_cal_copy_dmabuf(basic.cal_type,
+							   basic.buffer_number,
+							   basic.mem_handle,
+							   basic.cal_size);
+			if (buf) {
+				q6lsm_set_custom_topologies(buf, basic.cal_size);
+				kfree(buf);
+			}
+		} else if (basic.cal_type == Q6LSM_LSM_CAL_TYPE &&
+			   basic.cal_size > 0) {
+			struct q6lsm_audio_cal_lsm lsm_cal;
+
+			if (basic.data_size >= sizeof(lsm_cal) &&
+			    !copy_from_user(&lsm_cal, uarg, sizeof(lsm_cal))) {
+				void *buf = sm8250_cal_copy_dmabuf(basic.cal_type,
+								   basic.buffer_number,
+								   basic.mem_handle,
+								   basic.cal_size);
+				if (buf) {
+					q6lsm_set_lsm_cal((u32)lsm_cal.app_type,
+							  buf, basic.cal_size);
+					kfree(buf);
+				}
+			}
+		}
+	}
+}
+
 static long sm8250_audio_cal_ioctl(struct file *file, unsigned int cmd,
 				   unsigned long arg)
 {
+	sm8250_lsm_cal_ioctl(cmd, arg);
+
 	return q6cal_ioctl(cmd, arg);
 }
 
@@ -367,6 +590,7 @@ static int sm8250_instance_id_put(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
 	sm8250_instance_id_support = !!ucontrol->value.integer.value[0];
+	q6lsm_set_instance_id_support(!!sm8250_instance_id_support);
 	return 0;
 }
 
@@ -448,6 +672,59 @@ static int sm8250_tx3_rate_put(struct snd_kcontrol *kcontrol,
 
 	if (val < ARRAY_SIZE(sm8250_rate_text))
 		sm8250_tx_cdc_dma_tx3_rate = val;
+	return 0;
+}
+
+static int sm8250_va0_ch_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] =
+		(sm8250_va_cdc_dma_tx0_ch > 0 && sm8250_va_cdc_dma_tx0_ch <= 4) ?
+		(sm8250_va_cdc_dma_tx0_ch - 1) : 1;
+	return 0;
+}
+
+static int sm8250_va0_ch_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_ch_text))
+		sm8250_va_cdc_dma_tx0_ch = val + 1;
+	return 0;
+}
+
+static int sm8250_va0_fmt_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_va_cdc_dma_tx0_fmt;
+	return 0;
+}
+
+static int sm8250_va0_fmt_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_fmt_text))
+		sm8250_va_cdc_dma_tx0_fmt = val;
+	return 0;
+}
+
+static int sm8250_va0_rate_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = sm8250_va_cdc_dma_tx0_rate;
+	return 0;
+}
+
+static int sm8250_va0_rate_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val < ARRAY_SIZE(sm8250_rate_text))
+		sm8250_va_cdc_dma_tx0_rate = val;
 	return 0;
 }
 
@@ -679,6 +956,12 @@ static const struct snd_kcontrol_new sm8250_android_controls[] = {
 		     sm8250_tx3_fmt_get, sm8250_tx3_fmt_put),
 	SOC_ENUM_EXT("TX_CDC_DMA_TX_3 SampleRate", sm8250_rate_enum,
 		     sm8250_tx3_rate_get, sm8250_tx3_rate_put),
+	SOC_ENUM_EXT("VA_CDC_DMA_TX_0 Channels", sm8250_ch_enum,
+		     sm8250_va0_ch_get, sm8250_va0_ch_put),
+	SOC_ENUM_EXT("VA_CDC_DMA_TX_0 Format", sm8250_fmt_enum,
+		     sm8250_va0_fmt_get, sm8250_va0_fmt_put),
+	SOC_ENUM_EXT("VA_CDC_DMA_TX_0 SampleRate", sm8250_rate_enum,
+		     sm8250_va0_rate_get, sm8250_va0_rate_put),
 	SOC_ENUM_EXT("TERT_MI2S_RX Channels", sm8250_ch_enum,
 		     sm8250_tert_ch_get, sm8250_tert_ch_put),
 	SOC_ENUM_EXT("TERT_MI2S_RX Format", sm8250_fmt_enum,

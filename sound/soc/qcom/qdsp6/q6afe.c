@@ -2496,6 +2496,30 @@ static int q6afe_add_core_topologies(struct q6afe *afe)
 	return ret;
 }
 
+/**
+ * q6afe_load_core_topologies() - Load the core topologies of the vendor HAL
+ *
+ * Loading them removes all others, so everything that needs them has to do it
+ * here. Nothing is sent if the ADSP has them already.
+ *
+ * Return: Zero, -ENOENT if the HAL has set none, or another error.
+ */
+int q6afe_load_core_topologies(void)
+{
+	int ret = -ENODEV;
+
+	mutex_lock(&q6afe_tfa_lock);
+	if (q6afe_tfa) {
+		mutex_lock(&q6afe_tfa->shm_lock);
+		ret = q6afe_add_core_topologies(q6afe_tfa);
+		mutex_unlock(&q6afe_tfa->shm_lock);
+	}
+	mutex_unlock(&q6afe_tfa_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_load_core_topologies);
+
 /* The HAL has them for the AFE service, for the core service or for both */
 static int q6afe_add_topologies(struct q6afe *afe)
 {

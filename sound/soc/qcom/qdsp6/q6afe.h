@@ -472,6 +472,7 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port, struct q6afe_tdm_cfg *cfg);
 void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 				struct q6afe_cdc_dma_cfg *cfg);
 
+int q6afe_load_core_topologies(void);
 int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx,
 				int direction);
 int q6afe_port_set_sysclk(struct q6afe_port *port, int clk_id,

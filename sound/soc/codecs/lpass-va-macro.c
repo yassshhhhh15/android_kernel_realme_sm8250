@@ -1322,6 +1322,38 @@ static const struct soc_enum dec_mode_mux_enum[] = {
 			dec_mode_mux_text),
 };
 
+static const char * const va_mic_clk_text[] = {
+	"0P6MHZ", "1P2MHZ", "1P6MHZ", "2P4MHZ", "3P2MHZ", "4P8MHZ"
+};
+
+static const struct soc_enum va_mic_clk_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(va_mic_clk_text), va_mic_clk_text);
+
+static int va_macro_mic_clk_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct va_macro *va = snd_soc_component_get_drvdata(comp);
+
+	ucontrol->value.enumerated.item[0] =
+		(va->dmic_clk_div <= VA_MACRO_CLK_DIV_16) ?
+		(VA_MACRO_CLK_DIV_16 - va->dmic_clk_div) : 0;
+	return 0;
+}
+
+static int va_macro_mic_clk_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct va_macro *va = snd_soc_component_get_drvdata(comp);
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val >= ARRAY_SIZE(va_mic_clk_text))
+		return -EINVAL;
+	va->dmic_clk_div = VA_MACRO_CLK_DIV_16 - val;
+	return 0;
+}
+
 static const struct snd_kcontrol_new va_macro_snd_controls[] = {
 	SOC_SINGLE_S8_TLV("VA_DEC0 Volume", CDC_VA_TX0_TX_VOL_CTL,
 			  -84, 40, digital_gain),
@@ -1340,6 +1372,8 @@ static const struct snd_kcontrol_new va_macro_snd_controls[] = {
 		     va_macro_dec_mode_get, va_macro_dec_mode_put),
 	SOC_ENUM_EXT("VA_DEC3 MODE", dec_mode_mux_enum[3],
 		     va_macro_dec_mode_get, va_macro_dec_mode_put),
+	SOC_ENUM_EXT("VA_mic_clk", va_mic_clk_enum,
+		     va_macro_mic_clk_get, va_macro_mic_clk_put),
 };
 
 static int va_macro_component_probe(struct snd_soc_component *component)
