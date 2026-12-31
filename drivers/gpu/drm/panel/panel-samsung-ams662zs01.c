@@ -539,6 +539,11 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.fps = 120,
 	.fod_lut = ams662zs01_fod_ba_lut,
 	.fod_lut_len = ARRAY_SIZE(ams662zs01_fod_ba_lut),
+	/* Stock oplus,dc-apollo-* */
+	.dc_level = 1100,
+	.dc_sync_level = 711,
+	.dc_pcc_max = 32760,
+	.dc_pcc_min = 21600,
 	.sync_hbm_with_commit = true,
 	.hbm_exit_wait_vblank = true,
 	.hbm_exit_level_last = true,
@@ -825,6 +830,8 @@ static int samsung_ams662zs01_bl_update_status(struct backlight_device *bl)
 	struct samsung_ams662zs01 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
+
+	oplus_display_wait_dc(READ_ONCE(ctx->last_bl), brightness);
 
 	mutex_lock(&ctx->lock);
 	ret = ams662zs01_set_level_locked(ctx, brightness);

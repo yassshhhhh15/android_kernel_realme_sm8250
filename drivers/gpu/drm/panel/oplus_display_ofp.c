@@ -22,6 +22,7 @@
 #include <linux/sysfs.h>
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
+#include <linux/wait.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_connector.h>
@@ -44,6 +45,10 @@ static struct proc_dir_entry *oplus_devinfo_lcd;
 static int oplus_kernel_power_status = OPLUS_DISPLAY_POWER_OFF;
 static int oplus_request_power_status;
 static unsigned int oplus_hbm_mode;
+static unsigned int oplus_dc_real_bl;	/* what the PCC makes of the DC level */
+static unsigned int oplus_pcc_red = 32768;
+static bool oplus_pcc_updated;
+static DECLARE_WAIT_QUEUE_HEAD(oplus_pcc_wait);
 static unsigned int oplus_hbm_max;
 static unsigned int oplus_dimlayer_hbm;
 static unsigned int oplus_panel_alpha;
@@ -83,6 +88,16 @@ static u32 oplus_get_brightness(void)
 		return 0;
 	return desc->get_brightness(priv);
 }
+
+/* The brightness is made with the PCC now */
+bool oplus_display_dc_active(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+
+	return desc && desc->dc_level && READ_ONCE(oplus_dimlayer_bl_en) &&
+	       READ_ONCE(oplus_dc_real_bl) && oplus_get_brightness() == desc->dc_level;
+}
+EXPORT_SYMBOL_GPL(oplus_display_dc_active);
 
 static bool oplus_is_hbm_active(void)
 {
@@ -125,13 +140,21 @@ static unsigned int oplus_bl_to_alpha(unsigned int brightness)
 	return clamp(alpha, 0, 255);
 }
 
+/* The brightness that the user sees */
+static unsigned int oplus_get_real_brightness(void)
+{
+	if (oplus_display_dc_active())
+		return READ_ONCE(oplus_dc_real_bl);
+	return oplus_get_brightness();
+}
+
 static unsigned int oplus_get_dim_alpha(void)
 {
 	if (!READ_ONCE(g_panel_desc) ||
 	    (!oplus_is_hbm_active() && !READ_ONCE(oplus_fod_dim_active)) ||
 	    READ_ONCE(oplus_kernel_power_status) != OPLUS_DISPLAY_POWER_ON)
 		return 0;
-	return oplus_bl_to_alpha(oplus_get_brightness());
+	return oplus_bl_to_alpha(oplus_get_real_brightness());
 }
 
 void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
@@ -153,7 +176,7 @@ void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 	if (dim_active)
 		*dim_active = dim;
 	if (dim_alpha)
-		*dim_alpha = dim ? oplus_bl_to_alpha(oplus_get_brightness()) : 0;
+		*dim_alpha = dim ? oplus_bl_to_alpha(oplus_get_real_brightness()) : 0;
 	if (want_hbm)
 		*want_hbm = hbm;
 	if (sync_hbm)
@@ -221,6 +244,37 @@ retry:
 
 	oplus_wait_crtc_vblanks(crtc, count);
 }
+
+void oplus_display_pcc_update(u32 red)
+{
+	if (READ_ONCE(oplus_pcc_red) == red)
+		return;
+	WRITE_ONCE(oplus_pcc_red, red);
+	WRITE_ONCE(oplus_pcc_updated, true);
+	wake_up(&oplus_pcc_wait);
+}
+EXPORT_SYMBOL_GPL(oplus_display_pcc_update);
+
+/* Without this the display is bright for a moment if DC dimming turns on */
+void oplus_display_wait_dc(u32 old, u32 level)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	u32 limit;
+
+	if (!desc || !desc->dc_level || level != desc->dc_level || !old ||
+	    old >= desc->dc_level)
+		return;
+
+	limit = old >= desc->dc_sync_level || old == 4 ? desc->dc_pcc_max : desc->dc_pcc_min;
+	if (READ_ONCE(oplus_pcc_red) < limit)
+		return;
+
+	if (wait_event_timeout(oplus_pcc_wait, READ_ONCE(oplus_pcc_updated),
+			       msecs_to_jiffies(17)))
+		oplus_wait_vblanks(1);
+	WRITE_ONCE(oplus_pcc_updated, false);
+}
+EXPORT_SYMBOL_GPL(oplus_display_wait_dc);
 
 static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 				bool want_dim, bool dim_applied, bool after_tx)
@@ -829,6 +883,7 @@ static ssize_t seed_store(struct kobject *kobj, struct kobj_attribute *attr,
 static struct kobj_attribute oplus_attr_seed = __ATTR(seed, 0664, seed_show, seed_store);
 OPLUS_DISP_U32_ATTR(aod_light_mode_set, oplus_aod_light_mode);
 OPLUS_DISP_U32_ATTR(shutdownflag, oplus_shutdownflag);
+OPLUS_DISP_U32_ATTR(dc_real_backlight, oplus_dc_real_bl);
 
 /* Set by the vendor framework if the panel disturbs the radio */
 static unsigned int oplus_osc_clock;
@@ -873,7 +928,8 @@ static struct attribute *oplus_disp_attrs[] = {
 	&oplus_attr_dimlayer_bl_en.attr, &oplus_attr_max_brightness.attr,
 	&oplus_attr_seed.attr, &oplus_attr_aod_light_mode_set.attr,
 	&oplus_attr_panel_pwr.attr, &oplus_attr_esd_status.attr,
-	&oplus_attr_shutdownflag.attr, &oplus_attr_dynamic_osc_clock.attr, NULL,
+	&oplus_attr_shutdownflag.attr, &oplus_attr_dynamic_osc_clock.attr,
+	&oplus_attr_dc_real_backlight.attr, NULL,
 };
 
 struct oplus_panel_info_uapi {
@@ -1004,6 +1060,9 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		return 0;
 	case 0x2D: case 0x5A: case 0x5C: case 0x69:
 		val = 0; return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x37:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		WRITE_ONCE(oplus_dc_real_bl, val); return 0;
 	case 0x3B:
 		val = desc ? desc->bpp : 8;
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;

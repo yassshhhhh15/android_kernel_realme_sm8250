@@ -111,6 +111,14 @@ struct oplus_display_panel_desc {
 	u32 fps;
 	const struct oplus_display_bl_alpha *fod_lut;
 	size_t fod_lut_len;
+	/*
+	 * DC dimming: the panel stays at dc_level and the PCC makes it darker. The
+	 * PCC has to be set before the level goes up from below dc_sync_level.
+	 */
+	u32 dc_level;
+	u32 dc_sync_level;
+	u32 dc_pcc_max;
+	u32 dc_pcc_min;
 	bool sync_hbm_with_commit;
 	bool hbm_exit_wait_vblank;
 	bool hbm_exit_level_last;	/* set_hbm() ends with the level */
@@ -180,12 +188,18 @@ int oplus_display_set_refresh_rate(int vrefresh);
 int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
 				u16 *slice_width, u16 *slice_height);
 int oplus_display_post_first_frame(void);
+void oplus_display_pcc_update(u32 red);
+void oplus_display_wait_dc(u32 old, u32 level);
+bool oplus_display_dc_active(void);
 void oplus_display_set_boot_splash_height(u16 height);
 u16 oplus_display_get_boot_splash_height(void);
 #else
 static inline int oplus_display_register_panel(const struct oplus_display_panel_desc *desc,
 					       void *priv) { return 0; }
 static inline void oplus_display_unregister_panel(void *priv) {}
+static inline void oplus_display_pcc_update(u32 red) {}
+static inline void oplus_display_wait_dc(u32 old, u32 level) {}
+static inline bool oplus_display_dc_active(void) { return false; }
 static inline void oplus_display_set_power_status(int status) {}
 static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 					  u32 *dim_alpha)

@@ -167,6 +167,7 @@ struct dpu_crtc {
 	ktime_t vblank_cb_time;
 	bool enabled;
 	atomic_t cp_restore_pending;
+	bool pcc_skipped;	/* for the fingerprint sensor with DC dimming */
 
 	struct list_head feature_list;
 	struct list_head active_list;

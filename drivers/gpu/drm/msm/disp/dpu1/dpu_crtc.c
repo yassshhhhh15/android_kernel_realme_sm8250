@@ -1178,12 +1178,16 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 	struct dpu_hw_pcc_cfg cfg;
 	struct dpu_hw_ctl *ctl;
 	struct dpu_hw_dspp *dspp;
-	bool restore;
+	bool restore, skip_pcc;
 	int i;
 
+	/* The dim layer has the brightness then, do not apply it twice */
+	skip_pcc = cstate->fod_want_dim && oplus_display_dc_active();
 	restore = atomic_xchg(&dpu_crtc->cp_restore_pending, 0) != 0;
-	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state) && !restore)
+	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state) && !restore &&
+	    skip_pcc == dpu_crtc->pcc_skipped)
 		return;
+	dpu_crtc->pcc_skipped = skip_pcc;
 
 	for (i = 0; i < cstate->num_mixers; i++) {
 		ctl = mixer[i].lm_ctl;
@@ -1192,10 +1196,15 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 		if (!dspp || !dspp->ops.setup_pcc)
 			continue;
 
-		if (state->sde_pcc_blob &&
+		if (skip_pcc) {
+			dspp->ops.setup_pcc(dspp, NULL);
+		} else if (state->sde_pcc_blob &&
 		    state->sde_pcc_blob->length >= sizeof(struct dpu_hw_pcc_v4_cfg) &&
 		    dspp->ops.setup_pcc_v4) {
-			dspp->ops.setup_pcc_v4(dspp, state->sde_pcc_blob->data);
+			const struct dpu_hw_pcc_v4_cfg *pcc = state->sde_pcc_blob->data;
+
+			dspp->ops.setup_pcc_v4(dspp, pcc);
+			oplus_display_pcc_update(pcc->r.r);
 		} else if (state->ctm) {
 			_dpu_crtc_get_pcc_coeff(state, &cfg);
 			dspp->ops.setup_pcc(dspp, &cfg);
