@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/init.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sm8250_oplus_ofp.h>
 
@@ -40,6 +41,7 @@ struct samsung_ams662zs01 {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;
+	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
 	u16 last_bl;
 	int vrefresh;
@@ -505,7 +507,12 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	mutex_lock(&ctx->lock);
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	/* The supplies are already on for the picture of the bootloader */
+	if (ctx->splash_on)
+		ret = 0;
+	else
+		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	ctx->splash_on = false;
 	if (ret) {
 		dev_err(dev, "Failed to enable panel regulators: %d\n", ret);
 		mutex_unlock(&ctx->lock);
@@ -677,6 +684,26 @@ samsung_ams662zs01_create_backlight(struct samsung_ams662zs01 *ctx)
 					      &samsung_ams662zs01_bl_ops, &props);
 }
 
+static bool samsung_ams662zs01_has_splash(void)
+{
+	static const char param[] = "msm_drm.dsi_display0=";
+	const char *display = strstr(saved_command_line, param);
+
+	if (!display)
+		return false;
+	display += strlen(param);
+
+	return strncmp(display, "none", 4) && strstr(display, "ams662zs01");
+}
+
+static void samsung_ams662zs01_drop_splash(void *data)
+{
+	struct samsung_ams662zs01 *ctx = data;
+
+	if (ctx->splash_on)
+		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+}
+
 static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -695,7 +722,22 @@ static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get panel regulators\n");
 
-	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	/*
+	 * The panel has its own memory and keeps showing the last picture without
+	 * the host. Leave it alone until the first frame is there.
+	 */
+	if (samsung_ams662zs01_has_splash()) {
+		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to enable panel regulators\n");
+		ctx->splash_on = true;
+		ret = devm_add_action_or_reset(dev, samsung_ams662zs01_drop_splash, ctx);
+		if (ret)
+			return ret;
+	}
+
+	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", ctx->splash_on ?
+						  GPIOD_OUT_LOW : GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
