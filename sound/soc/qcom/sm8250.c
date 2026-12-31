@@ -3,7 +3,6 @@
 
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/fs.h>
-#include <linux/ioctl.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -17,6 +16,7 @@
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
 #include "qdsp6/q6afe.h"
+#include "qdsp6/q6cal.h"
 #include "common.h"
 #include "usb_offload_utils.h"
 #include "sdw.h"
@@ -280,9 +280,7 @@ static bool sm8250_audio_cal_registered;
 static long sm8250_audio_cal_ioctl(struct file *file, unsigned int cmd,
 				   unsigned long arg)
 {
-	if (_IOC_TYPE(cmd) != 'a')
-		return -ENOTTY;
-	return 0;
+	return q6cal_ioctl(cmd, arg);
 }
 
 static const struct file_operations sm8250_audio_cal_fops = {
