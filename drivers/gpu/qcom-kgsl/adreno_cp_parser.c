@@ -43,7 +43,7 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 static int ib_parse_type7_set_draw_state(struct kgsl_device *device,
 	unsigned int *ptr, int size,
 	struct kgsl_process_private *process,
-	struct adreno_ib_object_list *ib_obj_list);
+	struct adreno_ib_object_list *ib_obj_list, int ib_level);
 
 /*
  * adreno_ib_merge_range() - Increases the address range tracked by an ib
@@ -226,14 +226,15 @@ static int ib_parse_type7(struct kgsl_device *device, unsigned int *ptr,
 	int pktsize,
 	struct kgsl_process_private *process,
 	struct adreno_ib_object_list *ib_obj_list,
-	struct ib_parser_variables *ib_parse_vars)
+	struct ib_parser_variables *ib_parse_vars,
+	int ib_level)
 {
 	int opcode = cp_type7_opcode(*ptr);
 
 	switch (opcode) {
 	case CP_SET_DRAW_STATE:
 		return ib_parse_type7_set_draw_state(device, ptr, pktsize,
-					process, ib_obj_list);
+					process, ib_obj_list, ib_level);
 	}
 
 	return 0;
@@ -242,13 +243,17 @@ static int ib_parse_type7(struct kgsl_device *device, unsigned int *ptr,
 static int ib_parse_type7_set_draw_state(struct kgsl_device *device,
 	unsigned int *ptr, int size,
 	struct kgsl_process_private *process,
-	struct adreno_ib_object_list *ib_obj_list)
+	struct adreno_ib_object_list *ib_obj_list, int ib_level)
 {
 	int i;
 	int ret = 0;
 	int flags;
 	uint64_t cmd_stream_dwords;
 	uint64_t cmd_stream_addr;
+
+	/* A draw state can load others, do not follow them endlessly */
+	if (ib_level >= IB_LEVEL_3)
+		return -EINVAL;
 
 	/*
 	 * size is the size of the packet that does not include the DWORD
@@ -279,7 +284,7 @@ static int ib_parse_type7_set_draw_state(struct kgsl_device *device,
 				ret = adreno_ib_find_objs(device, process,
 					cmd_stream_addr, cmd_stream_dwords,
 					0, SNAPSHOT_GPU_OBJECT_DRAW,
-					ib_obj_list, IB_LEVEL_2);
+					ib_obj_list, ib_level + 1);
 			if (ret)
 				break;
 			continue;
@@ -292,7 +297,7 @@ static int ib_parse_type7_set_draw_state(struct kgsl_device *device,
 			ret = adreno_ib_find_objs(device, process,
 				gpuaddr, (ptr[i] & 0x0000FFFF),
 				0, SNAPSHOT_GPU_OBJECT_IB,
-				ib_obj_list, IB_LEVEL_2);
+				ib_obj_list, ib_level + 1);
 			if (ret)
 				break;
 		}
@@ -433,8 +438,8 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 	if (ret)
 		goto done;
 
-	for (i = 0; rem > 0; rem--, i++) {
-		int pktsize;
+	for (i = 0; rem > 0;) {
+		int pktsize, total;
 		unsigned int hdr = src[i];
 
 		if (pkt_is_type4(hdr))
@@ -449,8 +454,9 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 		else
 			break;
 
-		/* Check if rem is less than pktsize before decrementing */
-		if (rem < pktsize)
+		/* The size does not include the header */
+		total = pktsize + 1;
+		if (rem < total)
 			break;
 
 		if (pkt_is_type7(hdr)) {
@@ -468,14 +474,14 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 			} else {
 				ret = ib_parse_type7(device, &src[i], pktsize,
 						process, ib_obj_list,
-						&ib_parse_vars);
+						&ib_parse_vars, ib_level);
 				if (ret)
 					goto done;
 			}
 		}
 
-		i += pktsize;
-		rem -= pktsize;
+		i += total;
+		rem -= total;
 	}
 
 done:

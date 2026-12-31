@@ -1359,7 +1359,7 @@ static struct kgsl_process_private *kgsl_process_private_open(
 	 * private destroy is triggered but didn't complete. Retry creating
 	 * process private after sometime to allow previous destroy to complete.
 	 */
-	for (i = 0; (PTR_ERR_OR_ZERO(private) == -EEXIST) && (i < 50); i++) {
+	for (i = 0; (PTR_ERR_OR_ZERO(private) == -EEXIST) && (i < 1000); i++) {
 		usleep_range(10, 100);
 		private = _process_private_open(device);
 	}
@@ -3123,6 +3123,7 @@ static long _gpuobj_map_useraddr(struct kgsl_device *device,
 		struct kgsl_gpuobj_import *param)
 {
 	struct kgsl_gpuobj_import_useraddr useraddr;
+	u64 virtaddr;
 
 	param->flags &= KGSL_MEMFLAGS_GPUREADONLY
 		| KGSL_CACHEMODE_MASK
@@ -3141,12 +3142,15 @@ static long _gpuobj_map_useraddr(struct kgsl_device *device,
 		u64_to_user_ptr(param->priv), sizeof(useraddr)))
 		return -EINVAL;
 
+	/* The heap of Android apps has tagged pointers */
+	virtaddr = untagged_addr(useraddr.virtaddr);
+
 	/* Verify that the virtaddr and len are within bounds */
-	if (useraddr.virtaddr > ULONG_MAX)
+	if (virtaddr > ULONG_MAX)
 		return -EINVAL;
 
 	return kgsl_setup_useraddr(device, pagetable, entry,
-		(unsigned long) useraddr.virtaddr, 0, param->priv_len);
+		(unsigned long) virtaddr, 0, param->priv_len);
 }
 
 static bool check_and_warn_secured(struct kgsl_device *device)
@@ -3347,7 +3351,7 @@ static long _map_usermem_addr(struct kgsl_device *device,
 	if (entry->memdesc.flags & KGSL_MEMFLAGS_SECURE)
 		return -EINVAL;
 
-	return kgsl_setup_useraddr(device, pagetable, entry, hostptr,
+	return kgsl_setup_useraddr(device, pagetable, entry, untagged_addr(hostptr),
 		offset, size);
 }
 
