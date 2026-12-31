@@ -134,6 +134,9 @@ struct uaudio_dev {
 
 	/* SoC USB device */
 	struct snd_soc_usb_device *sdev;
+
+	/* event ring, playback and capture share it */
+	struct mem_info_v01 er_mem;
 };
 
 static struct uaudio_dev uadev[SNDRV_CARDS];
@@ -1382,6 +1385,7 @@ static int prepare_qmi_response(struct snd_usb_substream *subs,
 				int info_idx)
 {
 	struct q6usb_offload *data;
+	bool er_shared;
 	int pcm_dev_num;
 	int card_num;
 	void *xfer_buf_cpu;
@@ -1437,11 +1441,17 @@ static int prepare_qmi_response(struct snd_usb_substream *subs,
 		resp->controller_num_valid = 1;
 	}
 
-	/* event ring */
-	ret = uaudio_event_ring_setup(subs, card_num,
-				      &resp->xhci_mem_info.evt_ring);
-	if (ret < 0)
-		goto drop_sync_ep;
+	/* event ring, the other direction may have set it up already */
+	er_shared = atomic_read(&uadev[card_num].in_use);
+	if (er_shared) {
+		resp->xhci_mem_info.evt_ring = uadev[card_num].er_mem;
+	} else {
+		ret = uaudio_event_ring_setup(subs, card_num,
+					      &resp->xhci_mem_info.evt_ring);
+		if (ret < 0)
+			goto drop_sync_ep;
+		uadev[card_num].er_mem = resp->xhci_mem_info.evt_ring;
+	}
 
 	uaudio_qdev->er_mapped = true;
 	resp->interrupter_num = xhci_sideband_interrupter_id(uadev[card_num].sb);
@@ -1518,8 +1528,10 @@ static int prepare_qmi_response(struct snd_usb_substream *subs,
 unmap_er:
 	uaudio_iommu_unmap(MEM_EVENT_RING, IOVA_BASE, PAGE_SIZE, PAGE_SIZE);
 free_sec_ring:
-	xhci_sideband_remove_interrupter(uadev[card_num].sb);
-	usb_offload_put(subs->dev);
+	if (!er_shared) {
+		xhci_sideband_remove_interrupter(uadev[card_num].sb);
+		usb_offload_put(subs->dev);
+	}
 drop_sync_ep:
 	if (subs->sync_endpoint) {
 		uaudio_iommu_unmap(MEM_XFER_RING,
@@ -1752,7 +1764,7 @@ static int qc_usb_audio_offload_init_qmi_dev(void)
 	return 0;
 }
 
-/* Populates ppcm_idx array with supported PCM indexes */
+/* Populates ppcm_idx and cpcm_idx arrays with supported PCM indexes */
 static int qc_usb_audio_offload_fill_avail_pcms(struct snd_usb_audio *chip,
 						struct snd_soc_usb_device *sdev)
 {
@@ -1772,6 +1784,15 @@ static int qc_usb_audio_offload_fill_avail_pcms(struct snd_usb_audio *chip,
 		 */
 		if (idx >= sdev->num_playback)
 			break;
+	}
+
+	idx = 0;
+	list_for_each_entry(as, &chip->pcm_list, list) {
+		if (idx >= sdev->num_capture)
+			break;
+		subs = &as->substream[SNDRV_PCM_STREAM_CAPTURE];
+		if (subs->ep_num)
+			sdev->cpcm_idx[idx++] = as->pcm->device;
 	}
 
 	return -1;
@@ -1838,6 +1859,16 @@ static void qc_usb_audio_offload_probe(struct snd_usb_audio *chip)
 					 GFP_KERNEL);
 		if (!sdev->ppcm_idx)
 			goto unreg_xhci;
+
+		sdev->num_capture = usb_qmi_get_pcm_num(chip, SNDRV_PCM_STREAM_CAPTURE);
+		if (sdev->num_capture) {
+			sdev->cpcm_idx = kcalloc(sdev->num_capture,
+						 sizeof(unsigned int), GFP_KERNEL);
+			if (!sdev->cpcm_idx) {
+				kfree(sdev->ppcm_idx);
+				goto unreg_xhci;
+			}
+		}
 
 		qc_usb_audio_offload_fill_avail_pcms(chip, sdev);
 		sdev->card_idx = chip->card->number;
@@ -1915,6 +1946,7 @@ done:
 		xhci_sideband_unregister(dev->sb);
 		dev->chip = NULL;
 		kfree(dev->sdev->ppcm_idx);
+		kfree(dev->sdev->cpcm_idx);
 		kfree(dev->sdev);
 		dev->sdev = NULL;
 	}

@@ -56,6 +56,7 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 						   rx_ch);
 	}
 	case SLIMBUS_7_TX:
+	case USB_TX:
 		return 0;
 	default:
 		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
@@ -78,6 +79,29 @@ static unsigned int sm8250_tx_cdc_dma_tx3_ch = 2;
 static unsigned int sm8250_bt_rate_rx = 8000;
 static unsigned int sm8250_bt_rate_tx = 8000;
 
+/* Settings of the USB ports, the audio HAL takes them from the USB device */
+struct sm8250_usb_cfg {
+	unsigned int rate;
+	unsigned int format;
+	unsigned int channels;
+};
+
+static const unsigned int sm8250_usb_rates[] = {
+	8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400,
+	192000, 352800, 384000
+};
+
+static const snd_pcm_format_t sm8250_usb_formats[] = {
+	SNDRV_PCM_FORMAT_S16_LE, SNDRV_PCM_FORMAT_S24_LE,
+	SNDRV_PCM_FORMAT_S24_3LE, SNDRV_PCM_FORMAT_S32_LE
+};
+
+/* Indexes of the tables above, 48 kHz and 16 bit by default */
+static struct sm8250_usb_cfg sm8250_usb_cfg[] = {
+	[SNDRV_PCM_STREAM_PLAYBACK] = { .rate = 6, .format = 0, .channels = 1 },
+	[SNDRV_PCM_STREAM_CAPTURE] = { .rate = 6, .format = 0, .channels = 0 },
+};
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -94,6 +118,16 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->min = channels->max = 1;
 		snd_mask_none(fmt);
 		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+		return 0;
+	}
+
+	if (cpu_dai->id == USB_RX || cpu_dai->id == USB_TX) {
+		const struct sm8250_usb_cfg *cfg = &sm8250_usb_cfg[cpu_dai->id == USB_TX];
+
+		rate->min = rate->max = sm8250_usb_rates[cfg->rate];
+		channels->min = channels->max = cfg->channels + 1;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, sm8250_usb_formats[cfg->format]);
 		return 0;
 	}
 
@@ -563,6 +597,66 @@ static int sm8250_bt_rate_tx_put(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static const char *const sm8250_usb_ch_text[] = {
+	"One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"
+};
+
+static const char *const sm8250_usb_fmt_text[] = {
+	"S16_LE", "S24_LE", "S24_3LE", "S32_LE"
+};
+
+static const char *const sm8250_usb_rate_text[] = {
+	"KHZ_8", "KHZ_11P025", "KHZ_16", "KHZ_22P05", "KHZ_32", "KHZ_44P1",
+	"KHZ_48", "KHZ_88P2", "KHZ_96", "KHZ_176P4", "KHZ_192", "KHZ_352P8",
+	"KHZ_384"
+};
+
+/* The register is the direction, the shift is the member of the settings */
+#define SM8250_USB_ENUM(name, dir, member, text) \
+	static const struct soc_enum name = \
+		SOC_ENUM_SINGLE(dir, offsetof(struct sm8250_usb_cfg, member) / \
+				sizeof(unsigned int), ARRAY_SIZE(text), text)
+
+SM8250_USB_ENUM(sm8250_usb_rx_rate, SNDRV_PCM_STREAM_PLAYBACK, rate,
+		sm8250_usb_rate_text);
+SM8250_USB_ENUM(sm8250_usb_rx_fmt, SNDRV_PCM_STREAM_PLAYBACK, format,
+		sm8250_usb_fmt_text);
+SM8250_USB_ENUM(sm8250_usb_rx_ch, SNDRV_PCM_STREAM_PLAYBACK, channels,
+		sm8250_usb_ch_text);
+SM8250_USB_ENUM(sm8250_usb_tx_rate, SNDRV_PCM_STREAM_CAPTURE, rate,
+		sm8250_usb_rate_text);
+SM8250_USB_ENUM(sm8250_usb_tx_fmt, SNDRV_PCM_STREAM_CAPTURE, format,
+		sm8250_usb_fmt_text);
+SM8250_USB_ENUM(sm8250_usb_tx_ch, SNDRV_PCM_STREAM_CAPTURE, channels,
+		sm8250_usb_ch_text);
+
+static unsigned int *sm8250_usb_setting(const struct soc_enum *e)
+{
+	return (unsigned int *)&sm8250_usb_cfg[e->reg] + e->shift_l;
+}
+
+static int sm8250_usb_get(struct snd_kcontrol *kcontrol,
+			  struct snd_ctl_elem_value *ucontrol)
+{
+	const struct soc_enum *e = (void *)kcontrol->private_value;
+
+	ucontrol->value.enumerated.item[0] = *sm8250_usb_setting(e);
+	return 0;
+}
+
+static int sm8250_usb_put(struct snd_kcontrol *kcontrol,
+			  struct snd_ctl_elem_value *ucontrol)
+{
+	const struct soc_enum *e = (void *)kcontrol->private_value;
+	unsigned int val = ucontrol->value.enumerated.item[0];
+
+	if (val >= e->items)
+		return -EINVAL;
+
+	*sm8250_usb_setting(e) = val;
+	return 0;
+}
+
 static const struct snd_kcontrol_new sm8250_android_controls[] = {
 	{
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
@@ -591,6 +685,18 @@ static const struct snd_kcontrol_new sm8250_android_controls[] = {
 		     sm8250_tert_fmt_get, sm8250_tert_fmt_put),
 	SOC_ENUM_EXT("TERT_MI2S_RX SampleRate", sm8250_rate_enum,
 		     sm8250_tert_rate_get, sm8250_tert_rate_put),
+	SOC_ENUM_EXT("USB_AUDIO_RX SampleRate", sm8250_usb_rx_rate,
+		     sm8250_usb_get, sm8250_usb_put),
+	SOC_ENUM_EXT("USB_AUDIO_RX Format", sm8250_usb_rx_fmt,
+		     sm8250_usb_get, sm8250_usb_put),
+	SOC_ENUM_EXT("USB_AUDIO_RX Channels", sm8250_usb_rx_ch,
+		     sm8250_usb_get, sm8250_usb_put),
+	SOC_ENUM_EXT("USB_AUDIO_TX SampleRate", sm8250_usb_tx_rate,
+		     sm8250_usb_get, sm8250_usb_put),
+	SOC_ENUM_EXT("USB_AUDIO_TX Format", sm8250_usb_tx_fmt,
+		     sm8250_usb_get, sm8250_usb_put),
+	SOC_ENUM_EXT("USB_AUDIO_TX Channels", sm8250_usb_tx_ch,
+		     sm8250_usb_get, sm8250_usb_put),
 };
 
 static int sm8250_platform_probe(struct platform_device *pdev)

@@ -43,10 +43,12 @@ struct q6usb_port_data {
 
 static const struct snd_soc_dapm_widget q6usb_dai_widgets[] = {
 	SND_SOC_DAPM_HP("USB_RX_BE", NULL),
+	SND_SOC_DAPM_MIC("USB_TX_BE", NULL),
 };
 
 static const struct snd_soc_dapm_route q6usb_dapm_routes[] = {
 	{"USB Playback", NULL, "USB_RX_BE"},
+	{"USB BE TX", NULL, "USB_TX_BE"},
 };
 
 static int q6usb_hw_params(struct snd_pcm_substream *substream,
@@ -57,8 +59,11 @@ static int q6usb_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int direction = substream->stream;
+	struct snd_pcm_hw_params packed = *params;
+	struct snd_mask *fmt = hw_param_mask(&packed, SNDRV_PCM_HW_PARAM_FORMAT);
 	struct q6afe_port *q6usb_afe;
 	struct snd_soc_usb_device *sdev;
+	unsigned int pcm_idx;
 	int ret = -EINVAL;
 
 	mutex_lock(&data->mutex);
@@ -69,19 +74,37 @@ static int q6usb_hw_params(struct snd_pcm_substream *substream,
 
 	sdev = list_last_entry(&data->devices, struct snd_soc_usb_device, list);
 
+	if (direction == SNDRV_PCM_STREAM_CAPTURE) {
+		if (!sdev->num_capture) {
+			ret = -ENODEV;
+			goto out;
+		}
+		pcm_idx = sdev->cpcm_idx[0];
+	} else {
+		pcm_idx = sdev->ppcm_idx[sdev->num_playback - 1];
+	}
+
 	ret = snd_soc_usb_find_supported_format(sdev->chip_idx, params, direction);
+	if (ret < 0 && params_format(params) == SNDRV_PCM_FORMAT_S24_LE) {
+		/* The audio DSP only gets the number of bits and packs them */
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_3LE);
+		ret = snd_soc_usb_find_supported_format(sdev->chip_idx, &packed,
+							direction);
+	}
 	if (ret < 0)
 		goto out;
 
-	q6usb_afe = q6afe_port_get_from_id(cpu_dai->dev, USB_RX);
+	q6usb_afe = q6afe_port_get_from_id(cpu_dai->dev, cpu_dai->id);
 	if (IS_ERR(q6usb_afe)) {
 		ret = PTR_ERR(q6usb_afe);
 		goto out;
 	}
 
 	/* Notify audio DSP about the devices being offloaded */
-	ret = afe_port_send_usb_dev_param(q6usb_afe, sdev->card_idx,
-					  sdev->ppcm_idx[sdev->num_playback - 1]);
+	ret = afe_port_send_usb_dev_param(q6usb_afe, sdev->card_idx, pcm_idx,
+					  direction);
+	q6afe_port_put(q6usb_afe);
 
 out:
 	mutex_unlock(&data->mutex);
@@ -101,18 +124,45 @@ static struct snd_soc_dai_driver q6usb_be_dais[] = {
 				SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_22050 |
 				SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 |
 				SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_96000 |
-				SNDRV_PCM_RATE_192000,
+				SNDRV_PCM_RATE_192000 | SNDRV_PCM_RATE_88200 |
+				SNDRV_PCM_RATE_176400 | SNDRV_PCM_RATE_352800 |
+				SNDRV_PCM_RATE_384000,
 			.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S16_BE |
 				SNDRV_PCM_FMTBIT_U16_LE | SNDRV_PCM_FMTBIT_U16_BE |
 				SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S24_BE |
-				SNDRV_PCM_FMTBIT_U24_LE | SNDRV_PCM_FMTBIT_U24_BE,
+				SNDRV_PCM_FMTBIT_U24_LE | SNDRV_PCM_FMTBIT_U24_BE |
+				SNDRV_PCM_FMTBIT_S24_3LE | SNDRV_PCM_FMTBIT_S32_LE,
 			.channels_min = 1,
-			.channels_max = 2,
-			.rate_max =     192000,
+			.channels_max = 8,
+			.rate_max =     384000,
 			.rate_min =	8000,
 		},
 		.id = USB_RX,
 		.name = "USB_RX_BE",
+		.ops = &q6usb_ops,
+	},
+	{
+		.capture = {
+			.stream_name = "USB BE TX",
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_11025 |
+				SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_22050 |
+				SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 |
+				SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_96000 |
+				SNDRV_PCM_RATE_192000 | SNDRV_PCM_RATE_88200 |
+				SNDRV_PCM_RATE_176400 | SNDRV_PCM_RATE_352800 |
+				SNDRV_PCM_RATE_384000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S16_BE |
+				SNDRV_PCM_FMTBIT_U16_LE | SNDRV_PCM_FMTBIT_U16_BE |
+				SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S24_BE |
+				SNDRV_PCM_FMTBIT_U24_LE | SNDRV_PCM_FMTBIT_U24_BE |
+				SNDRV_PCM_FMTBIT_S24_3LE | SNDRV_PCM_FMTBIT_S32_LE,
+			.channels_min = 1,
+			.channels_max = 8,
+			.rate_max =     384000,
+			.rate_min =	8000,
+		},
+		.id = USB_TX,
+		.name = "USB_TX_BE",
 		.ops = &q6usb_ops,
 	},
 };

@@ -233,6 +233,8 @@ struct q6afe_usb_cfg {
 	u32     sample_rate;
 	u16	bit_width;
 	u16	num_channels;
+	u16	endian;
+	u32	service_interval;
 };
 
 struct q6afe_port_config {
@@ -470,7 +472,8 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port, struct q6afe_tdm_cfg *cfg);
 void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 				struct q6afe_cdc_dma_cfg *cfg);
 
-int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx);
+int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx,
+				int direction);
 int q6afe_port_set_sysclk(struct q6afe_port *port, int clk_id,
 			  int clk_src, int clk_root,
 			  unsigned int freq, int dir);

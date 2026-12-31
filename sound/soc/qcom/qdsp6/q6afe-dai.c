@@ -38,6 +38,7 @@ struct q6afe_dai_data {
 	u16 afe_rx_in_bit_width;
 	u16 afe_tx_out_channels;
 	u16 afe_tx_out_bit_width;
+	u32 usb_dev_token[2];
 };
 
 static struct q6afe_dai_data *g_q6afe_dai_data;
@@ -487,6 +488,7 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 					   &dai_data->port_config[dai->id].dma_cfg);
 		break;
 	case USB_RX:
+	case USB_TX:
 		q6afe_usb_port_prepare(dai_data->port[dai->id],
 				       &dai_data->port_config[dai->id].usb_audio);
 		break;
@@ -723,6 +725,7 @@ static const struct snd_soc_dapm_route q6afe_dapm_routes[] = {
 
 	/* USB playback AFE port receives data for playback, hence use the RX port */
 	{"USB Playback", NULL, "USB_RX"},
+	{"USB_TX", NULL, "USB Capture"},
 };
 
 static int msm_dai_q6_dai_probe(struct snd_soc_dai *dai)
@@ -1069,6 +1072,7 @@ static const struct snd_soc_dapm_widget q6afe_dai_widgets[] = {
 		0, SND_SOC_NOPM, 0, 0),
 
 	SND_SOC_DAPM_AIF_IN("USB_RX", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_OUT("USB_TX", NULL, 0, SND_SOC_NOPM, 0, 0),
 };
 
 static int q6afe_dai_enc_cfg_info(struct snd_kcontrol *kcontrol,
@@ -1431,7 +1435,87 @@ static int q6afe_tws_mode_put(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static int q6afe_usb_token_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	ucontrol->value.integer.value[0] = dai_data->usb_dev_token[mc->reg == USB_TX];
+	return 0;
+}
+
+/* Only stored for the audio HAL, the q6usb driver knows the device itself */
+static int q6afe_usb_token_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	dai_data->usb_dev_token[mc->reg == USB_TX] = ucontrol->value.integer.value[0];
+	return 0;
+}
+
+static int q6afe_usb_endian_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	ucontrol->value.integer.value[0] = dai_data->port_config[mc->reg].usb_audio.endian;
+	return 0;
+}
+
+static int q6afe_usb_endian_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	dai_data->port_config[mc->reg].usb_audio.endian =
+		!!ucontrol->value.integer.value[0];
+	return 0;
+}
+
+static int q6afe_usb_interval_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	ucontrol->value.integer.value[0] =
+		dai_data->port_config[mc->reg].usb_audio.service_interval;
+	return 0;
+}
+
+static int q6afe_usb_interval_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
+	struct snd_soc_component *comp = snd_soc_kcontrol_component(kcontrol);
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(comp->dev);
+
+	dai_data->port_config[mc->reg].usb_audio.service_interval =
+		ucontrol->value.integer.value[0];
+	return 0;
+}
+
 static const struct snd_kcontrol_new q6afe_a2dp_controls[] = {
+	SOC_SINGLE_EXT("USB_AUDIO_RX dev_token", USB_RX, 0, INT_MAX, 0,
+		       q6afe_usb_token_get, q6afe_usb_token_put),
+	SOC_SINGLE_EXT("USB_AUDIO_TX dev_token", USB_TX, 0, INT_MAX, 0,
+		       q6afe_usb_token_get, q6afe_usb_token_put),
+	SOC_SINGLE_EXT("USB_AUDIO_RX endian", USB_RX, 0, 1, 0,
+		       q6afe_usb_endian_get, q6afe_usb_endian_put),
+	SOC_SINGLE_EXT("USB_AUDIO_TX endian", USB_TX, 0, 1, 0,
+		       q6afe_usb_endian_get, q6afe_usb_endian_put),
+	SOC_SINGLE_EXT("USB_AUDIO_RX service_interval", USB_RX, 0, INT_MAX, 0,
+		       q6afe_usb_interval_get, q6afe_usb_interval_put),
 	{
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "SLIM_7_RX Encoder Config",

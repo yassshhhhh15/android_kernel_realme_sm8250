@@ -828,6 +828,41 @@
 		};
 	};
 
+	usb-playback-dai-link {
+		link-name = "USB Playback";
+		cpu {
+			sound-dai = <&q6afedai USB_RX>;
+		};
+		codec {
+			sound-dai = <&q6usbdai USB_RX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	usb-capture-dai-link {
+		link-name = "USB Capture";
+		cpu {
+			sound-dai = <&q6afedai USB_TX>;
+		};
+		codec {
+			sound-dai = <&q6usbdai USB_TX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+};
+
+&q6afe {
+	q6usbdai: usbd {
+		compatible = "qcom,q6usb";
+		iommus = <&apps_smmu 0x180f 0x0>;
+		#sound-dai-cells = <1>;
+		qcom,usb-audio-intr-idx = /bits/ 16 <2>;
+	};
 };
 
 &cdsp {
@@ -1413,6 +1448,8 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+	/* The audio DSP uses the last one */
+	num-hc-interrupters = /bits/ 16 <3>;
 };
 
 &usb_1_dwc3_hs_out {

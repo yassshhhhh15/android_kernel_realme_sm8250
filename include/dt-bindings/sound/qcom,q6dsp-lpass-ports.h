@@ -152,6 +152,7 @@
 #define LPI_MI2S_TX_4		146
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
+#define USB_TX			149
 /* Keep RX even / TX odd to match q6slim_set_channel_map() parity convention */
 #define SLIMBUS_7_RX		150
 #define SLIMBUS_7_TX		151
