@@ -830,6 +830,42 @@ static struct kobj_attribute oplus_attr_seed = __ATTR(seed, 0664, seed_show, see
 OPLUS_DISP_U32_ATTR(aod_light_mode_set, oplus_aod_light_mode);
 OPLUS_DISP_U32_ATTR(shutdownflag, oplus_shutdownflag);
 
+/* Set by the vendor framework if the panel disturbs the radio */
+static unsigned int oplus_osc_clock;
+
+static int oplus_display_set_osc_clock(unsigned int khz)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	int ret;
+
+	if (!desc || !desc->set_osc_clock)
+		return 0;
+	ret = desc->set_osc_clock(READ_ONCE(g_panel_priv), khz);
+	if (!ret)
+		WRITE_ONCE(oplus_osc_clock, khz);
+	return ret;
+}
+
+static ssize_t dynamic_osc_clock_show(struct kobject *kobj, struct kobj_attribute *attr,
+				      char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_osc_clock));
+}
+
+static ssize_t dynamic_osc_clock_store(struct kobject *kobj, struct kobj_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned int khz;
+	int ret;
+
+	if (kstrtouint(buf, 10, &khz))
+		return -EINVAL;
+	ret = oplus_display_set_osc_clock(khz);
+	return ret ? ret : count;
+}
+static struct kobj_attribute oplus_attr_dynamic_osc_clock =
+	__ATTR(dynamic_osc_clock, 0664, dynamic_osc_clock_show, dynamic_osc_clock_store);
+
 static struct attribute *oplus_disp_attrs[] = {
 	&oplus_attr_power_status.attr, &oplus_attr_hbm.attr,
 	&oplus_attr_dimlayer_hbm.attr, &oplus_attr_notify_fppress.attr,
@@ -837,7 +873,7 @@ static struct attribute *oplus_disp_attrs[] = {
 	&oplus_attr_dimlayer_bl_en.attr, &oplus_attr_max_brightness.attr,
 	&oplus_attr_seed.attr, &oplus_attr_aod_light_mode_set.attr,
 	&oplus_attr_panel_pwr.attr, &oplus_attr_esd_status.attr,
-	&oplus_attr_shutdownflag.attr, NULL,
+	&oplus_attr_shutdownflag.attr, &oplus_attr_dynamic_osc_clock.attr, NULL,
 };
 
 struct oplus_panel_info_uapi {
@@ -946,6 +982,12 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		WRITE_ONCE(oplus_dimlayer_bl_en, val); return 0;
 	case 0x22:
 		val = READ_ONCE(oplus_dimlayer_bl_en);
+		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x27:
+		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
+		return oplus_display_set_osc_clock(val);
+	case 0x28:
+		val = READ_ONCE(oplus_osc_clock);
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
 	case 0x29:
 		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;

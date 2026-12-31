@@ -51,6 +51,7 @@ struct samsung_ams662zs01 {
 	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
+	u32 osc_khz;		/* 0 is the default of the panel */
 	u16 last_bl;
 	int vrefresh;
 };
@@ -488,6 +489,46 @@ static int ams662zs01_ofp_set_seed(void *priv, u32 mode)
 	return ret;
 }
 
+/* Stock qcom,mdss-dsi-osc-clk-mode{0,1}-command, for a bit clock of 830 MHz */
+static int ams662zs01_write_osc_locked(struct samsung_ams662zs01 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x2a, 0xc5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc5, 0x0d, 0x10, 0x80, 0x45);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x2e, 0xc5);
+	if (ctx->osc_khz == 182300)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc5, 0x70, 0x74);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc5, 0x6f, 0x39);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
+
+	return dsi_ctx.accum_err;
+}
+
+static int ams662zs01_ofp_set_osc_clock(void *priv, u32 khz)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	int ret = 0;
+
+	if (khz != 180300 && khz != 182300)
+		return -EINVAL;
+
+	mutex_lock(&ctx->lock);
+	ctx->osc_khz = khz;
+	/* Otherwise it is set when the display turns on */
+	if (ctx->prepared) {
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = ams662zs01_write_osc_locked(ctx);
+	}
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
 static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.version = "AMS662ZS01",
 	.manufacture = "samsung1024",
@@ -509,6 +550,7 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.set_brightness = ams662zs01_ofp_set_brightness,
 	.set_refresh_rate = ams662zs01_ofp_set_refresh_rate,
 	.set_seed = ams662zs01_ofp_set_seed,
+	.set_osc_clock = ams662zs01_ofp_set_osc_clock,
 };
 
 static inline struct samsung_ams662zs01 *to_samsung_ams662zs01(struct drm_panel *panel)
@@ -666,6 +708,8 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	/* The vendor HAL may never set mode 0, which is the default */
 	ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
+	if (ctx->osc_khz)
+		ams662zs01_write_osc_locked(ctx);
 
 	/* The display can also turn on for the always-on display */
 	if (ams662zs01_wants_aod(ctx))
