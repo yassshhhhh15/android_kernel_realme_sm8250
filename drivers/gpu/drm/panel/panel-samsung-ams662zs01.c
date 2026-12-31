@@ -46,6 +46,8 @@ struct samsung_ams662zs01 {
 	bool prepared;
 	bool hbm_active;	/* full brightness for the fingerprint sensor */
 	bool global_hbm;	/* last_bl is above the normal levels */
+	bool aod;		/* low power mode of the always-on display */
+	struct notifier_block ofp_nb;
 	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
@@ -145,11 +147,39 @@ static void ams662zs01_write_hbm(struct samsung_ams662zs01 *ctx,
 		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
 }
 
+/* Stock qcom,mdss-dsi-aod-high-mode-command (50 nit) and nolp-command */
+static void ams662zs01_write_aod(struct mipi_dsi_multi_context *dsi_ctx, bool enable)
+{
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	if (enable) {
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x01);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x24);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbb, 0x1d);
+	} else {
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x20);
+	}
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
+static bool aod_low_power = true;
+module_param(aod_low_power, bool, 0644);
+MODULE_PARM_DESC(aod_low_power, "Use the low power mode of the panel in the always-on display");
+
+/* The composer has set LP1 or LP2, OFF is also not zero */
+static bool ams662zs01_wants_aod(struct samsung_ams662zs01 *ctx)
+{
+	struct drm_connector *connector = READ_ONCE(ctx->connector);
+	u32 lp = connector && connector->state ? connector->state->sde_lp : 0;
+
+	return READ_ONCE(aod_low_power) && (lp == 1 || lp == 2);
+}
+
 static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, bool enable)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u16 level = enable ? AMS662ZS01_MAX : ctx->last_bl;
-	bool global_hbm = ctx->last_bl > AMS662ZS01_NORMAL_MAX;
+	bool global_hbm = !ctx->aod && ctx->last_bl > AMS662ZS01_NORMAL_MAX;
 
 	if (!ctx->prepared)
 		return -ENODEV;
@@ -157,6 +187,9 @@ static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, boo
 		return 0;
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	/* The high brightness mode does not work from the low power mode */
+	if (enable && ctx->aod)
+		ams662zs01_write_aod(&dsi_ctx, false);
 	/* Only the level changes if the mode is also on for the brightness */
 	if (enable ? ctx->global_hbm : global_hbm)
 		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51, level >> 8, level & 0xff);
@@ -166,6 +199,8 @@ static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, boo
 	if (!enable) {
 		ctx->global_hbm = global_hbm;
 		WRITE_ONCE(ctx->hbm_active, false);
+		if (ctx->aod)
+			ams662zs01_write_aod(&dsi_ctx, true);
 	} else if (!dsi_ctx.accum_err) {
 		WRITE_ONCE(ctx->hbm_active, true);
 	}
@@ -180,7 +215,8 @@ static int ams662zs01_set_level_locked(struct samsung_ams662zs01 *ctx, u16 level
 	int ret;
 
 	WRITE_ONCE(ctx->last_bl, level);
-	if (!ctx->prepared || ctx->hbm_active)
+	/* The low power mode has its own brightness */
+	if (!ctx->prepared || ctx->hbm_active || ctx->aod)
 		return 0;
 
 	if (global_hbm != ctx->global_hbm) {
@@ -193,6 +229,45 @@ static int ams662zs01_set_level_locked(struct samsung_ams662zs01 *ctx, u16 level
 
 	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, level);
 	return ret < 0 ? ret : 0;
+}
+
+static int ams662zs01_set_aod_locked(struct samsung_ams662zs01 *ctx, bool enable)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	if (!ctx->prepared || ctx->aod == enable)
+		return 0;
+
+	/* With the fingerprint light on, its end sets the mode */
+	if (!ctx->hbm_active) {
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ams662zs01_write_aod(&dsi_ctx, enable);
+		if (dsi_ctx.accum_err)
+			return dsi_ctx.accum_err;
+		/* Both commands also turn the high brightness mode off */
+		ctx->global_hbm = false;
+	}
+	ctx->aod = enable;
+
+	return enable ? 0 : ams662zs01_set_level_locked(ctx, ctx->last_bl);
+}
+
+static int ams662zs01_ofp_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct samsung_ams662zs01 *ctx = container_of(nb, struct samsung_ams662zs01, ofp_nb);
+	int ret;
+
+	if (event != SM8250_OFP_AOD_ON && event != SM8250_OFP_AOD_OFF)
+		return NOTIFY_OK;
+
+	mutex_lock(&ctx->lock);
+	ret = ams662zs01_set_aod_locked(ctx, event == SM8250_OFP_AOD_ON &&
+					ams662zs01_wants_aod(ctx));
+	mutex_unlock(&ctx->lock);
+	if (ret)
+		dev_warn(&ctx->dsi->dev, "failed to set the AOD mode: %d\n", ret);
+
+	return NOTIFY_OK;
 }
 
 static struct drm_connector *ams662zs01_ofp_get_connector(void *priv)
@@ -579,6 +654,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	ctx->prepared = true;
 	ctx->hbm_active = false;
 	ctx->global_hbm = false;
+	ctx->aod = false;
 
 	if (panel->backlight) {
 		u16 br = backlight_get_brightness(panel->backlight);
@@ -590,6 +666,10 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	/* The vendor HAL may never set mode 0, which is the default */
 	ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
+
+	/* The display can also turn on for the always-on display */
+	if (ams662zs01_wants_aod(ctx))
+		ams662zs01_set_aod_locked(ctx, true);
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
@@ -610,6 +690,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	ctx->prepared = false;
 	ctx->hbm_active = false;
 	ctx->global_hbm = false;
+	ctx->aod = false;
 
 	ret = samsung_ams662zs01_off(ctx);
 	if (ret < 0)
@@ -837,6 +918,9 @@ static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	}
 
+	ctx->ofp_nb.notifier_call = ams662zs01_ofp_notify;
+	sm8250_ofp_register_client(&ctx->ofp_nb);
+
 	return 0;
 }
 
@@ -845,6 +929,7 @@ static void samsung_ams662zs01_remove(struct mipi_dsi_device *dsi)
 	struct samsung_ams662zs01 *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
 
+	sm8250_ofp_unregister_client(&ctx->ofp_nb);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "Failed to detach AMS662ZS01 from DSI host: %d\n", ret);
