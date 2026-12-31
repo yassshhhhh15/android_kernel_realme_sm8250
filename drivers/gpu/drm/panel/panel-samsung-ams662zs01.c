@@ -30,6 +30,10 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
+/* The levels above need the high brightness mode, like the fingerprint sensor */
+#define AMS662ZS01_NORMAL_MAX	2047
+#define AMS662ZS01_MAX		4095
+
 struct samsung_ams662zs01 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -40,7 +44,8 @@ struct samsung_ams662zs01 {
 	struct regulator_bulk_data supplies[3];
 	struct mutex lock;
 	bool prepared;
-	bool hbm_active;
+	bool hbm_active;	/* full brightness for the fingerprint sensor */
+	bool global_hbm;	/* last_bl is above the normal levels */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
 	u16 last_bl;
@@ -104,11 +109,41 @@ static void ams662zs01_write_rate(struct mipi_dsi_multi_context *dsi_ctx, int vr
 		mipi_dsi_msleep(dsi_ctx, 17);
 }
 
+/* Stock qcom,mdss-dsi-hbm-{enter,exit}-switch-command, then the level */
+static void ams662zs01_write_hbm(struct samsung_ams662zs01 *ctx,
+				 struct mipi_dsi_multi_context *dsi_ctx,
+				 bool enable, u16 level)
+{
+	unsigned int delay_us = ams662zs01_hbm_delay_us(ctx);
+
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+	if (enable) {
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x51, 0x07, 0xff);
+		if (!dsi_ctx->accum_err && delay_us)
+			usleep_range(delay_us, delay_us + 50);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x02, 0x90);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x90, 0x1c);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0xe0);
+		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
+	} else {
+		/* Stock writes 0x7ff first and restores the level afterwards */
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x20);
+		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
+		if (!dsi_ctx->accum_err && delay_us)
+			usleep_range(delay_us, delay_us + 50);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02, 0x01);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x02, 0x90);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x90, 0x18);
+	}
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+}
+
 static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, bool enable)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-	unsigned int delay_us;
-	u16 restore_bl;
+	u16 level = enable ? AMS662ZS01_MAX : ctx->last_bl;
+	bool global_hbm = ctx->last_bl > AMS662ZS01_NORMAL_MAX;
 
 	if (!ctx->prepared)
 		return -ENODEV;
@@ -116,42 +151,42 @@ static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, boo
 		return 0;
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	if (enable) {
-		/* Stock qcom,mdss-dsi-hbm-on-command */
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x07, 0xff);
-		delay_us = ams662zs01_hbm_delay_us(ctx);
-		if (!dsi_ctx.accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0x02, 0x00);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x90);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x1c);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x0f, 0xff);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-		if (!dsi_ctx.accum_err)
-			WRITE_ONCE(ctx->hbm_active, true);
-	} else {
-		/*
-		 * Stock qcom,mdss-dsi-hbm-off-command, except that it writes
-		 * the user's level where stock writes 0x7ff and restores the
-		 * level afterwards.
-		 */
-		restore_bl = READ_ONCE(ctx->last_bl);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
-		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51,
-						 restore_bl >> 8, restore_bl & 0xff);
-		delay_us = ams662zs01_hbm_delay_us(ctx);
-		if (!dsi_ctx.accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0x02, 0x01);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0x90);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x18);
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	/* Only the level changes if the mode is also on for the brightness */
+	if (enable ? ctx->global_hbm : global_hbm)
+		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51, level >> 8, level & 0xff);
+	else
+		ams662zs01_write_hbm(ctx, &dsi_ctx, enable, level);
+
+	if (!enable) {
+		ctx->global_hbm = global_hbm;
 		WRITE_ONCE(ctx->hbm_active, false);
+	} else if (!dsi_ctx.accum_err) {
+		WRITE_ONCE(ctx->hbm_active, true);
 	}
+
 	return dsi_ctx.accum_err;
+}
+
+static int ams662zs01_set_level_locked(struct samsung_ams662zs01 *ctx, u16 level)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	bool global_hbm = level > AMS662ZS01_NORMAL_MAX;
+	int ret;
+
+	WRITE_ONCE(ctx->last_bl, level);
+	if (!ctx->prepared || ctx->hbm_active)
+		return 0;
+
+	if (global_hbm != ctx->global_hbm) {
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ams662zs01_write_hbm(ctx, &dsi_ctx, global_hbm, level);
+		if (!dsi_ctx.accum_err)
+			ctx->global_hbm = global_hbm;
+		return dsi_ctx.accum_err;
+	}
+
+	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, level);
+	return ret < 0 ? ret : 0;
 }
 
 static struct drm_connector *ams662zs01_ofp_get_connector(void *priv)
@@ -205,16 +240,14 @@ static u32 ams662zs01_ofp_get_brightness(void *priv)
 static int ams662zs01_ofp_set_brightness(void *priv, u32 val)
 {
 	struct samsung_ams662zs01 *ctx = priv;
-	int ret = 0;
+	int ret;
 
 	if (!ctx)
 		return -ENODEV;
 	mutex_lock(&ctx->lock);
-	WRITE_ONCE(ctx->last_bl, (u16)val);
-	if (ctx->prepared && !ctx->hbm_active)
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, (u16)val);
+	ret = ams662zs01_set_level_locked(ctx, min_t(u32, val, AMS662ZS01_MAX));
 	mutex_unlock(&ctx->lock);
-	return ret < 0 ? ret : 0;
+	return ret;
 }
 
 static int ams662zs01_ofp_set_refresh_rate(void *priv, int vrefresh)
@@ -376,7 +409,7 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.version = "AMS662ZS01",
 	.manufacture = "samsung1024",
 	.panel_name = "oplus21623samsung_ams662zs01_1080_2400_cmd",
-	.max_brightness = 2047,
+	.max_brightness = AMS662ZS01_MAX,
 	.bpp = 8,
 	.dsc_enabled = 1,
 	.fps = 120,
@@ -534,13 +567,14 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	ctx->prepared = true;
 	ctx->hbm_active = false;
+	ctx->global_hbm = false;
 
 	if (panel->backlight) {
 		u16 br = backlight_get_brightness(panel->backlight);
 
 		ctx->last_bl = br;
 		if (br > 0)
-			mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, br);
+			ams662zs01_set_level_locked(ctx, br);
 	}
 
 	/* The vendor HAL may never set mode 0, which is the default */
@@ -564,6 +598,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->hbm_active = false;
+	ctx->global_hbm = false;
 
 	ret = samsung_ams662zs01_off(ctx);
 	if (ret < 0)
@@ -653,18 +688,13 @@ static int samsung_ams662zs01_bl_update_status(struct backlight_device *bl)
 {
 	struct samsung_ams662zs01 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
-	int ret = 0;
+	int ret;
 
 	mutex_lock(&ctx->lock);
-	WRITE_ONCE(ctx->last_bl, brightness);
-	if (ctx->prepared && !ctx->hbm_active) {
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
-		if (ret > 0)
-			ret = 0;
-	}
+	ret = ams662zs01_set_level_locked(ctx, brightness);
 	mutex_unlock(&ctx->lock);
 
-	return ret < 0 ? ret : 0;
+	return ret;
 }
 
 static const struct backlight_ops samsung_ams662zs01_bl_ops = {
@@ -678,7 +708,7 @@ samsung_ams662zs01_create_backlight(struct samsung_ams662zs01 *ctx)
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
 		.brightness = 1024,
-		.max_brightness = 2047,
+		.max_brightness = AMS662ZS01_MAX,
 	};
 
 	return devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
