@@ -348,6 +348,7 @@ void folio_add_lru(struct folio *);
 void folio_add_lru_vma(struct folio *, struct vm_area_struct *);
 void mark_page_accessed(struct page *);
 void folio_mark_accessed(struct folio *);
+void oplus_mglru_activate_folio(struct folio *folio);
 
 static inline bool folio_may_be_lru_cached(struct folio *folio)
 {

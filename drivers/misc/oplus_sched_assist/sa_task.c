@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/cred.h>
+#include <linux/export.h>
 #include <linux/oplus_sa_eas.h>
 #include <linux/oplus_sched_assist.h>
 #include <linux/sched/task.h>
@@ -33,6 +34,7 @@ enum {
 static_assert(ARRAY_SIZE(((struct task_struct *)0)->android_oem_data1) > SA_EXEC_ID);
 
 int global_sched_assist_enabled = 1;
+EXPORT_SYMBOL_GPL(global_sched_assist_enabled);
 static int (*hmbird_update_ux_state_cb)(struct task_struct *p, int ux_state);
 
 void hmbird_update_ux_state_cb_init(
@@ -56,6 +58,26 @@ int oplus_sa_get_ux_state(struct task_struct *task)
 		return 0;
 	return (int)state;
 }
+EXPORT_SYMBOL_GPL(oplus_sa_get_ux_state);
+
+/* Return only the system-trusted low 32 bits; ignore app-writable high bits. */
+unsigned long oplus_sa_get_im_flag(struct task_struct *task)
+{
+	u64 *data;
+	u64 exec_id;
+	u64 state;
+
+	if (!task)
+		return 0;
+	data = task->android_oem_data1;
+	/* Pair with smp_store_release() in sa_task_lock() on exec reset. */
+	exec_id = smp_load_acquire(&data[SA_EXEC_ID]);
+	state = READ_ONCE(data[SA_IM_STATE]);
+	if (exec_id != READ_ONCE(task->self_exec_id))
+		return 0;
+	return lower_32_bits(state);
+}
+EXPORT_SYMBOL_GPL(oplus_sa_get_im_flag);
 
 /* The caller holds a task reference. Never carry either mask across exec. */
 static int sa_task_lock(struct task_struct *task)
@@ -75,7 +97,7 @@ static int sa_task_lock(struct task_struct *task)
 		return -ESRCH;
 	}
 	if (data[SA_EXEC_ID] != task->self_exec_id) {
-		data[SA_IM_STATE] = 0;
+		WRITE_ONCE(data[SA_IM_STATE], 0);
 		WRITE_ONCE(data[SA_UX_STATE], 0);
 		/* Publish both cleared masks before the new exec ID. */
 		smp_store_release(&data[SA_EXEC_ID], task->self_exec_id);
@@ -132,7 +154,7 @@ int sa_task_im(struct task_struct *task, bool app, bool write, u32 flag, u64 *re
 	if (write) {
 		ret = sa_im_update(state, app, flag, &state);
 		if (!ret)
-			data[SA_IM_STATE] = state;
+			WRITE_ONCE(data[SA_IM_STATE], state);
 	}
 	sa_task_unlock(task);
 	if (!ret)

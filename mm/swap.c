@@ -413,6 +413,22 @@ static void __lru_cache_activate_folio(struct folio *folio)
 	local_unlock(&cpu_fbatches.lock);
 }
 
+/*
+ * Activate a faulted folio whether it is already on an LRU list or still
+ * staged in the local per-CPU lru_add folio_batch.
+ */
+void oplus_mglru_activate_folio(struct folio *folio)
+{
+	if (folio_test_active(folio) || folio_test_unevictable(folio))
+		return;
+
+	if (folio_test_lru(folio))
+		folio_activate(folio);
+	else
+		__lru_cache_activate_folio(folio);
+}
+EXPORT_SYMBOL_GPL(oplus_mglru_activate_folio);
+
 #ifdef CONFIG_LRU_GEN
 
 static void lru_gen_inc_refs(struct folio *folio)

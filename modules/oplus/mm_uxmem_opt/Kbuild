@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS UX page-pool memory allocation optimization module for SM8250 6.18.
+
+ccflags-y += -I$(srctree)
+
+obj-m += oplus_bsp_uxmem_opt.o
+oplus_bsp_uxmem_opt-y := uxmem_opt.o

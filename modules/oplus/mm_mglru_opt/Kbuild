@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# OPLUS MGLRU page-fault folio activation optimization module for SM8250 6.18.
+
+obj-m += oplus_bsp_mglru_opt.o
+oplus_bsp_mglru_opt-y := mglru_opt.o
