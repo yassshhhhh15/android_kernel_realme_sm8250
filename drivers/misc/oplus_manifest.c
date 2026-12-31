@@ -2,15 +2,19 @@
 /*
  * OPLUS VINTF manifest procfs symlinks for ColorOS / OxygenOS ODM images.
  */
+#include <linux/build_bug.h>
 #include <linux/ctype.h>
+#include <linux/err.h>
 #include <linux/export.h>
 #include <linux/init.h>
+#include <linux/kstrtox.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/oplus_devinfo.h>
 #include <linux/printk.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/soc/qcom/smem.h>
 #include <linux/string.h>
 
 /* Qualcomm SMEM / DT /memory ddr_device_type values */
@@ -18,6 +22,34 @@
 #define OPLUS_DDR_TYPE_LPDDR4X	7
 #define OPLUS_DDR_TYPE_LPDDR5	8
 #define OPLUS_DDR_TYPE_LPDDR5X	9
+
+/* Project data that the bootloader leaves in SMEM */
+#define OPLUS_SMEM_PROJECT	135
+#define OPLUS_OCDT_VERSION_1_0	1
+
+struct oplus_project_info {
+	u32 version;
+	/* Board */
+	u32 project;
+	u32 dtsi;
+	u32 audio;
+	u32 feature[10];
+	/* Boot mode, RF type and PCB */
+	u32 boot_mode;
+	u32 rf;
+	u32 pcb;
+	u8 ocp[6];
+	u8 operator;
+	u8 reserved[15];
+	/* Engineering build */
+	u32 eng_version;
+	u32 confidential;
+};
+static_assert(sizeof(struct oplus_project_info) == 100);
+
+static struct proc_dir_entry *oplus_version_dir;
+static struct oplus_project_info oplus_project;
+static bool oplus_cdt_integrity;
 
 static DEFINE_MUTEX(oplus_devinfo_lock);
 static struct proc_dir_entry *oplus_devinfo_dir;
@@ -126,6 +158,122 @@ out:
 	return ret;
 }
 
+static int __init oplus_cdt_setup(char *str)
+{
+	oplus_cdt_integrity = str[0] == '1';
+	return 1;
+}
+__setup("cdt_integrity=", oplus_cdt_setup);
+
+static int oplus_prj_name_show(struct seq_file *s, void *data)
+{
+	/* Newer projects have hexadecimal numbers */
+	seq_printf(s, oplus_project.project > 0x20000 ? "%X" : "%u", oplus_project.project);
+	return 0;
+}
+
+static int oplus_u32_show(struct seq_file *s, void *data)
+{
+	seq_printf(s, "%u", *(u32 *)s->private);
+	return 0;
+}
+
+static int oplus_operator_show(struct seq_file *s, void *data)
+{
+	seq_printf(s, "%u", oplus_project.operator);
+	return 0;
+}
+
+static int oplus_cdt_show(struct seq_file *s, void *data)
+{
+	seq_printf(s, "%d", oplus_cdt_integrity);
+	return 0;
+}
+
+static int oplus_ocp_show(struct seq_file *s, void *data)
+{
+	const u8 *ocp = oplus_project.ocp;
+
+	seq_printf(s, "ocp: %d 0x%x %d 0x%x %c %c",
+		   ocp[0], ocp[1], ocp[2], ocp[3], ocp[4], ocp[5]);
+	return 0;
+}
+
+static int oplus_feature_show(struct seq_file *s, void *data)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(oplus_project.feature); i++)
+		seq_printf(s, "%s%d", i ? "," : "", oplus_project.feature[i]);
+	seq_putc(s, '\n');
+	return 0;
+}
+
+static int oplus_serial_show(struct seq_file *s, void *data)
+{
+	static const char key[] = "androidboot.serialno=";
+	const char *arg = strstr(saved_command_line, key);
+	unsigned int serial = U32_MAX;
+	char buf[17] = {};
+
+	if (arg) {
+		arg += sizeof(key) - 1;
+		strscpy(buf, arg, min(sizeof(buf), strcspn(arg, " ") + 1));
+		if (kstrtouint(buf, 16, &serial))
+			serial = U32_MAX;
+	}
+
+	seq_printf(s, "0x%x", serial);
+	return 0;
+}
+
+static int __init oplus_project_init(void)
+{
+	const struct oplus_project_info *info;
+	struct proc_dir_entry *dir = oplus_version_dir;
+	size_t size;
+
+	if (!dir)
+		return 0;
+
+	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, OPLUS_SMEM_PROJECT, &size);
+	if (IS_ERR(info)) {
+		pr_warn("oplus_manifest: no project data in SMEM (%ld)\n", PTR_ERR(info));
+		return 0;
+	}
+	if (size < sizeof(*info)) {
+		pr_warn("oplus_manifest: project data has only %zu bytes\n", size);
+		return 0;
+	}
+	oplus_project = *info;
+
+	proc_create_single("prjName", 0444, dir, oplus_prj_name_show);
+	proc_create_single_data("pcbVersion", 0444, dir, oplus_u32_show, &oplus_project.pcb);
+	proc_create_single_data("oplusBootmode", 0444, dir, oplus_u32_show,
+				&oplus_project.boot_mode);
+	/* The field has another meaning in the older format */
+	if (oplus_project.version == OPLUS_OCDT_VERSION_1_0) {
+		proc_create_single_data("RFType", 0444, dir, oplus_u32_show, &oplus_project.rf);
+	} else {
+		proc_create_single_data("modemType", 0444, dir, oplus_u32_show,
+					&oplus_project.rf);
+		proc_create_single("operatorName", 0444, dir, oplus_operator_show);
+	}
+	proc_create_single("ocp", 0444, dir, oplus_ocp_show);
+	proc_create_single("serialID", 0444, dir, oplus_serial_show);
+	proc_create_single_data("engVersion", 0444, dir, oplus_u32_show,
+				&oplus_project.eng_version);
+	proc_create_single_data("isConfidential", 0444, dir, oplus_u32_show,
+				&oplus_project.confidential);
+	proc_create_single("cdt", 0444, dir, oplus_cdt_show);
+	proc_create_single("feature", 0444, dir, oplus_feature_show);
+
+	pr_info("oplus_manifest: project %u, PCB %u, RF %u\n",
+		oplus_project.project, oplus_project.pcb, oplus_project.rf);
+	return 0;
+}
+late_initcall(oplus_project_init);
+
 static int __init oplus_manifest_init(void)
 {
 	static const char * const manifest[] = {
@@ -166,6 +314,8 @@ static int __init oplus_manifest_init(void)
 		proc_remove(network);
 		goto remove_version;
 	}
+
+	oplus_version_dir = version;
 
 	pr_info("oplus_manifest: project=%u manifest links ready (%s)\n",
 		project, mode ? "dsds" : "ssss");
