@@ -119,6 +119,7 @@ struct oplus_display_panel_desc {
 	u32 dc_sync_level;
 	u32 dc_pcc_max;
 	u32 dc_pcc_min;
+	u32 osc_khz;	/* default of set_osc_clock() */
 	bool sync_hbm_with_commit;
 	bool hbm_exit_wait_vblank;
 	bool hbm_exit_level_last;	/* set_hbm() ends with the level */

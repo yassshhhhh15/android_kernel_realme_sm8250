@@ -51,7 +51,7 @@ struct samsung_ams662zs01 {
 	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
 	u32 seed_mode;
-	u32 osc_khz;		/* 0 is the default of the panel */
+	u32 osc_khz;
 	u16 last_bl;
 	int vrefresh;
 };
@@ -544,6 +544,8 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.dc_sync_level = 711,
 	.dc_pcc_max = 32760,
 	.dc_pcc_min = 21600,
+	/* Stock oplus,mdss-dsi-osc-clk-mode0-rate */
+	.osc_khz = 180300,
 	.sync_hbm_with_commit = true,
 	.hbm_exit_wait_vblank = true,
 	.hbm_exit_level_last = true,
@@ -713,8 +715,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	/* The vendor HAL may never set mode 0, which is the default */
 	ams662zs01_write_seed_locked(ctx, ctx->seed_mode, false);
-	if (ctx->osc_khz)
-		ams662zs01_write_osc_locked(ctx);
+	ams662zs01_write_osc_locked(ctx);
 
 	/* The display can also turn on for the always-on display */
 	if (ams662zs01_wants_aod(ctx))
@@ -923,6 +924,7 @@ static int samsung_ams662zs01_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	ctx->last_bl = 1024;
+	ctx->osc_khz = ams662zs01_oplus_desc.osc_khz;
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&ams662zs01_oplus_desc, ctx);

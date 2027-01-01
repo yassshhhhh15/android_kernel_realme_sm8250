@@ -1165,6 +1165,7 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	WRITE_ONCE(g_panel_priv, priv);
 	WRITE_ONCE(g_panel_desc, desc);
 	WRITE_ONCE(oplus_current_fps, desc ? desc->fps : 120);
+	WRITE_ONCE(oplus_osc_clock, desc ? desc->osc_khz : 0);
 
 	oplus_display_create_devinfo_lcd();
 
