@@ -484,6 +484,9 @@
 };
 
 &i2c5 {
+	qcom,noise-rjct-scl = <3>;
+	qcom,noise-rjct-sda = <3>;
+
 	/* One of DA9313, SD77313, MAX77932 or MAX77938, the driver finds out. */
 	charge_pump-divider@68 {
 		compatible = "oplus,charge_pump-divider";

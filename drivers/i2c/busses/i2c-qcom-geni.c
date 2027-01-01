@@ -18,6 +18,7 @@
 #include <linux/spinlock.h>
 #include <linux/units.h>
 
+#define SE_I2C_NOISE_CANCEL_CTL		0x234
 #define SE_I2C_TX_TRANS_LEN		0x26c
 #define SE_I2C_RX_TRANS_LEN		0x270
 #define SE_I2C_SCL_COUNTERS		0x278
@@ -97,6 +98,8 @@ struct geni_i2c_dev {
 	u32 clk_freq_out;
 	const struct geni_i2c_clk_fld *clk_fld;
 	u32 clk_idx;
+	u32 noise_rjct_scl;
+	u32 noise_rjct_sda;
 	int suspended;
 	void *dma_buf;
 	size_t xfer_len;
@@ -230,6 +233,10 @@ static void qcom_geni_i2c_conf(struct geni_i2c_dev *gi2c)
 	val |= itr->t_low_cnt << LOW_COUNTER_SHFT;
 	val |= itr->t_cycle_cnt;
 	writel_relaxed(val, gi2c->se.base + SE_I2C_SCL_COUNTERS);
+
+	if (gi2c->noise_rjct_scl || gi2c->noise_rjct_sda)
+		writel_relaxed(gi2c->noise_rjct_scl << 1 | gi2c->noise_rjct_sda << 3,
+			       gi2c->se.base + SE_I2C_NOISE_CANCEL_CTL);
 }
 
 static void geni_i2c_err_misc(struct geni_i2c_dev *gi2c)
@@ -856,6 +863,12 @@ static int geni_i2c_probe(struct platform_device *pdev)
 		dev_info(dev, "Bus frequency not specified, default to 100kHz.\n");
 		gi2c->clk_freq_out = I2C_MAX_STANDARD_MODE_FREQ;
 	}
+
+	/* Optional, length of the glitches to ignore, 0 to 3 */
+	device_property_read_u32(dev, "qcom,noise-rjct-scl", &gi2c->noise_rjct_scl);
+	device_property_read_u32(dev, "qcom,noise-rjct-sda", &gi2c->noise_rjct_sda);
+	gi2c->noise_rjct_scl = min(gi2c->noise_rjct_scl, 3U);
+	gi2c->noise_rjct_sda = min(gi2c->noise_rjct_sda, 3U);
 
 	if (has_acpi_companion(dev))
 		ACPI_COMPANION_SET(&gi2c->adap.dev, ACPI_COMPANION(dev));
