@@ -356,7 +356,16 @@ static ssize_t nfc_read(struct file *filp, char __user *buf,
 
 			if (nqx_irq_line_high(nqx_dev))
 				break;
+			if (!gpiod_get_value_cansleep(nqx_dev->en_gpiod)) {
+				ret = -EIO;
+				goto err;
+			}
 		}
+	}
+
+	if (!gpiod_get_value_cansleep(nqx_dev->en_gpiod)) {
+		ret = -EIO;
+		goto err;
 	}
 
 	tmp = nqx_dev->kbuf;
@@ -404,9 +413,8 @@ static ssize_t nfc_write(struct file *filp, const char __user *buf,
 {
 	struct nqx_dev *nqx_dev = filp->private_data;
 	char *tmp;
-	char wakeup_cmd[1] = { 0 };
 	int ret = 0;
-	int retrycount = 0;
+	int retrycount;
 
 	if (!nqx_dev)
 		return -ENODEV;
@@ -417,14 +425,26 @@ static ssize_t nfc_write(struct file *filp, const char __user *buf,
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
 
-	while (++retrycount < 6) {
-		ret = i2c_master_send(nqx_dev->client, wakeup_cmd, 1);
-		if (ret >= 0)
+	/*
+	 * Wait briefly if NFCC IRQ is asserted to avoid colliding with a
+	 * concurrent incoming NCI packet on the I2C bus.
+	 */
+	for (retrycount = 0; retrycount < 5; retrycount++) {
+		if (!nqx_irq_line_high(nqx_dev))
 			break;
-		usleep_range(5000, 5100);
+		usleep_range(3000, 3100);
 	}
 
-	ret = i2c_master_send(nqx_dev->client, tmp, count);
+	for (retrycount = 0; retrycount < MAX_RETRY_COUNT; retrycount++) {
+		ret = i2c_master_send(nqx_dev->client, tmp, count);
+		if (ret == (int)count)
+			break;
+		if (ret < 0)
+			usleep_range(3000, 3100);
+		else
+			break;
+	}
+
 	if (ret != (int)count) {
 		dev_err(&nqx_dev->client->dev, "%s: failed to write %d\n",
 			__func__, ret);
@@ -601,8 +621,15 @@ static int nfc_ioctl_power_states(struct file *filp, unsigned long arg)
 			usleep_range(20000, 20100);
 		}
 	} else if (arg == NFC_ENABLE) {
+		if (!gpiod_get_value_cansleep(nqx_dev->en_gpiod)) {
+			gpiod_set_value_cansleep(nqx_dev->en_gpiod, 1);
+			usleep_range(20000, 20100);
+		}
+		nqx_clock_select(nqx_dev);
+		nqx_dev->nfc_ven_enabled = true;
 		nqx_dev->nfc_enabled = true;
 	} else if (arg == NFC_DISABLE) {
+		nqx_clock_deselect(nqx_dev);
 		nqx_dev->nfc_enabled = false;
 	} else {
 		r = -ENOIOCTLCMD;
@@ -710,9 +737,10 @@ static int nfcc_hw_check(struct i2c_client *client, struct nqx_dev *nqx_dev)
 			 retry, ret);
 	}
 
-	if (nqx_dev->firm_gpiod)
+	if (nqx_dev->firm_gpiod) {
 		gpiod_set_value_cansleep(nqx_dev->firm_gpiod, 0);
-	gpiod_set_value_cansleep(nqx_dev->en_gpiod, 0);
+		usleep_range(20000, 20100);
+	}
 	nqx_clock_deselect(nqx_dev);
 	kfree(rsp);
 	kfree(cmd);
@@ -827,6 +855,19 @@ static int nqx_probe(struct i2c_client *client)
 	r = nfcc_hw_check(client, nqx_dev);
 	if (r)
 		dev_warn(dev, "nfcc_hw_check returned %d (keeping /dev/nq-nci active)\n", r);
+
+	/*
+	 * SN100T keeps VEN asserted after probe (1 -> 0 -> 1 reset pulse) so
+	 * eSE remains powered and NXP HAL's NFC_ENABLE (which does not toggle
+	 * VEN) communicates with an active controller.
+	 */
+	gpiod_set_value_cansleep(nqx_dev->en_gpiod, 1);
+	usleep_range(20000, 20100);
+	gpiod_set_value_cansleep(nqx_dev->en_gpiod, 0);
+	usleep_range(20000, 20100);
+	gpiod_set_value_cansleep(nqx_dev->en_gpiod, 1);
+	usleep_range(20000, 20100);
+	nqx_dev->nfc_ven_enabled = true;
 
 	nqx_dev->nqx_info.info.chip_type = NFCC_SN100_B;
 
