@@ -23,6 +23,7 @@
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_connector.h>
@@ -50,7 +51,10 @@ static unsigned int oplus_pcc_red = 32768;
 static bool oplus_pcc_updated;
 static DECLARE_WAIT_QUEUE_HEAD(oplus_pcc_wait);
 static unsigned int oplus_hbm_max;
+/* Request of user space, which also counts after the display was off */
 static unsigned int oplus_dimlayer_hbm;
+static bool oplus_aod_hold;	/* the finger has just left in the AOD */
+static unsigned int oplus_last_brightness;	/* not zero */
 static unsigned int oplus_panel_alpha;
 static unsigned int oplus_dimlayer_bl_en;
 static unsigned int oplus_closebl_flag;
@@ -121,6 +125,20 @@ static bool oplus_is_hbm_active(void)
 	return desc->is_hbm_active(priv);
 }
 
+/*
+ * The always-on display only uses the light while the finger is on the sensor,
+ * and until the display is on if that wakes it up. Without a brightness the dim
+ * layer would be black, so do not turn the light on then.
+ */
+static bool oplus_wants_dimlayer(void)
+{
+	if (!READ_ONCE(oplus_dimlayer_hbm))
+		return false;
+	if (oplus_display_in_aod())
+		return READ_ONCE(oplus_aod_hold);
+	return oplus_get_brightness() || oplus_is_hbm_active();
+}
+
 static unsigned int oplus_bl_to_alpha(unsigned int brightness)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
@@ -157,7 +175,7 @@ static unsigned int oplus_get_real_brightness(void)
 {
 	if (oplus_display_dc_active())
 		return READ_ONCE(oplus_dc_real_bl);
-	return oplus_get_brightness();
+	return oplus_get_brightness() ?: READ_ONCE(oplus_last_brightness);
 }
 
 static unsigned int oplus_get_dim_alpha(void)
@@ -505,7 +523,7 @@ static int oplus_apply_ofp_state_locked(bool commit_planes)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
-	bool want_dim = (READ_ONCE(oplus_dimlayer_hbm) != 0) || READ_ONCE(oplus_fp_pressed);
+	bool want_dim = oplus_wants_dimlayer() || READ_ONCE(oplus_fp_pressed);
 	bool want_hbm = want_dim || (READ_ONCE(oplus_hbm_mode) != 0);
 	bool cur_dim = READ_ONCE(oplus_fod_dim_active);
 	bool cur_hbm = oplus_is_hbm_active();
@@ -631,6 +649,28 @@ static int oplus_apply_ofp_state_locked(bool commit_planes)
 	return ret;
 }
 
+static void oplus_ofp_update_work(struct work_struct *work)
+{
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	WRITE_ONCE(oplus_aod_hold, false);
+	oplus_apply_ofp_state_locked(false);
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+}
+static DECLARE_DELAYED_WORK(oplus_ofp_work, oplus_ofp_update_work);
+
+/* May be called from a commit, so the light has to wait for the work */
+void oplus_display_brightness_changed(u32 old, u32 level)
+{
+	if (level)
+		WRITE_ONCE(oplus_last_brightness, level);
+	if (!old && level && READ_ONCE(oplus_dimlayer_hbm))
+		mod_delayed_work(system_wq, &oplus_ofp_work, 0);
+}
+EXPORT_SYMBOL_GPL(oplus_display_brightness_changed);
+
+/* Time for the display to turn on after the finger has left in the AOD */
+#define OPLUS_AOD_HOLD_MS	400
+
 static void oplus_ofp_set_dimlayer_hbm(unsigned int val)
 {
 	val = !!val;
@@ -690,6 +730,11 @@ static void oplus_ofp_set_fp_press(bool pressed)
 		{
 			unsigned long flags;
 
+			if (oplus_display_in_aod() && oplus_is_hbm_active()) {
+				WRITE_ONCE(oplus_aod_hold, true);
+				mod_delayed_work(system_wq, &oplus_ofp_work,
+						 msecs_to_jiffies(OPLUS_AOD_HOLD_MS));
+			}
 			spin_lock_irqsave(&oplus_fod_state_lock, flags);
 			WRITE_ONCE(oplus_fp_pressed, false);
 			spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
@@ -699,6 +744,36 @@ static void oplus_ofp_set_fp_press(bool pressed)
 	mutex_unlock(&oplus_ofp_ctrl_lock);
 }
 
+static struct notifier_block oplus_ofp_aod_off_nb;
+
+/*
+ * Runs after the commit, so it can make a new one. At the end of the always-on
+ * display the light has to come first, which also ends the low power mode of the
+ * panel. Otherwise the normal brightness is visible in between.
+ */
+static int oplus_ofp_aod_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	if (event != (nb == &oplus_ofp_aod_off_nb ? SM8250_OFP_AOD_OFF : SM8250_OFP_AOD_ON))
+		return NOTIFY_OK;
+
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	oplus_apply_ofp_state_locked(false);
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+
+	return NOTIFY_OK;
+}
+
+/* Before and after the panel driver */
+static struct notifier_block oplus_ofp_aod_off_nb = {
+	.notifier_call = oplus_ofp_aod_notify,
+	.priority = 1,
+};
+
+static struct notifier_block oplus_ofp_aod_on_nb = {
+	.notifier_call = oplus_ofp_aod_notify,
+	.priority = -1,
+};
+
 void oplus_display_set_power_status(int status)
 {
 	unsigned long flags;
@@ -707,8 +782,8 @@ void oplus_display_set_power_status(int status)
 	spin_lock_irqsave(&oplus_fod_state_lock, flags);
 	oplus_kernel_power_status = status;
 	if (status == OPLUS_DISPLAY_POWER_OFF) {
-		WRITE_ONCE(oplus_dimlayer_hbm, 0);
 		WRITE_ONCE(oplus_fp_pressed, false);
+		WRITE_ONCE(oplus_aod_hold, false);
 		WRITE_ONCE(oplus_fod_dim_active, false);
 		WRITE_ONCE(oplus_fod_want_hbm, false);
 		WRITE_ONCE(oplus_fod_dim_applied, false);
@@ -724,6 +799,11 @@ void oplus_display_set_power_status(int status)
 		mutex_unlock(&oplus_disp_lock);
 		sm8250_ofp_notify(SM8250_OFP_SCR_OFF);
 		return;
+	}
+	/* Called from a commit, whose frame then has the dim layer */
+	if (status == OPLUS_DISPLAY_POWER_ON && oplus_wants_dimlayer()) {
+		WRITE_ONCE(oplus_fod_dim_active, true);
+		WRITE_ONCE(oplus_fod_want_hbm, true);
 	}
 	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 	mutex_unlock(&oplus_disp_lock);
@@ -1194,10 +1274,13 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	}
 
 	if (!oplus_disp_misc_registered) {
-		if (!misc_register(&oplus_disp_miscdev))
+		if (!misc_register(&oplus_disp_miscdev)) {
 			oplus_disp_misc_registered = true;
-		else
+			sm8250_ofp_register_client(&oplus_ofp_aod_off_nb);
+			sm8250_ofp_register_client(&oplus_ofp_aod_on_nb);
+		} else {
 			pr_err("oplus_ofp: failed to register /dev/oplus_display\n");
+		}
 	}
 	mutex_unlock(&oplus_disp_lock);
 	return 0;

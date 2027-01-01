@@ -987,13 +987,16 @@ static int samsung_ams662zs01_bl_update_status(struct backlight_device *bl)
 {
 	struct samsung_ams662zs01 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	u16 old;
 	int ret;
 
 	oplus_display_wait_dc(READ_ONCE(ctx->last_bl), brightness);
 
 	mutex_lock(&ctx->lock);
+	old = ctx->last_bl;
 	ret = ams662zs01_set_level_locked(ctx, brightness);
 	mutex_unlock(&ctx->lock);
+	oplus_display_brightness_changed(old, brightness);
 
 	return ret;
 }

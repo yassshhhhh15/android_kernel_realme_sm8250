@@ -193,6 +193,7 @@ void oplus_display_pcc_update(u32 red);
 void oplus_display_wait_dc(u32 old, u32 level);
 bool oplus_display_dc_active(void);
 bool oplus_display_in_aod(void);
+void oplus_display_brightness_changed(u32 old, u32 level);
 void oplus_display_set_boot_splash_height(u16 height);
 u16 oplus_display_get_boot_splash_height(void);
 #else
@@ -203,6 +204,7 @@ static inline void oplus_display_pcc_update(u32 red) {}
 static inline void oplus_display_wait_dc(u32 old, u32 level) {}
 static inline bool oplus_display_dc_active(void) { return false; }
 static inline bool oplus_display_in_aod(void) { return false; }
+static inline void oplus_display_brightness_changed(u32 old, u32 level) {}
 static inline void oplus_display_set_power_status(int status) {}
 static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 					  u32 *dim_alpha)
