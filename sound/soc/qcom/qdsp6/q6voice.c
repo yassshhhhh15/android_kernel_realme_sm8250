@@ -16,6 +16,7 @@
 #include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/apr.h>
 #include <linux/workqueue.h>
@@ -104,6 +105,7 @@ struct q6voice_session {
 	u32 rx_vol_step;
 	u16 rx_vol_ramp;
 	struct mutex lock;
+	struct wakeup_source *ws;
 };
 
 struct q6voice_mhi_state {
@@ -610,6 +612,8 @@ static void q6voice_stop_locked(struct q6voice_session *s)
 {
 	u16 src = (u16)s->id;
 
+	__pm_relax(s->ws);
+
 	if (!s->started && !s->mvm_handle && !s->cvs_handle &&
 	    !s->cvp_handle && !s->mhi_voted)
 		return;
@@ -662,6 +666,12 @@ static int q6voice_start_locked(struct q6voice_session *s)
 		pr_err("q6voice: invalid AFE port rx=%d tx=%d\n", rx_port, tx_port);
 		return -EINVAL;
 	}
+
+	/*
+	 * The vote for the modem link makes every system suspend fail, but only
+	 * after the codecs were stopped. Do not let the system try.
+	 */
+	__pm_stay_awake(s->ws);
 
 	ret = q6voice_mhi_vote_start(s);
 	if (ret)
@@ -939,6 +949,8 @@ static const struct snd_kcontrol_new rx_cdc_dma_rx_0_voice_mixer[] =
 	Q6VOICE_RX_MIXER_CONTROLS(RX_CODEC_DMA_RX_0);
 static const struct snd_kcontrol_new slim_7_rx_voice_mixer[] =
 	Q6VOICE_RX_MIXER_CONTROLS(SLIMBUS_7_RX);
+static const struct snd_kcontrol_new usb_rx_voice_mixer[] =
+	Q6VOICE_RX_MIXER_CONTROLS(USB_RX);
 
 static const struct snd_kcontrol_new mmode1_tx_voice_mixer[] = {
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_3_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(TX_CODEC_DMA_TX_3, Q6VOICE_PATH_MMODE1), 1, 0,
@@ -946,6 +958,8 @@ static const struct snd_kcontrol_new mmode1_tx_voice_mixer[] = {
 	SOC_SINGLE_EXT("TX_CDC_DMA_TX_4_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(TX_CODEC_DMA_TX_3, Q6VOICE_PATH_MMODE1), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 	SOC_SINGLE_EXT("SLIM_7_TX_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(SLIMBUS_7_TX, Q6VOICE_PATH_MMODE1), 1, 0,
+		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
+	SOC_SINGLE_EXT("USB_AUDIO_TX_MMode1", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(USB_TX, Q6VOICE_PATH_MMODE1), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 };
 
@@ -956,6 +970,8 @@ static const struct snd_kcontrol_new mmode2_tx_voice_mixer[] = {
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 	SOC_SINGLE_EXT("SLIM_7_TX_MMode2", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(SLIMBUS_7_TX, Q6VOICE_PATH_MMODE2), 1, 0,
 		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
+	SOC_SINGLE_EXT("USB_AUDIO_TX_MMode2", SND_SOC_NOPM, Q6VOICE_MIXER_VAL(USB_TX, Q6VOICE_PATH_MMODE2), 1, 0,
+		       q6voice_tx_mixer_get, q6voice_tx_mixer_put),
 };
 
 static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
@@ -965,6 +981,8 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
 			   rx_cdc_dma_rx_0_voice_mixer, ARRAY_SIZE(rx_cdc_dma_rx_0_voice_mixer)),
 	SND_SOC_DAPM_MIXER("SLIM_7_RX_Voice Mixer", SND_SOC_NOPM, 0, 0,
 			   slim_7_rx_voice_mixer, ARRAY_SIZE(slim_7_rx_voice_mixer)),
+	SND_SOC_DAPM_MIXER("USB_AUDIO_RX_Voice Mixer", SND_SOC_NOPM, 0, 0,
+			   usb_rx_voice_mixer, ARRAY_SIZE(usb_rx_voice_mixer)),
 	SND_SOC_DAPM_MIXER("VoiceMMode1_Tx Mixer", SND_SOC_NOPM, 0, 0,
 			   mmode1_tx_voice_mixer, ARRAY_SIZE(mmode1_tx_voice_mixer)),
 	SND_SOC_DAPM_MIXER("VoiceMMode2_Tx Mixer", SND_SOC_NOPM, 0, 0,
@@ -985,15 +1003,21 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
 	{"SLIM_7_RX_Voice Mixer", "VoiceMMode2", "VoiceMMode2 Playback"},
 	{"SLIMBUS_7_RX", NULL, "SLIM_7_RX_Voice Mixer"},
 
+	{"USB_AUDIO_RX_Voice Mixer", "VoiceMMode1", "VoiceMMode1 Playback"},
+	{"USB_AUDIO_RX_Voice Mixer", "VoiceMMode2", "VoiceMMode2 Playback"},
+	{"USB_RX", NULL, "USB_AUDIO_RX_Voice Mixer"},
+
 	/* TX routes: BE -> Voice Tx Mixer -> FE */
 	{"VoiceMMode1_Tx Mixer", "TX_CDC_DMA_TX_3_MMode1", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode1_Tx Mixer", "TX_CDC_DMA_TX_4_MMode1", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode1_Tx Mixer", "SLIM_7_TX_MMode1", "SLIMBUS_7_TX"},
+	{"VoiceMMode1_Tx Mixer", "USB_AUDIO_TX_MMode1", "USB_TX"},
 	{"VoiceMMode1 Capture", NULL, "VoiceMMode1_Tx Mixer"},
 
 	{"VoiceMMode2_Tx Mixer", "TX_CDC_DMA_TX_3_MMode2", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode2_Tx Mixer", "TX_CDC_DMA_TX_4_MMode2", "TX_CODEC_DMA_TX_3"},
 	{"VoiceMMode2_Tx Mixer", "SLIM_7_TX_MMode2", "SLIMBUS_7_TX"},
+	{"VoiceMMode2_Tx Mixer", "USB_AUDIO_TX_MMode2", "USB_TX"},
 	{"VoiceMMode2 Capture", NULL, "VoiceMMode2_Tx Mixer"},
 };
 
@@ -1179,12 +1203,26 @@ static const struct snd_soc_component_driver q6voice_dai_component = {
 	.num_dapm_routes = ARRAY_SIZE(q6voice_dapm_routes),
 };
 
+static void q6voice_unregister_ws(void *data)
+{
+	struct q6voice_session *s = data;
+
+	wakeup_source_unregister(s->ws);
+	s->ws = NULL;
+}
+
 static int q6voice_dai_probe(struct platform_device *pdev)
 {
-	int i;
+	int i, ret;
 
-	for (i = 0; i < Q6VOICE_PATH_COUNT; i++)
+	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
 		mutex_init(&g_sessions[i].lock);
+		g_sessions[i].ws = wakeup_source_register(NULL, "q6voice");
+		ret = devm_add_action_or_reset(&pdev->dev, q6voice_unregister_ws,
+					       &g_sessions[i]);
+		if (ret)
+			return ret;
+	}
 
 	return devm_snd_soc_register_component(&pdev->dev, &q6voice_dai_component,
 					       q6voice_dais, ARRAY_SIZE(q6voice_dais));
