@@ -61,6 +61,7 @@ struct samsung_ams662zs01 {
 	int esd_resets;
 	int seed_written;	/* color mode the panel has now, -1 if unknown */
 	bool splash_on;		/* still shows the picture of the bootloader */
+	bool keep_level;	/* do not send the level of the bootloader again */
 	u32 seed_mode;
 	u32 osc_khz;
 	u16 last_bl;
@@ -816,16 +817,60 @@ static int samsung_ams662zs01_off(struct samsung_ams662zs01 *ams662zs01)
 	return ctx.accum_err;
 }
 
+/*
+ * The bootloader has set up the panel, and it still shows the picture. Right
+ * after the DSI host has started, the panel does not always answer.
+ */
+#define AMS662ZS01_READ_TRIES	10
+
+static bool samsung_ams662zs01_is_on(struct samsung_ams662zs01 *ctx)
+{
+	const u8 on = BIT(4) | BIT(2);	/* out of sleep mode, display on */
+	u8 mode = 0;
+	int ret, i;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	for (i = 1; i <= AMS662ZS01_READ_TRIES; i++) {
+		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
+		if (!ret)
+			break;
+		usleep_range(2000, 2100);
+	}
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	dev_info(&ctx->dsi->dev, "power mode after the bootloader: %#x (%d), try %d\n",
+		 mode, ret, i);
+
+	return !ret && (mode & on) == on;
+}
+
+/* Keep the brightness of the bootloader until user space sets a level */
+static void samsung_ams662zs01_keep_level(struct samsung_ams662zs01 *ctx,
+					  struct backlight_device *bl)
+{
+	u16 level = 0;
+	int ret;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_get_display_brightness_large(ctx->dsi, &level);
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	dev_info(&ctx->dsi->dev, "level after the bootloader: %u (%d)\n", level, ret);
+
+	if (bl && !ret && level && level <= AMS662ZS01_NORMAL_MAX)
+		bl->props.brightness = level;
+	ctx->keep_level = true;
+}
+
 static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 {
 	struct samsung_ams662zs01 *ctx = to_samsung_ams662zs01(panel);
 	struct device *dev = &ctx->dsi->dev;
+	bool splash = ctx->splash_on;
 	int ret;
 
 	mutex_lock(&ctx->lock);
 
 	/* The supplies are already on for the picture of the bootloader */
-	if (ctx->splash_on)
+	if (splash)
 		ret = 0;
 	else
 		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
@@ -837,6 +882,25 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	}
 	if (ctx->vout_gpio)
 		gpiod_set_value_cansleep(ctx->vout_gpio, 1);
+
+	/*
+	 * A reset turns the display off for a moment. If the panel is still on, do
+	 * not send anything, like the 4.19 vendor driver.
+	 */
+	if (splash && samsung_ams662zs01_is_on(ctx)) {
+		ctx->prepared = true;
+		ctx->vrefresh = 120;
+		ctx->hbm_active = false;
+		ctx->global_hbm = false;
+		ctx->aod = false;
+		ctx->seed_written = -1;
+		samsung_ams662zs01_keep_level(ctx, panel->backlight);
+		if (panel->backlight)
+			ctx->last_bl = backlight_get_brightness(panel->backlight);
+		WRITE_ONCE(ctx->display_on, true);
+		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
+		goto unlock;
+	}
 
 	samsung_ams662zs01_reset(ctx);
 
@@ -851,6 +915,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	ctx->prepared = true;
 	WRITE_ONCE(ctx->display_on, false);
+	ctx->keep_level = false;
 	mod_delayed_work(system_wq, &ctx->on_work,
 			 msecs_to_jiffies(AMS662ZS01_ON_TIMEOUT_MS));
 	ctx->hbm_active = false;
@@ -875,6 +940,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	else
 		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
 
+unlock:
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
 	ft3658u_panel_notify(true);
@@ -988,13 +1054,16 @@ static int samsung_ams662zs01_bl_update_status(struct backlight_device *bl)
 	struct samsung_ams662zs01 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
 	u16 old;
-	int ret;
+	int ret = 0;
 
 	oplus_display_wait_dc(READ_ONCE(ctx->last_bl), brightness);
 
 	mutex_lock(&ctx->lock);
 	old = ctx->last_bl;
-	ret = ams662zs01_set_level_locked(ctx, brightness);
+	/* The first call only enables the backlight, which is already on */
+	if (!ctx->keep_level || brightness != old)
+		ret = ams662zs01_set_level_locked(ctx, brightness);
+	ctx->keep_level = false;
 	mutex_unlock(&ctx->lock);
 	oplus_display_brightness_changed(old, brightness);
 
