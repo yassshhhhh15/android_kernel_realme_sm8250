@@ -88,6 +88,7 @@ int wcd938x_sdw_hw_params(struct wcd938x_sdw_priv *wcd,
 {
 	struct sdw_port_config port_config[WCD938X_MAX_SWR_PORTS];
 	unsigned long ch_mask;
+	bool has_ports = false;
 	int i, j;
 
 	wcd->sconfig.ch_count = 1;
@@ -103,6 +104,38 @@ int wcd938x_sdw_hw_params(struct wcd938x_sdw_priv *wcd,
 
 		port_config[wcd->active_ports] = wcd->port_config[i];
 		wcd->active_ports++;
+		has_ports = true;
+	}
+
+	/*
+	 * Userspace that does not know the "ADCx Switch" / "DMICx Switch"
+	 * controls (e.g. the vendor audio HAL, which expects the codec driver
+	 * to connect capture ports itself) never populates wcd->port_config.
+	 * Starting the SoundWire TX stream with no source port enabled only
+	 * yields silence, so fall back to the analog ADC capture ports when
+	 * nothing was selected explicitly.
+	 */
+	if (wcd->is_tx && !has_ports) {
+		for (i = WCD938X_ADC1; i <= WCD938X_ADC4; i++) {
+			const struct wcd_sdw_ch_info *ch = &wcd->ch_info[i];
+			int port = -1;
+
+			for (j = 0; j < wcd->active_ports; j++) {
+				if (port_config[j].num == ch->port_num) {
+					port = j;
+					break;
+				}
+			}
+
+			if (port < 0) {
+				port = wcd->active_ports++;
+				port_config[port].num = ch->port_num;
+				port_config[port].ch_mask = 0;
+			}
+
+			port_config[port].ch_mask |= ch->ch_mask;
+			wcd->sconfig.ch_count++;
+		}
 	}
 
 	wcd->sconfig.bps = 1;
