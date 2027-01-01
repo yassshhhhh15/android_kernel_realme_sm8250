@@ -92,7 +92,7 @@ static ssize_t core_info_read(struct file *file, char __user *buf,
 		"register_size: %u\n", fw_info.register_size);
 	cur += write_str(cur, end - cur, "irq: %u\n", fw_info.irq);
 	cur += write_str(cur, end - cur,
-		"ddr_type: %d\n", 0x7);
+		"ddr_type: %d\n", msm_vidc_get_ddrtype());
 
 err_fw_info:
 	for (i = SYS_MSG_START; i < SYS_MSG_END; i++) {

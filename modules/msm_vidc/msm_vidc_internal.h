@@ -646,4 +646,5 @@ void msm_vidc_ssr_handler(struct work_struct *work);
  */
 int msm_vidc_destroy(struct msm_vidc_inst *inst);
 void *vidc_get_drv_data(struct device *dev);
+int msm_vidc_get_ddrtype(void);
 #endif

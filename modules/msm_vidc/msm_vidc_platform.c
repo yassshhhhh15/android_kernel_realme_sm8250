@@ -2143,12 +2143,17 @@ static int msm_vidc_read_efuse(
 }
 
 
-static int vidc_of_fdt_get_ddrtype(void)
+/*
+ * Match the memory node the same way qcom_ubwc_config_get_data() does
+ * (by device_type, so "memory@80000000" is found as well); the vidc UBWC
+ * highest_bank_bit must agree with the GPU/DPU UBWC decoder config.
+ */
+int msm_vidc_get_ddrtype(void)
 {
 	struct device_node *mem;
 	u32 ddr_type = DDR_TYPE_LPDDR5;
 
-	mem = of_find_node_by_path("/memory");
+	mem = of_find_node_by_type(NULL, "memory");
 	if (!mem)
 		return -ENOENT;
 	if (of_property_read_u32(mem, "ddr_device_type", &ddr_type)) {
@@ -2190,7 +2195,7 @@ void *vidc_get_drv_data(struct device *dev)
 {
 	struct msm_vidc_platform_data *driver_data = NULL;
 	const struct of_device_id *match;
-	uint32_t ddr_type = DDR_TYPE_LPDDR5;
+	int ddr_type = DDR_TYPE_LPDDR5;
 	int rc = 0;
 
 	if (!IS_ENABLED(CONFIG_OF) || !dev->of_node) {
@@ -2229,7 +2234,7 @@ void *vidc_get_drv_data(struct device *dev)
 			driver_data->codec_caps_count = ARRAY_SIZE(lito_capabilities_v1);
 		}
 	} else if (!strcmp(match->compatible, "qcom,kona-vidc")) {
-		ddr_type = vidc_of_fdt_get_ddrtype();
+		ddr_type = msm_vidc_get_ddrtype();
 		if (ddr_type == -ENOENT)
 			d_vpr_e("Failed to get ddr type, use LPDDR5\n");
 
@@ -2242,7 +2247,7 @@ void *vidc_get_drv_data(struct device *dev)
 			ddr_type, driver_data->ubwc_config ?
 			driver_data->ubwc_config->highest_bank_bit : -1);
 	} else if (!strcmp(match->compatible, "qcom,qcs8250-vidc")) {
-		ddr_type = vidc_of_fdt_get_ddrtype();
+		ddr_type = msm_vidc_get_ddrtype();
 		if (ddr_type == -ENOENT)
 			d_vpr_e("Failed to get ddr type, use LPDDR5\n");
 
