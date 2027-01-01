@@ -883,6 +883,21 @@ static const char * const hw_platform[] = {
 	[HW_PLATFORM_IDP] = "IDP",
 };
 
+static const char * const qrd_hw_platform_subtype[] = {
+	[0] = "QRD",
+	[1] = "SKUAA",
+	[2] = "SKUF",
+	[3] = "SKUAB",
+	[5] = "SKUG",
+};
+
+static const char * const hw_platform_subtype[] = {
+	[0] = "Unknown",
+	[1] = "charm",
+	[2] = "strange",
+	[3] = "strange_2a",
+};
+
 static ssize_t hw_platform_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
@@ -905,8 +920,78 @@ static ssize_t hw_platform_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(hw_platform);
 
+static ssize_t platform_version_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	const struct socinfo *info;
+	size_t size;
+
+	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
+	if (IS_ERR(info))
+		return PTR_ERR(info);
+	if (size < offsetofend(struct socinfo, plat_ver) ||
+	    le32_to_cpu(info->ver) < SOCINFO_VERSION(0, 4))
+		return -ENODATA;
+
+	return sysfs_emit(buf, "%u\n", le32_to_cpu(info->plat_ver));
+}
+static DEVICE_ATTR_RO(platform_version);
+
+static ssize_t platform_subtype_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	const struct socinfo *info;
+	const char *name = "Invalid";
+	size_t size;
+	u32 plat, subtype;
+
+	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
+	if (IS_ERR(info))
+		return PTR_ERR(info);
+	if (size < offsetofend(struct socinfo, hw_plat_subtype) ||
+	    le32_to_cpu(info->ver) < SOCINFO_VERSION(0, 6))
+		return -ENODATA;
+
+	plat = le32_to_cpu(info->hw_plat);
+	subtype = le32_to_cpu(info->hw_plat_subtype);
+	if (plat == HW_PLATFORM_QRD) {
+		if (subtype < ARRAY_SIZE(qrd_hw_platform_subtype) &&
+		    qrd_hw_platform_subtype[subtype])
+			name = qrd_hw_platform_subtype[subtype];
+		else
+			name = "INVALID";
+	} else if (subtype < ARRAY_SIZE(hw_platform_subtype) &&
+		   hw_platform_subtype[subtype]) {
+		name = hw_platform_subtype[subtype];
+	}
+
+	return sysfs_emit(buf, "%s\n", name);
+}
+static DEVICE_ATTR_RO(platform_subtype);
+
+static ssize_t platform_subtype_id_show(struct device *dev,
+					struct device_attribute *attr,
+					char *buf)
+{
+	const struct socinfo *info;
+	size_t size;
+
+	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
+	if (IS_ERR(info))
+		return PTR_ERR(info);
+	if (size < offsetofend(struct socinfo, hw_plat_subtype) ||
+	    le32_to_cpu(info->ver) < SOCINFO_VERSION(0, 6))
+		return -ENODATA;
+
+	return sysfs_emit(buf, "%u\n", le32_to_cpu(info->hw_plat_subtype));
+}
+static DEVICE_ATTR_RO(platform_subtype_id);
+
 static struct attribute *sm8250_socinfo_attrs[] = {
 	&dev_attr_hw_platform.attr,
+	&dev_attr_platform_version.attr,
+	&dev_attr_platform_subtype.attr,
+	&dev_attr_platform_subtype_id.attr,
 	NULL,
 };
 
