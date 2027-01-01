@@ -220,6 +220,13 @@ void oplus_chg_kick_monitor_now(void)
 	mod_delayed_work(system_freezable_wq, &oplus_monitor_work, msecs_to_jiffies(100));
 }
 
+void oplus_chg_kick_monitor_immediate(void)
+{
+	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
+		return;
+	mod_delayed_work(system_freezable_wq, &oplus_monitor_work, 0);
+}
+
 void oplus_chg_sync_bms_state(void)
 {
 	int vbus_mv = 0;
@@ -319,6 +326,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	int target_vfloat = OPLUS_VFLOAT_NORMAL_MV;
 	int target_fcc = OPLUS_FCC_NORMAL_5V_MA;
 	int target_icl = OPLUS_ICL_SDP_MA;
+	int pd_icl_ma = 0;
 	bool allow_chg = true;
 	bool is_hv_pd = false;
 	int notify = 0;
@@ -458,6 +466,14 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		if (!notify && oplus_chg_enabled() &&
 		    (g_oplus_chg.plc_bypass_active || g_oplus_chg.limit_cutoff))
 			target_icl = oplus_bypass_icl(t, target_icl);
+	}
+
+	/* Respect the live TCPM PD contract during ordinary PD charging. */
+	if (t->usb_type == POWER_SUPPLY_TYPE_USB_PD &&
+	    oplus_psy_bridge_get_tcpm_pd_icl_ma(&pd_icl_ma)) {
+		int cap = pd_icl_ma > 0 ? pd_icl_ma : OPLUS_ICL_SDP_MA;
+
+		target_icl = min(target_icl, cap);
 	}
 
 	oplus_mp2650_set_vfloat_mv(target_vfloat);
@@ -1003,9 +1019,36 @@ static struct attribute *oplus_battery_attrs[] = {
 ATTRIBUTE_GROUPS(oplus_battery);
 
 /* ---------------- /sys/class/oplus_chg/usb ---------------- */
+static bool oplus_live_online(bool *ac_online)
+{
+	bool usb_on, pc_on;
+	int psy_type;
+	bool hold = READ_ONCE(g_oplus_chg.sv_transition_keep);
+
+	if (READ_ONCE(g_oplus_chg.otg_active)) {
+		if (ac_online)
+			*ac_online = false;
+		return false;
+	}
+
+	if (!oplus_psy_bridge_get_online_state(&usb_on, &pc_on, &psy_type)) {
+		usb_on = READ_ONCE(g_oplus_chg.telem.usb_online);
+		pc_on = READ_ONCE(g_oplus_chg.telem.pc_port_online);
+		psy_type = READ_ONCE(g_oplus_chg.telem.usb_type);
+	}
+
+	if (ac_online)
+		*ac_online = hold ||
+			     (usb_on && !pc_on &&
+			      psy_type != POWER_SUPPLY_TYPE_USB);
+	return hold || usb_on || pc_on;
+}
+
 static ssize_t fast_chg_type_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
+	if (!oplus_live_online(NULL))
+		return sysfs_emit(buf, "%d\n", OPLUS_CHG_SUBTYPE_DEFAULT);
 	return sysfs_emit(buf, "%d\n", g_oplus_chg.fast_chg_type);
 }
 static DEVICE_ATTR_RO(fast_chg_type);
@@ -1013,10 +1056,7 @@ static DEVICE_ATTR_RO(fast_chg_type);
 static ssize_t online_show(struct device *dev,
 			   struct device_attribute *attr, char *buf)
 {
-	int on = (g_oplus_chg.telem.usb_online || g_oplus_chg.telem.pc_port_online ||
-		  g_oplus_chg.sv_transition_keep) ? 1 : 0;
-
-	return sysfs_emit(buf, "%d\n", on && !g_oplus_chg.otg_active);
+	return sysfs_emit(buf, "%d\n", oplus_live_online(NULL) ? 1 : 0);
 }
 static DEVICE_ATTR_RO(online);
 
@@ -1105,10 +1145,10 @@ ATTRIBUTE_GROUPS(oplus_usb);
 static ssize_t ac_online_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
-	int on = (g_oplus_chg.sv_transition_keep ||
-		  (g_oplus_chg.telem.usb_online && !g_oplus_chg.telem.pc_port_online &&
-		   g_oplus_chg.telem.usb_type != POWER_SUPPLY_TYPE_USB)) ? 1 : 0;
-	return sysfs_emit(buf, "%d\n", on && !g_oplus_chg.otg_active);
+	bool ac_on = false;
+
+	oplus_live_online(&ac_on);
+	return sysfs_emit(buf, "%d\n", ac_on ? 1 : 0);
 }
 static struct device_attribute dev_attr_ac_online =
 	__ATTR(online, 0444, ac_online_show, NULL);
@@ -1132,6 +1172,8 @@ ATTRIBUTE_GROUPS(oplus_ac);
 static ssize_t adapter_power_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
+	if (!oplus_live_online(NULL))
+		return sysfs_emit(buf, "0\n");
 	return sysfs_emit(buf, "%d\n", g_oplus_chg.adapter_power_mw);
 }
 static DEVICE_ATTR_RO(adapter_power);
@@ -1148,6 +1190,8 @@ static ssize_t ui_power_show(struct device *dev,
 {
 	int pwr = g_oplus_chg.ui_power_mw;
 
+	if (!oplus_live_online(NULL))
+		return sysfs_emit(buf, "0\n");
 	if (pwr < OPLUS_UI_POWER_SHOW_LIMIT_MW &&
 	    g_oplus_chg.protocol_type != OPLUS_CHG_SUBTYPE_PD)
 		pwr = 0;
@@ -1158,6 +1202,8 @@ static DEVICE_ATTR_RO(ui_power);
 static ssize_t cpa_power_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
+	if (!oplus_live_online(NULL))
+		return sysfs_emit(buf, "0\n");
 	return sysfs_emit(buf, "%d\n",
 			  min(g_oplus_chg.adapter_power_mw, oplus_device_power_mw()));
 }
@@ -1166,6 +1212,8 @@ static DEVICE_ATTR_RO(cpa_power);
 static ssize_t protocol_type_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
+	if (!oplus_live_online(NULL))
+		return sysfs_emit(buf, "%d\n", OPLUS_CHG_SUBTYPE_DEFAULT);
 	return sysfs_emit(buf, "%d\n", g_oplus_chg.protocol_type);
 }
 static DEVICE_ATTR_RO(protocol_type);

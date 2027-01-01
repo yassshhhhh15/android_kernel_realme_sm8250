@@ -196,12 +196,16 @@ int oplus_chg_read_telemetry_ex(struct oplus_chg_telemetry *t, bool force_sync);
 void oplus_chg_notify_hal_uevent(void);
 void oplus_chg_notify_psy_changed(void);
 void oplus_chg_kick_monitor_now(void);
+void oplus_chg_kick_monitor_immediate(void);
 void oplus_chg_sync_bms_state(void);
 
 /* PM8150B / TCPM / MP2650 PSY bridge helpers */
 bool oplus_psy_bridge_is_hw_present(void);
 void oplus_psy_bridge_kick_refresh(void);
 int oplus_psy_bridge_bypass_icl_ma(void);
+bool oplus_psy_bridge_get_tcpm_pd_icl_ma(int *icl_ma);
+bool oplus_psy_bridge_get_online_state(bool *usb_online, bool *pc_online,
+				       int *psy_type);
 int oplus_psy_bridge_dump_summary(char *buf, size_t len);
 
 /* MP2650 API */

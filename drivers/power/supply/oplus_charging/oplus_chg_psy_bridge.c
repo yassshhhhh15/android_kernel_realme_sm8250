@@ -88,6 +88,8 @@ struct oplus_psy_bridge {
 	int ibus_ma;
 	int imax_ma;
 	int bypass_icl_ma;
+	bool tcpm_pd_active;
+	int tcpm_pd_icl_ma;
 	u8 apsd_status;
 	u8 apsd_result;
 	u8 usbin_rt_sts;
@@ -140,6 +142,37 @@ int oplus_psy_bridge_bypass_icl_ma(void)
 
 	guard(mutex)(&g_bridge->lock);
 	return g_bridge->bypass_icl_ma;
+}
+
+bool oplus_psy_bridge_get_tcpm_pd_icl_ma(int *icl_ma)
+{
+	guard(mutex)(&bridge_lock);
+	if (!g_bridge)
+		return false;
+
+	guard(mutex)(&g_bridge->lock);
+	if (!g_bridge->tcpm_pd_active)
+		return false;
+	if (icl_ma)
+		*icl_ma = g_bridge->tcpm_pd_icl_ma;
+	return true;
+}
+
+bool oplus_psy_bridge_get_online_state(bool *usb_online, bool *pc_online,
+				       int *psy_type)
+{
+	guard(mutex)(&bridge_lock);
+	if (!g_bridge)
+		return false;
+
+	guard(mutex)(&g_bridge->lock);
+	if (usb_online)
+		*usb_online = g_bridge->usb_online;
+	if (pc_online)
+		*pc_online = g_bridge->pc_online;
+	if (psy_type)
+		*psy_type = g_bridge->usb_psy_type;
+	return true;
 }
 
 int oplus_psy_bridge_dump_summary(char *buf, size_t len)
@@ -239,11 +272,11 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	u8 apsd_sts = 0, apsd_res = 0, rt_sts;
 	int tcpm_online = 0, tcpm_utype = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	int tcpm_vnow_uv = 0, tcpm_vmax_uv = 0, tcpm_imax_ua = 0;
-	int tcpm_limit_ua = 0, bypass_icl_ma = 0;
+	int tcpm_limit_ua = 0, bypass_icl_ma = 0, tcpm_pd_icl_ma = 0;
 	int mp_vbus_mv = 0, mp_ibus_ma = 0;
 	bool mp_vin_pg = false, pmic_present, hw_vbus_known;
 	bool present, online = false, pc_on = false, pending = false;
-	bool otg, hold, pd_usb = false;
+	bool otg, hold, pd_usb = false, tcpm_pd = false;
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
@@ -268,9 +301,13 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_VOLTAGE_MAX, &tcpm_vmax_uv);
 		read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_MAX, &tcpm_imax_ua);
 		/* For PPS, CURRENT_MAX can exceed the negotiated operating current. */
-		if (tcpm_online > 0 && (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
-					tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS))
-			read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_NOW, &tcpm_limit_ua);
+		if (tcpm_utype == POWER_SUPPLY_USB_TYPE_PD ||
+		    tcpm_utype == POWER_SUPPLY_USB_TYPE_PD_PPS) {
+			tcpm_pd = true;
+			if (tcpm_online > 0)
+				read_psy_int(tcpm, POWER_SUPPLY_PROP_CURRENT_NOW,
+					     &tcpm_limit_ua);
+		}
 		pd_usb = tcpm_source_usb_comm_capable(tcpm);
 		power_supply_put(tcpm);
 	}
@@ -418,11 +455,20 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	/* Never infer a PD contract from high VBUS or a latched VOOC rating. */
 	if (present && online && !pc_on && !hold && !g_oplus_chg.sv_active &&
 	    !g_oplus_chg.sv_ing) {
-		if (ptype == POWER_SUPPLY_TYPE_USB_PD && tcpm_limit_ua > 0 &&
-		    tcpm_imax_ua > 0)
-			bypass_icl_ma = min(tcpm_limit_ua, tcpm_imax_ua) / 1000;
-		else if (ptype == POWER_SUPPLY_TYPE_USB_DCP)
-			bypass_icl_ma = min(imax_ma, OPLUS_ICL_DCP_MA);
+		if (ptype == POWER_SUPPLY_TYPE_USB_PD && tcpm_pd) {
+			if (tcpm_online > 0 && tcpm_limit_ua > 0 &&
+			    tcpm_imax_ua > 0)
+				tcpm_pd_icl_ma = min(tcpm_limit_ua, tcpm_imax_ua) / 1000;
+			else if (tcpm_online > 0 && tcpm_limit_ua > 0)
+				tcpm_pd_icl_ma = tcpm_limit_ua / 1000;
+			bypass_icl_ma = tcpm_pd_icl_ma;
+		} else {
+			tcpm_pd = false;
+			if (ptype == POWER_SUPPLY_TYPE_USB_DCP)
+				bypass_icl_ma = min(imax_ma, OPLUS_ICL_DCP_MA);
+		}
+	} else {
+		tcpm_pd = false;
 	}
 
 	oplus_bms_get_cached_snapshot(&snap);
@@ -431,7 +477,9 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	if (b->usb_present != present || b->usb_online != online ||
 	    b->usb_psy_type != ptype || b->usb_sub_type != utype ||
 	    b->pc_online != pc_on || (pc_on && b->imax_ma != imax_ma) ||
-	    b->bypass_icl_ma != bypass_icl_ma)
+	    b->bypass_icl_ma != bypass_icl_ma ||
+	    b->tcpm_pd_active != tcpm_pd ||
+	    b->tcpm_pd_icl_ma != tcpm_pd_icl_ma)
 		changed = true;
 
 	b->apsd_pending = pending;
@@ -446,6 +494,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	b->ibus_ma = present ? mp_ibus_ma : 0;
 	b->imax_ma = imax_ma;
 	b->bypass_icl_ma = bypass_icl_ma;
+	b->tcpm_pd_active = tcpm_pd;
+	b->tcpm_pd_icl_ma = tcpm_pd_icl_ma;
 	b->apsd_status = apsd_sts;
 	b->apsd_result = apsd_res;
 	b->usbin_rt_sts = rt_sts;
@@ -465,7 +515,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 			power_supply_changed(b->pc_psy);
 		if (b->batt_psy)
 			power_supply_changed(b->batt_psy);
-		oplus_chg_kick_monitor_now();
+		oplus_chg_kick_monitor_immediate();
 	}
 }
 
@@ -705,9 +755,11 @@ static int bridge_psy_notifier(struct notifier_block *nb,
 	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc || !psy->desc->name)
 		return NOTIFY_OK;
 
-	if (!strncmp(psy->desc->name, "tcpm-source-psy-", 16) ||
-	    !strcmp(psy->desc->name, "bms"))
-		mod_delayed_work(system_freezable_wq, &b->poll_work, msecs_to_jiffies(100));
+	if (!strncmp(psy->desc->name, "tcpm-source-psy-", 16))
+		mod_delayed_work(system_freezable_wq, &b->poll_work, 0);
+	else if (!strcmp(psy->desc->name, "bms"))
+		mod_delayed_work(system_freezable_wq, &b->poll_work,
+				 msecs_to_jiffies(100));
 
 	return NOTIFY_OK;
 }
