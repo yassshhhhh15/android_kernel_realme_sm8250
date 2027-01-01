@@ -24,6 +24,12 @@ properties:
   interrupts:
     maxItems: 1
 
+  hs-det-gpios:
+    maxItems: 1
+    description:
+      Output that tells the audio codec about an analog headset. It is active
+      while one is plugged in.
+
   vcc-supply:
     description: power supply (2.7V-5.5V)
 

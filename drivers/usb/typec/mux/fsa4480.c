@@ -5,6 +5,8 @@
  */
 
 #include <linux/bits.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -32,6 +34,7 @@
 #define FSA4480_DELAY_L_SENSE	0x0f
 #define FSA4480_DELAY_L_AGND	0x10
 #define FSA4480_FUNCTION_ENABLE	0x12
+#define FSA4480_JACK_STATUS	0x17
 #define FSA4480_RESET		0x1e
 #define FSA4480_MAX_REGISTER	0x1f
 
@@ -50,6 +53,8 @@
 
 #define FSA4480_ENABLE_AUTO_JACK_DETECT	BIT(0)
 
+#define FSA4480_JACK_3_POLE	BIT(1)
+
 struct fsa4480 {
 	struct i2c_client *client;
 
@@ -60,6 +65,7 @@ struct fsa4480 {
 	struct typec_mux_dev *mux;
 
 	struct regmap *regmap;
+	struct gpio_desc *hs_det;
 
 	enum typec_orientation orientation;
 	unsigned long mode;
@@ -161,9 +167,23 @@ static int fsa4480_set(struct fsa4480 *fsa)
 	regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, enable);
 
 	/* Start AUDIO JACK DETECTION to setup MIC, AGND & Sense muxes */
-	if (enable & FSA4480_ENABLE_AGND)
+	if (enable & FSA4480_ENABLE_AGND) {
+		unsigned int status;
+
 		regmap_write(fsa->regmap, FSA4480_FUNCTION_ENABLE,
 			     FSA4480_ENABLE_AUTO_JACK_DETECT);
+
+		/* The codec measures the headset next, so the muxes have to be set */
+		usleep_range(4000, 4100);
+		if (!regmap_read(fsa->regmap, FSA4480_JACK_STATUS, &status) &&
+		    (status & FSA4480_JACK_3_POLE)) {
+			/* No microphone, connect it to the unused SBU2 */
+			enable |= FSA4480_ENABLE_SENSE | FSA4480_ENABLE_MIC;
+			regmap_write(fsa->regmap, FSA4480_SWITCH_SELECT, 0);
+			regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, enable);
+			usleep_range(4000, 4100);
+		}
+	}
 
 	if (enable & FSA4480_ENABLE_SBU) {
 		/* 15us to allow the SBU switch to turn on again */
@@ -197,6 +217,7 @@ static int fsa4480_switch_set(struct typec_switch_dev *sw,
 static int fsa4480_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
 {
 	struct fsa4480 *fsa = typec_mux_get_drvdata(mux);
+	bool audio = state->mode == TYPEC_MODE_AUDIO;
 	int ret = 0;
 
 	mutex_lock(&fsa->lock);
@@ -214,11 +235,20 @@ static int fsa4480_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *st
 
 	mutex_unlock(&fsa->lock);
 
-	/* After the switch is set, the detection of the headset needs it */
-	if (!ret)
-		fsa4480_set_audio(state->mode == TYPEC_MODE_AUDIO);
+	if (ret)
+		return ret;
 
-	return ret;
+	/*
+	 * After the switch is set, the detection of the headset needs it. The
+	 * pin is for the codec, which has to be ready when it changes.
+	 */
+	if (!audio)
+		gpiod_set_value_cansleep(fsa->hs_det, 0);
+	fsa4480_set_audio(audio);
+	if (audio)
+		gpiod_set_value_cansleep(fsa->hs_det, 1);
+
+	return 0;
 }
 
 enum {
@@ -310,6 +340,10 @@ static int fsa4480_probe(struct i2c_client *client)
 	ret = devm_regulator_get_enable_optional(dev, "vcc");
 	if (ret && ret != -ENODEV)
 		return dev_err_probe(dev, ret, "Failed to get regulator\n");
+
+	fsa->hs_det = devm_gpiod_get_optional(dev, "hs-det", GPIOD_OUT_LOW);
+	if (IS_ERR(fsa->hs_det))
+		return dev_err_probe(dev, PTR_ERR(fsa->hs_det), "Failed to get the hs-det GPIO\n");
 
 	ret = regmap_read(fsa->regmap, FSA4480_DEVICE_ID, &val);
 	if (ret)
