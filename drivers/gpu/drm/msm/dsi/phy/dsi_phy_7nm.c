@@ -8,6 +8,7 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 
 #include "dsi_phy.h"
@@ -1145,6 +1146,11 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		} else {
 			glbl_rescode_top_ctrl = less_than_1500_mhz ? 0x3d :  0x00;
 			glbl_rescode_bot_ctrl = less_than_1500_mhz ? 0x39 :  0x3c;
+			/* The stock kernel drives the OPLUS panels stronger */
+			if (of_machine_is_compatible("qcom,sm8250")) {
+				glbl_str_swi_cal_sel_ctrl = 0x01;
+				glbl_hstx_str_ctrl_0 = 0xcc;
+			}
 		}
 		pr_info_once("dsi 7nm hstx=%#x res_top=%#x res_bot=%#x cphy=%d\n",
 			     glbl_hstx_str_ctrl_0, glbl_rescode_top_ctrl,
