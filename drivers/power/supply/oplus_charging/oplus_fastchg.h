@@ -38,8 +38,21 @@ enum oplus_charger_subtype {
 #define OPLUS_VPACK_MIN_PLAUSIBLE_MV	5000
 #define OPLUS_VPACK_MAX_PLAUSIBLE_MV	9500
 
+/* End of charge, the charger chip does not do it. Values of the vendor kernel */
+#define OPLUS_VFULL_NORMAL_MV		4385
+#define OPLUS_VFULL_WARM_MV		4080
+#define OPLUS_VFULL_OVER_MV		18	/* above the float voltage */
+#define OPLUS_ITERM_MA			135
+#define OPLUS_FULL_SECS			30
+#define OPLUS_FULL_IDLE_SECS		60	/* the system takes all of the input */
+#define OPLUS_RECHG_MV			100	/* below the float voltage */
+#define OPLUS_RECHG_COOL_MV		200
+#define OPLUS_RECHG_SECS		25
+#define OPLUS_CHG_MAX_SECS		36000
+
 #define OPLUS_TEMP_MIN_CHARGE_DECI	(-20)	/* -2.0 C hard cutoff */
 #define OPLUS_TEMP_COLD_DECI		0	/*  0.0 C */
+#define OPLUS_TEMP_LITTLE_COLD_DECI	50	/*  5.0 C */
 #define OPLUS_TEMP_COOL_DECI		120	/* 12.0 C */
 #define OPLUS_TEMP_WARM_DECI		450	/* 45.0 C */
 #define OPLUS_TEMP_MAX_CHARGE_DECI	530	/* 53.0 C hard cutoff */
@@ -129,6 +142,14 @@ struct oplus_fastchg_state {
 	int limit_caller;
 	int limit_samples;
 	u64 limit_sample_ns;
+
+	/* End of charge */
+	bool batt_full;
+	bool chg_overtime;	/* until the charger is unplugged */
+	u64 full_sample_ns;
+	u64 full_since_ns;
+	u64 rechg_since_ns;
+	u64 chg_time_ns;
 
 	struct oplus_plc_request plc;
 	bool plc_bypass_active;

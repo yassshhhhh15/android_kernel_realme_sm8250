@@ -280,6 +280,86 @@ static bool oplus_plc_sample_valid(const struct oplus_chg_telemetry *t)
 			2ULL * OPLUS_MONITOR_INTERVAL_MS * NSEC_PER_MSEC;
 }
 
+static bool oplus_chg_held(u64 *since, bool cond, u64 now, unsigned int secs)
+{
+	if (!cond) {
+		*since = 0;
+		return false;
+	}
+	if (!*since)
+		*since = now;
+
+	return now - *since >= (u64)secs * NSEC_PER_SEC;
+}
+
+/*
+ * The termination of the charger chip is off, as it also counts the current of
+ * the system. Without this the battery would stay at the float voltage for as
+ * long as the charger is connected.
+ */
+static void oplus_chg_eval_full_locked(const struct oplus_chg_telemetry *t)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	bool warm = t->temp_deci >= OPLUS_TEMP_WARM_DECI;
+	int vfloat = warm ? OPLUS_VFLOAT_WARM_MV : OPLUS_VFLOAT_NORMAL_MV;
+	int vfull = warm ? OPLUS_VFULL_WARM_MV : OPLUS_VFULL_NORMAL_MV;
+	u64 now = t->bms_ts_ns, last = chg->full_sample_ns;
+	bool taper, full;
+	int vrechg;
+
+	lockdep_assert_held(&chg->lock);
+	if (chg->otg_active || chg->sv_active || chg->sv_ing ||
+	    (!t->usb_present && !chg->sv_transition_keep)) {
+		WRITE_ONCE(chg->batt_full, false);
+		WRITE_ONCE(chg->chg_overtime, false);
+		chg->full_sample_ns = 0;
+		chg->full_since_ns = 0;
+		chg->rechg_since_ns = 0;
+		chg->chg_time_ns = 0;
+		return;
+	}
+	if (!oplus_plc_sample_valid(t) || now <= last)
+		return;
+	chg->full_sample_ns = now;
+
+	if (chg->batt_full) {
+		vrechg = vfloat - (t->temp_deci < OPLUS_TEMP_LITTLE_COLD_DECI ?
+				   OPLUS_RECHG_COOL_MV : OPLUS_RECHG_MV);
+		if (oplus_chg_held(&chg->rechg_since_ns, t->vcell_mv <= vrechg, now,
+				   OPLUS_RECHG_SECS)) {
+			pr_info("oplus_fastchg: charge again at %d mV\n", t->vcell_mv);
+			WRITE_ONCE(chg->batt_full, false);
+			chg->full_since_ns = 0;
+		}
+		return;
+	}
+
+	/* Also not the time after a pause, e.g. with a hot battery */
+	if (!chg->mp2650_ready || !chg->mp2650_chg_enabled) {
+		chg->full_since_ns = 0;
+		return;
+	}
+	if (last)
+		chg->chg_time_ns += now - last;
+	if (!chg->chg_overtime &&
+	    chg->chg_time_ns >= (u64)OPLUS_CHG_MAX_SECS * NSEC_PER_SEC) {
+		pr_warn("oplus_fastchg: not full after %d hours, stop\n",
+			OPLUS_CHG_MAX_SECS / 3600);
+		WRITE_ONCE(chg->chg_overtime, true);
+	}
+
+	taper = t->vcell_mv > vfull && t->ibatt_ma <= OPLUS_ITERM_MA;
+	full = t->vcell_mv >= vfloat + OPLUS_VFULL_OVER_MV;
+	if (oplus_chg_held(&chg->full_since_ns, taper || full, now,
+			   full || t->ibatt_ma > 0 ? OPLUS_FULL_SECS : OPLUS_FULL_IDLE_SECS)) {
+		pr_info("oplus_fastchg: full at %d mV %d mA soc %d\n",
+			t->vcell_mv, t->ibatt_ma, t->soc);
+		WRITE_ONCE(chg->batt_full, true);
+		chg->rechg_since_ns = 0;
+		chg->chg_time_ns = 0;
+	}
+}
+
 static void oplus_chg_eval_plc_locked(const struct oplus_chg_telemetry *t)
 {
 	struct oplus_fastchg_state *chg = &g_oplus_chg;
@@ -375,6 +455,10 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		allow_chg = false;
 
 	if (g_oplus_chg.limit_cutoff || g_oplus_chg.plc_bypass_active)
+		allow_chg = false;
+
+	/* The system goes on with the input */
+	if (g_oplus_chg.batt_full || g_oplus_chg.chg_overtime)
 		allow_chg = false;
 
 	g_oplus_chg.notify_code = notify;
@@ -548,7 +632,7 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
 	int prev_proto, prev_plc;
-	bool prev_cutoff, prev_hot, plc_changed;
+	bool prev_cutoff, prev_hot, prev_full, plc_changed;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
 		return;
@@ -565,10 +649,12 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	prev_proto = g_oplus_chg.protocol_type;
 	prev_plc = g_oplus_chg.plc_status;
 	prev_cutoff = g_oplus_chg.limit_cutoff;
+	prev_full = g_oplus_chg.batt_full;
 	if (t.bms_ts_ns && t.bms_ts_ns < g_oplus_chg.telem.bms_ts_ns)
 		t = g_oplus_chg.telem;
 	oplus_chg_eval_limit_locked(&t);
 	oplus_chg_eval_plc_locked(&t);
+	oplus_chg_eval_full_locked(&t);
 	g_oplus_chg.telem = t;
 	oplus_apply_mp2650_policy(&t);
 	plc_changed = prev_plc != g_oplus_chg.plc_status;
@@ -582,7 +668,8 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_chg_sync_bms_state();
 
 	if (plc_changed || prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff) ||
-	    prev_hot != READ_ONCE(g_oplus_chg.usb_port_hot))
+	    prev_hot != READ_ONCE(g_oplus_chg.usb_port_hot) ||
+	    prev_full != READ_ONCE(g_oplus_chg.batt_full))
 		oplus_chg_notify_psy_changed();
 	if (plc_changed || prev_proto != g_oplus_chg.protocol_type)
 		oplus_chg_notify_hal_uevent();
@@ -609,6 +696,10 @@ static void oplus_arm_limit_alarm(void)
 	    chg->telem.usb_present && !chg->otg_active) {
 		/* Poll less often while waiting for the pack to discharge. */
 		seconds = chg->limit_cutoff && !chg->plc.enabled ? 120 : 20;
+		alarm_start_relative(&limit_alarm, ktime_set(seconds, 0));
+	} else if (chg->telem.usb_present && !chg->otg_active) {
+		/* To see when the battery is full, later if it has to charge again */
+		seconds = chg->mp2650_chg_enabled ? 60 : 600;
 		alarm_start_relative(&limit_alarm, ktime_set(seconds, 0));
 	}
 	mutex_unlock(&chg->lock);
@@ -1327,6 +1418,10 @@ static ssize_t chg_diag_show(struct device *dev,
 		t->cells_valid ? 1 : 0, t->cell1_mv, t->cell2_mv, t->cell_diff_mv,
 		t->ibatt_ma, t->temp_deci, t->usb_present, t->usb_online, t->usb_type,
 		t->pc_port_online, t->usb_vbus_mv);
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"full: batt_full=%d overtime=%d chg_secs=%llu\n",
+		g_oplus_chg.batt_full, g_oplus_chg.chg_overtime,
+		div_u64(g_oplus_chg.chg_time_ns, NSEC_PER_SEC));
 	len += scnprintf(buf + len, PAGE_SIZE - len,
 		"hal: tech=%d proto=%d fast_chg_type=0x%x adapter_mw=%d ui_mw=%d mmi_en=%d notify=0x%x\n",
 		g_oplus_chg.vooc_project ? g_oplus_chg.vooc_project : OPLUS_VOOC_PROJECT_65W_2S,

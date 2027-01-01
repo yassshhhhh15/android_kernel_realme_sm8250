@@ -248,6 +248,9 @@ static int compute_batt_status(struct oplus_psy_bridge *b,
 		if (snap->soc >= 100 ||
 		    ((snap->flags & BQ28Z610_FLAG_FC) && snap->ibatt_ma <= 100))
 			return POWER_SUPPLY_STATUS_FULL;
+		/* With a warm battery the charge ends early */
+		if (READ_ONCE(g_oplus_chg.batt_full) && snap->temp_deci < OPLUS_TEMP_WARM_DECI)
+			return POWER_SUPPLY_STATUS_FULL;
 	}
 
 	if (!oplus_chg_enabled() || READ_ONCE(g_oplus_chg.limit_cutoff) ||
