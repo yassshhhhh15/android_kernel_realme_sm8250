@@ -128,7 +128,7 @@
 			size = <0x0 0xc00000>;
 		};
 
-		sdsp_region {
+		sdsp_region: sdsp_region {
 			compatible = "shared-dma-pool";
 			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
 			reusable;
