@@ -388,6 +388,13 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 	 */
 	tc_cfg.hw_vsync_mode = 1;
 	tc_cfg.sync_cfg_height = mode->vtotal * 2;
+	/*
+	 * In the always-on display the panel refreshes more slowly than the mode
+	 * says, and a frame that does not wait for its TE signal tears. So only
+	 * continue without the signal after a long time, like the vendor driver.
+	 */
+	if (of_machine_is_compatible("qcom,sm8250"))
+		tc_cfg.sync_cfg_height = 0xfff0;
 	tc_cfg.vsync_init_val = mode->vdisplay;
 	tc_cfg.sync_threshold_start = DEFAULT_TEARCHECK_SYNC_THRESH_START;
 	tc_cfg.sync_threshold_continue = DEFAULT_TEARCHECK_SYNC_THRESH_CONTINUE;
