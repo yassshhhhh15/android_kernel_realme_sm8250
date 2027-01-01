@@ -122,6 +122,7 @@ struct mdm_ops {
 };
 
 void mdm_disable_irqs(struct mdm_ctrl *mdm);
+void mdm_prepare_silent_hang_shutdown(struct esoc_clink *esoc);
 void mdm_wait_for_status_low(struct mdm_ctrl *mdm, bool atomic);
 void mdm_pon_release(void);
 

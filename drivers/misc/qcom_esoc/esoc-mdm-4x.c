@@ -82,47 +82,65 @@ static void mdm_debug_gpio_ipc_log(struct mdm_ctrl *mdm)
 
 static void mdm_enable_irqs(struct mdm_ctrl *mdm)
 {
+	unsigned long flags;
+	bool en_errfatal = false, en_status = false, en_pblrdy = false;
+
 	if (!mdm)
 		return;
 	esoc_mdm_log("Enabling the interrupts\n");
+	spin_lock_irqsave(&mdm->status_lock, flags);
 	/* IRQ 0 means "not requested" (e.g. no PBLRDY on SDX55M) */
 	if (mdm->irq_mask & IRQ_ERRFATAL) {
-		if (mdm->errfatal_irq > 0)
-			enable_irq(mdm->errfatal_irq);
 		mdm->irq_mask &= ~IRQ_ERRFATAL;
+		en_errfatal = (mdm->errfatal_irq > 0);
 	}
 	if (mdm->irq_mask & IRQ_STATUS) {
-		if (mdm->status_irq > 0)
-			enable_irq(mdm->status_irq);
 		mdm->irq_mask &= ~IRQ_STATUS;
+		en_status = (mdm->status_irq > 0);
 	}
 	if (mdm->irq_mask & IRQ_PBLRDY) {
-		if (mdm->pblrdy_irq > 0)
-			enable_irq(mdm->pblrdy_irq);
 		mdm->irq_mask &= ~IRQ_PBLRDY;
+		en_pblrdy = (mdm->pblrdy_irq > 0);
 	}
+	spin_unlock_irqrestore(&mdm->status_lock, flags);
+
+	if (en_errfatal)
+		enable_irq(mdm->errfatal_irq);
+	if (en_status)
+		enable_irq(mdm->status_irq);
+	if (en_pblrdy)
+		enable_irq(mdm->pblrdy_irq);
 }
 
 void mdm_disable_irqs(struct mdm_ctrl *mdm)
 {
+	unsigned long flags;
+	bool dis_errfatal = false, dis_status = false, dis_pblrdy = false;
+
 	if (!mdm)
 		return;
 	esoc_mdm_log("Disabling the interrupts\n");
+	spin_lock_irqsave(&mdm->status_lock, flags);
 	if (!(mdm->irq_mask & IRQ_ERRFATAL)) {
-		if (mdm->errfatal_irq > 0)
-			disable_irq_nosync(mdm->errfatal_irq);
 		mdm->irq_mask |= IRQ_ERRFATAL;
+		dis_errfatal = (mdm->errfatal_irq > 0);
 	}
 	if (!(mdm->irq_mask & IRQ_STATUS)) {
-		if (mdm->status_irq > 0)
-			disable_irq_nosync(mdm->status_irq);
 		mdm->irq_mask |= IRQ_STATUS;
+		dis_status = (mdm->status_irq > 0);
 	}
 	if (!(mdm->irq_mask & IRQ_PBLRDY)) {
-		if (mdm->pblrdy_irq > 0)
-			disable_irq_nosync(mdm->pblrdy_irq);
 		mdm->irq_mask |= IRQ_PBLRDY;
+		dis_pblrdy = (mdm->pblrdy_irq > 0);
 	}
+	spin_unlock_irqrestore(&mdm->status_lock, flags);
+
+	if (dis_errfatal)
+		disable_irq_nosync(mdm->errfatal_irq);
+	if (dis_status)
+		disable_irq_nosync(mdm->status_irq);
+	if (dis_pblrdy)
+		disable_irq_nosync(mdm->pblrdy_irq);
 }
 
 static void mdm_deconfigure_ipc(struct mdm_ctrl *mdm)
@@ -161,6 +179,57 @@ static void mdm_update_gpio_configs(struct mdm_ctrl *mdm, enum gpio_update_confi
 	}
 }
 
+void mdm_prepare_silent_hang_shutdown(struct esoc_clink *esoc)
+{
+	struct mdm_ctrl *mdm = get_esoc_clink_data(esoc);
+	unsigned long deadline;
+	int st_pre, ef_pre, st_now, ef_now, rc;
+	unsigned int waited_ms = 0;
+
+	if (!mdm)
+		return;
+
+	st_pre = gpio_get_value(MDM_GPIO(mdm, MDM2AP_STATUS));
+	ef_pre = gpio_get_value(MDM_GPIO(mdm, MDM2AP_ERRFATAL));
+	mdm_disable_irqs(mdm);
+	mdm->debug = 0;
+	mdm->ready = false;
+	mdm->trig_cnt = 0;
+	cancel_delayed_work_sync(&mdm->mdm2ap_status_check_work);
+
+	if (esoc->primary)
+		return;
+
+	if (!esoc->statusline_not_a_powersource) {
+		esoc_mdm_log("Silent hang shutdown: setting AP2MDM_STATUS = 0\n");
+		gpio_set_value(MDM_GPIO(mdm, AP2MDM_STATUS), 0);
+	}
+	esoc_mdm_log("Silent hang shutdown: queueing ESOC_REQ_SHUTDOWN + SPMI warm reset\n");
+	esoc_clink_queue_request(ESOC_REQ_SHUTDOWN, esoc);
+	mdm_update_gpio_configs(mdm, GPIO_UPDATE_BOOTING_CONFIG);
+
+	/*
+	 * Match 4.19 ESOC_FORCE_PWR_OFF: now that MHI/RC2 is cleanly suspended,
+	 * issue PMX55 SPMI warm reset to take SDX55M out of active AMSS and
+	 * wait for MDM2AP_STATUS / MDM2AP_ERRFATAL to settle low before
+	 * ESOC_PWR_ON brings the link back up.
+	 */
+	rc = mdm_power_down(mdm);
+	deadline = jiffies + msecs_to_jiffies(2000);
+	do {
+		st_now = gpio_get_value(MDM_GPIO(mdm, MDM2AP_STATUS));
+		ef_now = gpio_get_value(MDM_GPIO(mdm, MDM2AP_ERRFATAL));
+		if (st_now == 0 && ef_now == 0 && waited_ms >= 200)
+			break;
+		msleep(20);
+		waited_ms += 20;
+	} while (time_before(jiffies, deadline));
+
+	dev_info(mdm->dev,
+		 "qcom_esoc: silent hang shutdown reset rc=%d waited=%ums gpio(st:%d->%d ef:%d->%d)\n",
+		 rc, waited_ms, st_pre, st_now, ef_pre, ef_now);
+}
+
 static int mdm_cmd_exe(enum esoc_cmd cmd, struct esoc_clink *esoc)
 {
 	struct mdm_ctrl *mdm = get_esoc_clink_data(esoc);
@@ -193,6 +262,10 @@ static int mdm_cmd_exe(enum esoc_cmd cmd, struct esoc_clink *esoc)
 		gpio_set_value(MDM_GPIO(mdm, AP2MDM_ERRFATAL), 0);
 		mdm->init = 1;
 		mdm_do_first_power_on(mdm);
+		dev_info(mdm->dev,
+			 "qcom_esoc: ESOC_PWR_ON done gpio(st=%d ef=%d)\n",
+			 gpio_get_value(MDM_GPIO(mdm, MDM2AP_STATUS)),
+			 gpio_get_value(MDM_GPIO(mdm, MDM2AP_ERRFATAL)));
 		mdm_enable_irqs(mdm);
 		break;
 	case ESOC_PWR_OFF:
@@ -243,10 +316,10 @@ static int mdm_cmd_exe(enum esoc_cmd cmd, struct esoc_clink *esoc)
 		break;
 	case ESOC_PREPARE_DEBUG:
 		/*
-		 * disable all irqs except request irq (pblrdy)
-		 * force a reset of the mdm by signaling
-		 * an APQ crash, wait till mdm is ready for ramdumps.
+		 * Disable IRQs before forcing debug/reset so errfatal/status
+		 * masks stay balanced and ESOC_PWR_ON cleanly re-enables them.
 		 */
+		mdm_disable_irqs(mdm);
 		mdm->ready = false;
 		esoc_mdm_log("ESOC_PREPARE_DEBUG: Cancelling the status check work\n");
 		cancel_delayed_work(&mdm->mdm2ap_status_check_work);
@@ -256,6 +329,7 @@ static int mdm_cmd_exe(enum esoc_cmd cmd, struct esoc_clink *esoc)
 			dev_dbg(mdm->dev, "set ap2mdm errfatal to force reset\n");
 			msleep(mdm->ramdump_delay_ms);
 		}
+		mdm_update_gpio_configs(mdm, GPIO_UPDATE_BOOTING_CONFIG);
 		break;
 	case ESOC_EXE_DEBUG:
 		mdm->trig_cnt = 0;
@@ -483,6 +557,8 @@ static irqreturn_t mdm_errfatal(int irq, void *dev_id)
 	struct mdm_ctrl *mdm = (struct mdm_ctrl *)dev_id;
 	struct esoc_clink *esoc;
 	struct device *dev;
+	unsigned long flags;
+	bool do_disable = false;
 
 	if (!mdm)
 		goto no_mdm_irq;
@@ -491,13 +567,19 @@ static irqreturn_t mdm_errfatal(int irq, void *dev_id)
 		goto mdm_pwroff_irq;
 	atomic_set(&esoc_mdm_crashed, 1);
 	smp_wmb();
-	disable_irq_nosync(irq);
+	spin_lock_irqsave(&mdm->status_lock, flags);
+	if (!(mdm->irq_mask & IRQ_ERRFATAL)) {
+		mdm->irq_mask |= IRQ_ERRFATAL;
+		do_disable = true;
+	}
+	spin_unlock_irqrestore(&mdm->status_lock, flags);
+	if (do_disable)
+		disable_irq_nosync(irq);
 	dev_err(dev, "qcom_esoc: MDM2AP_ERRFATAL -> esoc_mdm_crashed=1 (blocking PCIe BAR0 MMIO)\n");
 	esoc = mdm->esoc;
 	esoc_mdm_log("MDM2AP_ERRFATAL IRQ received!\n");
 	dev_err(dev, "%s: mdm sent errfatal interrupt\n",
 					__func__);
-	/* disable irq ?*/
 	esoc_clink_evt_notify(ESOC_ERR_FATAL, esoc);
 	return IRQ_HANDLED;
 mdm_pwroff_irq:
@@ -1365,6 +1447,7 @@ static int mdm_probe(struct platform_device *pdev)
 	mdm = devm_kzalloc(&pdev->dev, sizeof(*mdm), GFP_KERNEL);
 	if (IS_ERR_OR_NULL(mdm))
 		return PTR_ERR(mdm);
+	spin_lock_init(&mdm->status_lock);
 
 	ret = mdm_ops->config_hw(mdm, mdm_ops, pdev);
 

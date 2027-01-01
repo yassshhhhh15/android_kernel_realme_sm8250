@@ -1934,6 +1934,13 @@ static void mhi_pci_deadman_report_work(struct work_struct *work)
 		return;
 	}
 
+	if (err == -EAGAIN || err == -EBUSY || err == -EALREADY) {
+		dev_warn(dev, "%s: esoc_report_silent_hang(%s) deferred (%d); resetting deadman baseline\n",
+			 MHI_PCI_BUILD_ID, reason, err);
+		mhi_pci_deadman_reset_baseline(mhi_pdev, false);
+		return;
+	}
+
 	dev_err(dev, "%s: esoc_report_silent_hang(%s) returned %d; latching FAILED_LATCHED\n",
 		MHI_PCI_BUILD_ID, reason, err);
 	spin_lock_irqsave(&mhi_pdev->deadman.lock, flags);
@@ -2152,7 +2159,7 @@ static int mhi_pci_audit_link(struct pci_dev *pdev, bool quiet_retry)
 static int mhi_pci_resume_link_and_audit(struct mhi_pci_device *mhi_pdev,
 					 bool is_esoc_pon, bool abort_on_crash)
 {
-	static const unsigned int esoc_backoff_ms[] = { 50, 100, 200, 300, 500 };
+	static const unsigned int esoc_backoff_ms[] = { 250, 400, 600, 1000, 1500 };
 	static const unsigned int sys_backoff_ms[] = { 50, 100, 150 };
 	const unsigned int *backoff;
 	size_t max_tries, i;
@@ -2174,6 +2181,8 @@ static int mhi_pci_resume_link_and_audit(struct mhi_pci_device *mhi_pdev,
 	}
 
 	if (test_bit(status_bit, &mhi_pdev->status)) {
+		if (is_esoc_pon)
+			msleep(200);
 		for (i = 0; i < max_tries; i++) {
 			if (abort_on_crash && mhi_pci_modem_hw_crashed(mhi_pdev)) {
 				dev_warn(&pdev->dev,
@@ -2276,6 +2285,37 @@ static void mhi_pci_esoc_mdm_crash(void *priv)
 		MHI_PCI_BUILD_ID);
 }
 
+static void mhi_pci_suspend_rc_link(struct mhi_pci_device *mhi_pdev,
+				    unsigned int flags, bool force_linkdown)
+{
+	struct pci_dev *pdev = to_pci_dev(mhi_pdev->mhi_cntrl.cntrl_dev);
+	int err;
+
+	if (!test_and_set_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status)) {
+		bool mdm_down = !!(flags & ESOC_HOOK_MDM_DOWN);
+		bool link_down = force_linkdown || mdm_down ||
+				 mhi_pci_modem_hw_crashed(mhi_pdev) ||
+				 !pci_device_is_present(pdev);
+
+		if (!link_down) {
+			pci_clear_master(pdev);
+			pci_set_power_state(pdev, PCI_D3hot);
+		}
+		err = qcom_pcie_rc_suspend(pdev, link_down);
+		if (err) {
+			dev_err(&pdev->dev,
+				"%s: qcom_pcie_rc_suspend failed: %d\n",
+				MHI_PCI_BUILD_ID, err);
+			clear_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status);
+		} else {
+			clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+			dev_info(&pdev->dev,
+				 "%s: PCIe RC%d suspended cleanly\n",
+				 MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus));
+		}
+	}
+}
+
 static void mhi_pci_do_power_off(struct mhi_pci_device *mhi_pdev,
 				 unsigned int flags, bool cancel_recover_works,
 				 bool from_esoc)
@@ -2284,7 +2324,7 @@ static void mhi_pci_do_power_off(struct mhi_pci_device *mhi_pdev,
 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
 	bool crashed = !!(flags & ESOC_HOOK_MDM_CRASH);
 	bool force_linkdown = !from_esoc || crashed;
-	int err;
+	bool graceful;
 
 	dev_info(&pdev->dev, "%s: power_off (flags=0x%x crashed=%d from_esoc=%d)\n",
 		 MHI_PCI_BUILD_ID, flags, crashed, from_esoc);
@@ -2321,34 +2361,38 @@ static void mhi_pci_do_power_off(struct mhi_pci_device *mhi_pdev,
 		smp_wmb();
 	}
 
-	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
-		mhi_power_down(mhi_cntrl, !force_linkdown &&
-			       !mhi_pci_modem_hw_crashed(mhi_pdev) &&
-			       pci_device_is_present(pdev));
+	graceful = !force_linkdown &&
+		   !mhi_pci_modem_hw_crashed(mhi_pdev) &&
+		   pci_device_is_present(pdev);
 
-	if (test_and_clear_bit(MHI_PCI_DEV_PREPARED, &mhi_pdev->status))
-		mhi_unprepare_after_power_down(mhi_cntrl);
+	if (graceful) {
+		/*
+		 * Graceful shutdown (e.g. PON_RETRY): issue MHI_STATE_RESET
+		 * while the link is still up so SDX55M stops DMA cleanly, then
+		 * cut PCIe RC2 before freeing/unmapping MHI ring contexts.
+		 */
+		if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+			mhi_power_down(mhi_cntrl, true);
 
-	if (!test_and_set_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status)) {
-		bool mdm_down = !!(flags & ESOC_HOOK_MDM_DOWN);
-		bool link_down = force_linkdown || mdm_down ||
-				 mhi_pci_modem_hw_crashed(mhi_pdev) ||
-				 !pci_device_is_present(pdev);
+		mhi_pci_suspend_rc_link(mhi_pdev, flags, force_linkdown);
 
-		if (!link_down)
-			pci_set_power_state(pdev, PCI_D3hot);
-		err = qcom_pcie_rc_suspend(pdev, link_down);
-		if (err) {
-			dev_err(&pdev->dev,
-				"%s: qcom_pcie_rc_suspend failed: %d\n",
-				MHI_PCI_BUILD_ID, err);
-			clear_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status);
-		} else {
-			clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
-			dev_info(&pdev->dev,
-				 "%s: PCIe RC%d suspended cleanly\n",
-				 MHI_PCI_BUILD_ID, pci_domain_nr(pdev->bus));
-		}
+		if (test_and_clear_bit(MHI_PCI_DEV_PREPARED, &mhi_pdev->status))
+			mhi_unprepare_after_power_down(mhi_cntrl);
+	} else {
+		/*
+		 * Crash / silent-hang / forced link-down: mhi_power_down(..., false)
+		 * skips MHI_STATE_RESET and immediately unmaps SKB/ring SMMU IOVAs.
+		 * Suspend PCIe RC2 (asserting PERST# and cutting PHY/clocks) FIRST
+		 * so an active SDX55M cannot DMA into unmapped IOVAs and trigger a
+		 * fatal arm-smmu context fault BUG_ON.
+		 */
+		mhi_pci_suspend_rc_link(mhi_pdev, flags, force_linkdown);
+
+		if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+			mhi_power_down(mhi_cntrl, false);
+
+		if (test_and_clear_bit(MHI_PCI_DEV_PREPARED, &mhi_pdev->status))
+			mhi_unprepare_after_power_down(mhi_cntrl);
 	}
 
 	mutex_unlock(&mhi_pdev->pm_mutex);
@@ -3340,7 +3384,8 @@ static int mhi_pci_esoc_sys_resume_early(struct device *dev)
 		return 0;
 	}
 	if (mhi_pci_modem_hw_crashed(mhi_pdev)) {
-		clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+		if (test_and_clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status))
+			set_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status);
 		mutex_unlock(&mhi_pdev->pm_mutex);
 		return 0;
 	}
@@ -3375,7 +3420,8 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 		dev_warn(dev,
 			 "%s: sys resume skipped: modem hw crashed (esoc_mdm_crashed=%d)\n",
 			 MHI_PCI_BUILD_ID, atomic_read(&esoc_mdm_crashed));
-		clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+		if (test_and_clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status))
+			set_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status);
 		mutex_unlock(&mhi_pdev->pm_mutex);
 		return 0;
 	}
@@ -3409,7 +3455,8 @@ static int mhi_pci_esoc_sys_resume(struct device *dev)
 	return 0;
 
 recover:
-	clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status);
+	if (test_and_clear_bit(MHI_PCI_DEV_SYS_LINK_OFF, &mhi_pdev->status))
+		set_bit(MHI_PCI_DEV_LINK_SUSPENDED, &mhi_pdev->status);
 	if (err == -ESHUTDOWN || mhi_pci_modem_hw_crashed(mhi_pdev)) {
 		dev_warn(dev,
 			 "%s: sys resume recovery skipped: modem hw crashed (esoc_mdm_crashed=%d)\n",

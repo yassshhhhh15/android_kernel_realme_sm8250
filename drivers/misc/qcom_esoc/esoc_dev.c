@@ -33,7 +33,7 @@ struct esoc_uhandle {
 
 #define ESOC_MAX_MINOR	256
 #define ESOC_MAX_REQ	8
-#define ESOC_MAX_EVT	4
+#define ESOC_MAX_EVT	32
 
 static LIST_HEAD(esoc_udev_list);
 static DEFINE_SPINLOCK(esoc_udev_list_lock);
@@ -137,11 +137,20 @@ static void esoc_udev_handle_clink_evt(enum esoc_evt evt, struct esoc_eng *eng)
 		return;
 	}
 	clink_evt = (u32)evt;
+	if (kfifo_avail(&esoc_udev->evt_fifo) < sizeof(clink_evt)) {
+		u32 dropped;
+
+		if (kfifo_out_spinlocked(&esoc_udev->evt_fifo, &dropped,
+					 sizeof(dropped),
+					 &esoc_udev->evt_fifo_lock) == sizeof(dropped))
+			esoc_mdm_log("evt_fifo full for %s; dropped oldest event %u\n",
+				     esoc_clink->name, dropped);
+	}
 	err = kfifo_in_spinlocked(&esoc_udev->evt_fifo, &clink_evt, sizeof(clink_evt),
 				  &esoc_udev->evt_fifo_lock);
 	if (err != sizeof(clink_evt)) {
 		esoc_mdm_log("Unable to queue event %d; err: %d\n", evt, err);
-		pr_err("unable to queue event for %s\n", esoc_clink->name);
+		pr_err_ratelimited("unable to queue event for %s\n", esoc_clink->name);
 		return;
 	}
 	wake_up_interruptible(&esoc_udev->evt_wait);
