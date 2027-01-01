@@ -1181,8 +1181,11 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 	bool restore, skip_pcc;
 	int i;
 
-	/* The dim layer has the brightness then, do not apply it twice */
-	skip_pcc = cstate->fod_want_dim && oplus_display_dc_active();
+	/*
+	 * The PCC has the color temperature and the DC dimming. It would make the
+	 * light for the fingerprint sensor and the always-on display darker.
+	 */
+	skip_pcc = cstate->fod_want_dim || oplus_display_in_aod();
 	restore = atomic_xchg(&dpu_crtc->cp_restore_pending, 0) != 0;
 	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state) && !restore &&
 	    skip_pcc == dpu_crtc->pcc_skipped)

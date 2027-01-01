@@ -99,6 +99,18 @@ bool oplus_display_dc_active(void)
 }
 EXPORT_SYMBOL_GPL(oplus_display_dc_active);
 
+/* The composer has set LP1 or LP2, OFF is also not zero */
+bool oplus_display_in_aod(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	struct drm_connector *conn = desc && desc->get_connector ?
+				     desc->get_connector(READ_ONCE(g_panel_priv)) : NULL;
+	u32 lp = conn && conn->state ? conn->state->sde_lp : 0;
+
+	return lp == 1 || lp == 2;
+}
+EXPORT_SYMBOL_GPL(oplus_display_in_aod);
+
 static bool oplus_is_hbm_active(void)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
