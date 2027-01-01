@@ -865,6 +865,7 @@
 	qcom,bus-table-ddr = <0 781250 1171875 1761718 2136718 2660156
 			      3000000 3972656 5285156 6074218 7046875 8171875>;
 	qcom,bus-table-cnoc = <0 100>;
+	qcom,bus-accesses = <970>;
 
 	zap-shader {
 		firmware-name = "a650_zap.mdt";
