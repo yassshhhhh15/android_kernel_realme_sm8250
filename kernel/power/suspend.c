@@ -34,6 +34,7 @@
 #include <linux/time.h>
 #include <linux/timekeeping.h>
 #include <linux/wakeup_reason.h>
+#include <linux/hrtimer.h>
 #include <trace/hooks/suspend.h>
 
 #include "power.h"
@@ -136,6 +137,7 @@ static void s2idle_enter(void)
 
 static void s2idle_loop(void)
 {
+	timerfd_s2idle_hold(true);
 	pm_pr_dbg("suspend-to-idle\n");
 
 	/*
@@ -163,6 +165,7 @@ static void s2idle_loop(void)
 		s2idle_enter();
 	}
 
+	timerfd_s2idle_hold(false);
 	pm_pr_dbg("resume from suspend-to-idle\n");
 }
 

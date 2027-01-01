@@ -121,6 +121,7 @@ static void timerfd_resume_work(struct work_struct *work)
 }
 
 static DECLARE_WORK(timerfd_work, timerfd_resume_work);
+static bool timerfd_s2idle;
 
 /*
  * Invoked from timekeeping_resume(). Defer the actual update to work so
@@ -128,7 +129,22 @@ static DECLARE_WORK(timerfd_work, timerfd_resume_work);
  */
 void timerfd_resume(void)
 {
-	schedule_work(&timerfd_work);
+	/*
+	 * During s2idle, timekeeping is resumed for interrupts that are not
+	 * wakeups as well.  The deferred update would wake up time-change
+	 * timerfds, and an EPOLLWAKEUP waiter makes them a wakeup source that
+	 * ends s2idle instead of going back to sleep.
+	 */
+	if (!READ_ONCE(timerfd_s2idle))
+		schedule_work(&timerfd_work);
+}
+
+/* Hold updates while s2idle_loop() runs; flush once when it is over. */
+void timerfd_s2idle_hold(bool hold)
+{
+	WRITE_ONCE(timerfd_s2idle, hold);
+	if (!hold)
+		schedule_work(&timerfd_work);
 }
 
 static void __timerfd_remove_cancel(struct timerfd_ctx *ctx)
