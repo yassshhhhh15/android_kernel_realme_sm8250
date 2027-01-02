@@ -9,6 +9,8 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interconnect.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/irqchip.h>
 #include <linux/irqdesc.h>
@@ -340,6 +342,98 @@ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
 	irq_set_chained_handler_and_data(irq, NULL, NULL);
 }
 
+/*
+ * This panel shows the splash from its own memory until the first frame, but the
+ * DSI host only works after a reset of MDSS.
+ */
+static bool msm_mdss_splash_in_panel(void)
+{
+	const char *splash;
+
+	if (!of_machine_is_compatible("qcom,sm8250") || !saved_command_line)
+		return false;
+
+	splash = strstr(saved_command_line, "msm_drm.dsi_display0=");
+
+	return splash && strstr(splash, "ams662zs01");
+}
+
+/* INTF_1 of sm8250, which drives DSI_0 */
+#define SM8250_INTF_1			0x0ae6b800
+#define INTF_TEAR_SYNC_CONFIG_VSYNC	0x288
+#define INTF_TEAR_VSYNC_INIT_VAL	0x294
+#define INTF_TEAR_LINE_COUNT		0x2b0
+#define INTF_TEAR_AUTOREFRESH_CONFIG	0x2b4
+
+#define SM8250_DISP_CC			0x0af00000
+#define DISP_CC_MDSS_MDP_CBCR		0x200c
+#define DISP_CC_MDSS_GDSCR		0x3000
+
+/* The line counter of a transfer stays at the height until the next one */
+static bool msm_mdss_splash_idle(u32 line, u32 height)
+{
+	return !(line & 0xffff) || (line & 0xffff) >= height;
+}
+
+/*
+ * The bootloader sends its picture again with every refresh. The clock driver
+ * slows down the MDP when it registers, and the reset of MDSS can also hit a
+ * transfer. Both leave a broken picture in the memory of the panel, which shows
+ * it until the first frame. So stop right after a complete transfer, before any
+ * driver touches the display. The panel goes on with the picture in its memory.
+ */
+static int __init msm_mdss_stop_splash(void)
+{
+	void __iomem *cc, *intf;
+	u32 refresh, sync, height, line;
+	bool on;
+
+	if (!msm_mdss_splash_in_panel())
+		return 0;
+
+	cc = ioremap(SM8250_DISP_CC, 0x4000);
+	if (!cc)
+		return 0;
+	/* No access to the registers of MDSS without power and clock */
+	on = (readl(cc + DISP_CC_MDSS_GDSCR) & BIT(31)) &&
+	     (readl(cc + DISP_CC_MDSS_MDP_CBCR) & (BIT(31) | BIT(0))) == BIT(0);
+	iounmap(cc);
+	if (!on) {
+		pr_info("msm_mdss: handoff: no splash, MDSS is off\n");
+		return 0;
+	}
+
+	intf = ioremap(SM8250_INTF_1, 0x2c0);
+	if (!intf)
+		return 0;
+
+	refresh = readl(intf + INTF_TEAR_AUTOREFRESH_CONFIG);
+	if (refresh & BIT(31)) {
+		int ret;
+
+		height = readl(intf + INTF_TEAR_VSYNC_INIT_VAL) & 0xffff;
+		/* Wait for the start of a transfer, then for its end */
+		readl_poll_timeout(intf + INTF_TEAR_LINE_COUNT, line,
+				   !msm_mdss_splash_idle(line, height), 50, 40000);
+		ret = readl_poll_timeout(intf + INTF_TEAR_LINE_COUNT, line,
+					 msm_mdss_splash_idle(line, height), 50, 40000);
+
+		sync = readl(intf + INTF_TEAR_SYNC_CONFIG_VSYNC);
+		writel(sync & ~BIT(20), intf + INTF_TEAR_SYNC_CONFIG_VSYNC);
+		writel(refresh & ~BIT(31), intf + INTF_TEAR_AUTOREFRESH_CONFIG);
+		/* In case that the next transfer has just started */
+		msleep(20);
+		pr_info("msm_mdss: handoff: splash stopped at line %u of %u (%d), now %u\n",
+			line & 0xffff, height, ret,
+			readl(intf + INTF_TEAR_LINE_COUNT) & 0xffff);
+	}
+	iounmap(intf);
+
+	return 0;
+}
+/* Before the clock drivers */
+core_initcall(msm_mdss_stop_splash);
+
 static int msm_mdss_reset(struct device *dev)
 {
 	struct reset_control *reset;
@@ -349,8 +443,8 @@ static int msm_mdss_reset(struct device *dev)
 
 		if (splash && splash[21] && splash[21] != ' ' &&
 		    strncmp(splash + 21, "none", 4) != 0 &&
-		    /* This panel is reset at probe, so its splash cannot be kept */
-		    !strstr(splash, "ams662zs01")) {
+		    /* The splash of this panel is stopped before the reset */
+		    !msm_mdss_splash_in_panel()) {
 			dev_info(dev, "handoff: skipping MDSS_CORE_BCR reset to preserve bootloader splash\n");
 			return 0;
 		}
@@ -415,9 +509,12 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	int ret;
 	int irq;
 
-	ret = msm_mdss_reset(&pdev->dev);
-	if (ret)
-		return ERR_PTR(ret);
+	/* Otherwise mdss_probe() does it, that needs the clocks */
+	if (!msm_mdss_splash_in_panel()) {
+		ret = msm_mdss_reset(&pdev->dev);
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	msm_mdss = devm_kzalloc(&pdev->dev, sizeof(*msm_mdss), GFP_KERNEL);
 	if (!msm_mdss)
@@ -540,6 +637,19 @@ static int mdss_probe(struct platform_device *pdev)
 		return PTR_ERR(mdss);
 
 	platform_set_drvdata(pdev, mdss);
+
+	if (msm_mdss_splash_in_panel()) {
+		bool on = !pm_runtime_resume_and_get(dev);
+
+		ret = msm_mdss_reset(dev);
+		/* The next resume sets up MDSS again after the reset */
+		if (on)
+			pm_runtime_put_sync(dev);
+		if (ret) {
+			msm_mdss_destroy(mdss);
+			return ret;
+		}
+	}
 
 	if (!pm_runtime_resume_and_get(dev))
 		mdss->splash_rpm_held = true;
