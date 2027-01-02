@@ -74,6 +74,7 @@
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
+#include <linux/notifier.h>
 #include <linux/rcupdate.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -274,6 +275,8 @@ struct sm8250_rmnet_ctl {
 	bool fc_dying;
 	atomic_t fc_flush;		/* force-wake request (fatal error) */
 	struct delayed_work fc_work;
+	struct notifier_block netdev_nb;
+	bool netdev_nb_registered;
 	struct rmnet_fc_mux fc_mux[RMNET_FC_MAX_MUX];
 };
 
@@ -289,13 +292,27 @@ MODULE_PARM_DESC(fc_enable,
 static unsigned int fc_pause_timeout_ms = 2000;
 module_param(fc_pause_timeout_ms, uint, 0644);
 MODULE_PARM_DESC(fc_pause_timeout_ms,
-		 "Report (never resume) a mux flow-disabled longer than this (clamped 100..30000 ms)");
+		 "Warn when a mux is flow-disabled longer than this (clamped 100..30000 ms)");
+
+static unsigned int fc_recover_timeout_ms = 10000;
+module_param(fc_recover_timeout_ms, uint, 0644);
+MODULE_PARM_DESC(fc_recover_timeout_ms,
+		 "Force-wake a stalled mux after this duration without grant (0 = disabled, else 2000..60000 ms)");
 
 static unsigned long rmnet_fc_timeout_jiffies(void)
 {
 	unsigned int ms = READ_ONCE(fc_pause_timeout_ms);
 
 	return msecs_to_jiffies(clamp_t(unsigned int, ms, 100, 30000));
+}
+
+static unsigned long rmnet_fc_recover_jiffies(void)
+{
+	unsigned int ms = READ_ONCE(fc_recover_timeout_ms);
+
+	if (!ms)
+		return 0;
+	return msecs_to_jiffies(clamp_t(unsigned int, ms, 2000, 60000));
 }
 
 /*
@@ -535,6 +552,7 @@ static void rmnet_fc_work_fn(struct work_struct *work)
 	struct sm8250_rmnet_ctl *ctx = container_of(to_delayed_work(work),
 						 struct sm8250_rmnet_ctl, fc_work);
 	unsigned long timeout = rmnet_fc_timeout_jiffies();
+	unsigned long recover = rmnet_fc_recover_jiffies();
 	unsigned long next = 0;
 	bool flush = atomic_xchg(&ctx->fc_flush, 0);
 	bool rearm = false;
@@ -543,7 +561,7 @@ static void rmnet_fc_work_fn(struct work_struct *work)
 	spin_lock_bh(&ctx->fc_lock);
 	for (i = 0; i < RMNET_FC_MAX_MUX; i++) {
 		struct rmnet_fc_mux *m = &ctx->fc_mux[i];
-		unsigned long deadline;
+		unsigned long warn_deadline, rec_deadline;
 
 		if (!m->used || !m->stopped)
 			continue;
@@ -551,18 +569,36 @@ static void rmnet_fc_work_fn(struct work_struct *work)
 			rmnet_fc_force_wake(ctx, m, "reset");
 			continue;
 		}
-		if (m->wd_reported)
-			continue;
-		deadline = m->stop_jiffies + timeout;
-		if (time_after_eq(jiffies, deadline)) {
-			m->wd_reported = true;
-			atomic64_inc(&ctx->stats.fc_pause_timeout);
-			dev_warn(&ctx->mhi_dev->dev,
-				 "RMNET_CTL DFC mux=%u paused > %u ms awaiting grant (queues stay stopped)\n",
-				 m->mux_id, jiffies_to_msecs(timeout));
-		} else if (!rearm || time_before(deadline, next)) {
-			next = deadline;
-			rearm = true;
+		if (recover) {
+			rec_deadline = m->stop_jiffies + recover;
+			if (time_after_eq(jiffies, rec_deadline)) {
+				atomic64_inc(&ctx->stats.fc_pause_timeout);
+				dev_warn(&ctx->mhi_dev->dev,
+					 "RMNET_CTL DFC mux=%u stalled >= %u ms without grant; force-waking queues\n",
+					 m->mux_id, jiffies_to_msecs(recover));
+				rmnet_fc_force_wake(ctx, m, "wd-timeout");
+				continue;
+			}
+		}
+		if (!m->wd_reported) {
+			warn_deadline = m->stop_jiffies + timeout;
+			if (time_after_eq(jiffies, warn_deadline)) {
+				m->wd_reported = true;
+				atomic64_inc(&ctx->stats.fc_pause_timeout);
+				dev_warn(&ctx->mhi_dev->dev,
+					 "RMNET_CTL DFC mux=%u paused > %u ms awaiting grant\n",
+					 m->mux_id, jiffies_to_msecs(timeout));
+			} else if (!rearm || time_before(warn_deadline, next)) {
+				next = warn_deadline;
+				rearm = true;
+			}
+		}
+		if (recover && m->stopped) {
+			rec_deadline = m->stop_jiffies + recover;
+			if (!rearm || time_before(rec_deadline, next)) {
+				next = rec_deadline;
+				rearm = true;
+			}
 		}
 	}
 	if (rearm && !ctx->fc_dying)
@@ -570,6 +606,48 @@ static void rmnet_fc_work_fn(struct work_struct *work)
 				   time_after(next, jiffies) ?
 				   next - jiffies : 0);
 	spin_unlock_bh(&ctx->fc_lock);
+}
+
+static int rmnet_fc_netdev_event(struct notifier_block *nb,
+				 unsigned long event, void *ptr)
+{
+	struct sm8250_rmnet_ctl *ctx = container_of(nb, struct sm8250_rmnet_ctl,
+						    netdev_nb);
+	struct net_device *vnd = netdev_notifier_info_to_dev(ptr);
+	const struct rmnet_priv_head *priv;
+	struct rmnet_fc_mux *m;
+
+	if (event != NETDEV_DOWN && event != NETDEV_UNREGISTER &&
+	    event != NETDEV_UP)
+		return NOTIFY_DONE;
+
+	if (!vnd || !net_eq(dev_net(vnd), &init_net))
+		return NOTIFY_DONE;
+	if (!vnd->rtnl_link_ops || !vnd->rtnl_link_ops->kind ||
+	    strcmp(vnd->rtnl_link_ops->kind, "rmnet"))
+		return NOTIFY_DONE;
+
+	priv = netdev_priv(vnd);
+	if (!priv->real_dev || strcmp(priv->real_dev->name, "rmnet_mhi0"))
+		return NOTIFY_DONE;
+
+	spin_lock_bh(&ctx->fc_lock);
+	if (!ctx->fc_dying) {
+		m = rmnet_fc_find(ctx, priv->mux_id, false);
+		if (m) {
+			if (event == NETDEV_DOWN || event == NETDEV_UNREGISTER) {
+				bitmap_zero(m->known, RMNET_FC_NBEARER);
+				rmnet_fc_force_wake(ctx, m,
+						    event == NETDEV_DOWN ?
+						    "ndev-down" : "ndev-unreg");
+			} else if (m->stopped) {
+				rmnet_fc_force_wake(ctx, m, "ndev-up");
+			}
+		}
+	}
+	spin_unlock_bh(&ctx->fc_lock);
+
+	return NOTIFY_DONE;
 }
 
 static unsigned int rmnet_fc_paused_now(struct sm8250_rmnet_ctl *ctx)
@@ -1269,6 +1347,13 @@ static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
 	list_add(&ctx->node, &rmnet_ctl_devices);
 	mutex_unlock(&rmnet_ctl_lock);
 
+	ctx->netdev_nb.notifier_call = rmnet_fc_netdev_event;
+	rc = register_netdevice_notifier(&ctx->netdev_nb);
+	if (rc)
+		dev_warn(&mhi_dev->dev, "failed to register netdev notifier: %d\n", rc);
+	else
+		ctx->netdev_nb_registered = true;
+
 	ctx->dbgfs_dir = debugfs_create_dir(SM8250_RMNET_CTL_DBGFS, NULL);
 	if (!IS_ERR_OR_NULL(ctx->dbgfs_dir) &&
 	    !debugfs_create_file("stats", 0444, ctx->dbgfs_dir, ctx,
@@ -1294,6 +1379,10 @@ static void sm8250_rmnet_ctl_remove(struct mhi_device *mhi_dev)
 		spin_lock_bh(&ctx->fc_lock);
 		ctx->fc_dying = true;
 		spin_unlock_bh(&ctx->fc_lock);
+		if (ctx->netdev_nb_registered) {
+			unregister_netdevice_notifier(&ctx->netdev_nb);
+			ctx->netdev_nb_registered = false;
+		}
 		cancel_delayed_work_sync(&ctx->fc_work);
 		spin_lock_bh(&ctx->fc_lock);
 		for (i = 0; i < RMNET_FC_MAX_MUX; i++)
