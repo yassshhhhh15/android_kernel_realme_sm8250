@@ -383,7 +383,8 @@
 };
 
 &i2c13 {
-	/* Stock runs this bus at the default of 100 kHz. */
+	/* The default of the vendor driver, the one here is 100 kHz. */
+	clock-frequency = <400000>;
 	status = "okay";
 
 	/* FT3658U */
@@ -402,10 +403,11 @@
 	};
 };
 
-/* GPIO 11 has to stay high for the switch to see a USB-C headset. */
+/* GPIO 11 is high without a USB-C headset and low with one. */
 &fsa4480 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&fsa_hs_det>;
+	hs-det-gpios = <&tlmm 11 GPIO_ACTIVE_LOW>;
 };
 
 /* The amplifiers have no reset line here and the channels are swapped. */
@@ -466,6 +468,19 @@
 	io-channels = <&pm8150b_adc ADC5_AMUX_THM4_100K_PU>,
 		      <&pm8150b_adc ADC5_GPIO4_100K_PU>;
 	io-channel-names = "usb_temp", "usb_supplementary_temp";
+};
+
+/* Stock qcom,param-override-seq: 0x67, 0x0a, 0x0a, 0x00 */
+&usb_1_hsphy {
+	qcom,hs-disconnect-bp = <2156>;
+	qcom,squelch-detector-bp = <0>;
+	qcom,hs-amplitude-bp = <1560>;
+	qcom,pre-emphasis-duration-bp = <20000>;
+	qcom,pre-emphasis-amplitude-bp = <40000>;
+	qcom,hs-rise-fall-time-bp = <0>;
+	qcom,hs-crossover-voltage-microvolt = <28000>;
+	qcom,hs-output-impedance-micro-ohms = <6100000>;
+	qcom,ls-fs-output-impedance-bp = <1310>;
 };
 
 &i2c5 {
@@ -638,18 +653,15 @@
 	};
 };
 
-/* The port is USB 2.0 only; peripheral keeps ADB independent of Type-C. */
+/* The port is USB 2.0 only. */
 &usb_1 {
 	qcom,select-utmi-as-pipe-clk;
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
-	/delete-property/ usb-role-switch;
-	/delete-property/ role-switch-default-mode;
 };
 
 &usb_1_qmpphy {
@@ -701,11 +713,51 @@
 	output-low;
 };
 
+/* The same as in the common file, but AMIC5 is powered by MIC BIAS3 here */
+&sound {
+	audio-routing =
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS3",
+		"AMIC4", "MIC BIAS3",
+		"AMIC5", "MIC BIAS3",
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT",
+		"TX SWR_ADC2", "ADC3_OUTPUT",
+		"TX SWR_ADC3", "ADC4_OUTPUT",
+		"TX SWR_DMIC0", "DMIC1_OUTPUT",
+		"TX SWR_DMIC1", "DMIC2_OUTPUT",
+		"TX SWR_DMIC2", "DMIC3_OUTPUT",
+		"TX SWR_DMIC3", "DMIC4_OUTPUT",
+		"TX SWR_DMIC4", "DMIC5_OUTPUT",
+		"TX SWR_DMIC5", "DMIC6_OUTPUT",
+		"TX SWR_DMIC6", "DMIC7_OUTPUT",
+		"TX SWR_DMIC7", "DMIC8_OUTPUT",
+		"TX DMIC0", "VA DMIC0",
+		"TX DMIC1", "VA DMIC1",
+		"TX DMIC2", "VA DMIC2",
+		"TX DMIC3", "VA DMIC3",
+		"TX DMIC4", "VA DMIC4",
+		"TX DMIC5", "VA DMIC5",
+		"VA DMIC0", "MIC BIAS1",
+		"VA DMIC1", "MIC BIAS1",
+		"VA DMIC2", "MIC BIAS4",
+		"VA DMIC3", "MIC BIAS3",
+		"VA DMIC4", "MIC BIAS4",
+		"VA DMIC5", "MIC BIAS4";
+};
+
 &wcd938x {
 	qcom,micbias1-microvolt = <2700000>;
 	qcom,micbias2-microvolt = <2700000>;
 	qcom,micbias3-microvolt = <2700000>;
 	qcom,micbias4-microvolt = <1800000>;
+	qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
+						  426000 426000 426000 426000>;
+	qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+	qcom,mbhc-headphone-vthreshold-microvolt = <75000>;
 	/delete-property/ qcom,hphl-jack-type-normally-closed;
 };
 
