@@ -8722,6 +8722,34 @@ const struct firmware *aw8697_rtp_request_firmware_oos(struct aw8697 *aw8697)
 	return rtp_file;
 }
 
+static void aw8697_oos_shortvib_fallback(struct aw8697 *aw8697)
+{
+	pr_warn("%s: short-vibration RTP firmware unavailable, fallback to sine waveform (duration=%u ms)\n",
+		__func__, aw8697->duration);
+
+	aw8697->rtp_routine_on = 0;
+	aw8697->oos_shortvib_flag = 0;
+#ifdef CONFIG_OPLUS_HAPTIC_OOS
+	aw8697->sin_add_flag = 0;
+#endif
+	aw8697->rtp_init = 0;
+	aw8697->oos_shortvib_fallback = 1;
+
+	if (!aw8697->state)
+		return;
+
+	aw8697->activate_mode = AW8697_HAPTIC_ACTIVATE_RAM_MODE;
+	mutex_lock(&aw8697->lock);
+	if (aw8697->gain >= 0x75)
+		aw8697->gain = 0x75;
+	aw8697_haptic_set_gain(aw8697, aw8697->gain);
+	aw8697_haptic_set_repeat_wav_seq(aw8697, AW8697_WAVEFORM_INDEX_SINE_CYCLE);
+	mutex_unlock(&aw8697->lock);
+
+	cancel_work_sync(&aw8697->vibrator_work);
+	queue_work(system_highpri_wq, &aw8697->vibrator_work);
+}
+
 static unsigned int aw8697_rtp_max_num(const struct aw8697 *aw8697)
 {
 	if (aw8697->device_id == 815) {
@@ -8925,12 +8953,20 @@ static void aw8697_rtp_work_routine(struct work_struct *work)
 		aw8697->rtp_routine_on = 1;
 
 		if (aw8697->oos_shortvib_flag) {
+			if (aw8697->oos_shortvib_fallback) {
+				aw8697_oos_shortvib_fallback(aw8697);
+				return;
+			}
 			rtp_file = aw8697_rtp_request_firmware_oos(aw8697);
+			if (!rtp_file) {
+				aw8697_oos_shortvib_fallback(aw8697);
+				return;
+			}
 		} else {
 			rtp_file = aw8697_rtp_request_firmware(aw8697);
-		}
-		if (!rtp_file) {
-			return;
+			if (!rtp_file) {
+				return;
+			}
 		}
 	}
     aw8697->rtp_init = 0;
@@ -11215,7 +11251,7 @@ static ssize_t aw8697_activate_store(struct device *dev,
 #ifndef CONFIG_OPLUS_HAPTIC_OOS
     hrtimer_cancel(&aw8697->timer);
 #else
-    if (aw8697->device_id == 1815)
+    if (aw8697->device_id == 1815 || aw8697->oos_shortvib_fallback)
         hrtimer_cancel(&aw8697->timer);
 #endif
 
