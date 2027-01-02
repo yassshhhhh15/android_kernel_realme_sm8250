@@ -24,7 +24,6 @@
 
 #define BOOST_POOL_MAX_PAGES	(SZ_1G >> PAGE_SHIFT)
 #define BOOST_POOL_TIMEOUT	(2 * HZ)
-#define PAGES_TO_MB(x)		((x) >> (20 - PAGE_SHIFT))
 
 static struct ion_page_pool **boost_pools;
 static unsigned int boost_nr_pools;
