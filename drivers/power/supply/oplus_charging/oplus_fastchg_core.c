@@ -407,8 +407,10 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	int target_fcc = OPLUS_FCC_NORMAL_5V_MA;
 	int target_icl = OPLUS_ICL_SDP_MA;
 	int pd_icl_ma = 0;
+	int pd_cap_ma = 0;
 	bool allow_chg = true;
 	bool is_hv_pd = false;
+	bool has_tcpm_pd = false;
 	int notify = 0;
 
 	if (!g_oplus_chg.mp2650_ready)
@@ -519,19 +521,34 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	if (g_oplus_chg.normal_cool_down > 0)
 		target_fcc = min(target_fcc, max(300, target_fcc - g_oplus_chg.normal_cool_down * 200));
 
+	if (t->usb_type == POWER_SUPPLY_TYPE_USB_PD &&
+	    oplus_psy_bridge_get_tcpm_pd_icl_ma(&pd_icl_ma)) {
+		has_tcpm_pd = true;
+		pd_cap_ma = pd_icl_ma > 0 ? pd_icl_ma : OPLUS_ICL_SDP_MA;
+	}
+
 	/* Update non-VOOC HAL state (preserve latched VOOC/SVOOC info per 4.19 until real unplug) */
 	if (!g_oplus_chg.sv_active && !g_oplus_chg.sv_to_normal &&
 	    !g_oplus_chg.sv_to_warm && !g_oplus_chg.sv_dummy_started) {
 		if (is_hv_pd) {
+			int eff_icl = has_tcpm_pd ?
+				      min(OPLUS_ICL_PD_9V_MA, pd_cap_ma) :
+				      OPLUS_ICL_PD_9V_MA;
+			int pd_power_mw = eff_icl * 9;
+
 			g_oplus_chg.protocol_type = OPLUS_CHG_SUBTYPE_PD;
 			g_oplus_chg.fast_chg_type = OPLUS_CHG_SUBTYPE_PD;
-			g_oplus_chg.adapter_power_mw = 18000;
-			g_oplus_chg.ui_power_mw = 18000;
+			g_oplus_chg.adapter_power_mw = pd_power_mw;
+			g_oplus_chg.ui_power_mw = pd_power_mw;
 		} else if (t->usb_type == POWER_SUPPLY_TYPE_USB_DCP ||
 			   t->usb_type == POWER_SUPPLY_TYPE_USB_PD) {
+			int eff_icl = has_tcpm_pd ?
+				      min(OPLUS_ICL_DCP_MA, pd_cap_ma) :
+				      OPLUS_ICL_DCP_MA;
+
 			g_oplus_chg.protocol_type = OPLUS_CHG_SUBTYPE_DEFAULT;
 			g_oplus_chg.fast_chg_type = OPLUS_CHG_SUBTYPE_DEFAULT;
-			g_oplus_chg.adapter_power_mw = 10000;
+			g_oplus_chg.adapter_power_mw = eff_icl * 5;
 			g_oplus_chg.ui_power_mw = 0;
 		} else {
 			g_oplus_chg.protocol_type = OPLUS_CHG_SUBTYPE_DEFAULT;
@@ -553,12 +570,8 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	}
 
 	/* Respect the live TCPM PD contract during ordinary PD charging. */
-	if (t->usb_type == POWER_SUPPLY_TYPE_USB_PD &&
-	    oplus_psy_bridge_get_tcpm_pd_icl_ma(&pd_icl_ma)) {
-		int cap = pd_icl_ma > 0 ? pd_icl_ma : OPLUS_ICL_SDP_MA;
-
-		target_icl = min(target_icl, cap);
-	}
+	if (has_tcpm_pd)
+		target_icl = min(target_icl, pd_cap_ma);
 
 	oplus_mp2650_set_vfloat_mv(target_vfloat);
 	/* Do not resume pack charging with a stale bypass input limit. */
@@ -631,7 +644,7 @@ static void oplus_decimal_reset(void);
 static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
-	int prev_proto, prev_plc;
+	int prev_proto, prev_plc, prev_power, prev_ui_power;
 	bool prev_cutoff, prev_hot, prev_full, plc_changed;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
@@ -648,6 +661,8 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	mutex_lock(&g_oplus_chg.lock);
 	prev_proto = g_oplus_chg.protocol_type;
 	prev_plc = g_oplus_chg.plc_status;
+	prev_power = g_oplus_chg.adapter_power_mw;
+	prev_ui_power = g_oplus_chg.ui_power_mw;
 	prev_cutoff = g_oplus_chg.limit_cutoff;
 	prev_full = g_oplus_chg.batt_full;
 	if (t.bms_ts_ns && t.bms_ts_ns < g_oplus_chg.telem.bms_ts_ns)
@@ -671,7 +686,9 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	    prev_hot != READ_ONCE(g_oplus_chg.usb_port_hot) ||
 	    prev_full != READ_ONCE(g_oplus_chg.batt_full))
 		oplus_chg_notify_psy_changed();
-	if (plc_changed || prev_proto != g_oplus_chg.protocol_type)
+	if (plc_changed || prev_proto != g_oplus_chg.protocol_type ||
+	    prev_power != g_oplus_chg.adapter_power_mw ||
+	    prev_ui_power != g_oplus_chg.ui_power_mw)
 		oplus_chg_notify_hal_uevent();
 
 	if (!atomic_read(&oplus_unloading) && !atomic_read(&oplus_suspending))
@@ -737,6 +754,31 @@ static struct notifier_block oplus_fastchg_pm_nb = {
 	.notifier_call = oplus_fastchg_pm_notify,
 };
 
+static bool oplus_live_online(bool *ac_online)
+{
+	bool usb_on, pc_on;
+	int psy_type;
+	bool hold = READ_ONCE(g_oplus_chg.sv_transition_keep);
+
+	if (READ_ONCE(g_oplus_chg.otg_active)) {
+		if (ac_online)
+			*ac_online = false;
+		return false;
+	}
+
+	if (!oplus_psy_bridge_get_online_state(&usb_on, &pc_on, &psy_type)) {
+		usb_on = READ_ONCE(g_oplus_chg.telem.usb_online);
+		pc_on = READ_ONCE(g_oplus_chg.telem.pc_port_online);
+		psy_type = READ_ONCE(g_oplus_chg.telem.usb_type);
+	}
+
+	if (ac_online)
+		*ac_online = hold ||
+			     (usb_on && !pc_on &&
+			      psy_type != POWER_SUPPLY_TYPE_USB);
+	return hold || usb_on || pc_on;
+}
+
 /* ---------------- /sys/class/oplus_chg/battery ---------------- */
 static ssize_t charge_technology_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
@@ -750,14 +792,16 @@ static DEVICE_ATTR_RO(charge_technology);
 static ssize_t fast_charge_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	bool online = !g_oplus_chg.otg_active &&
-		      (g_oplus_chg.telem.usb_online || g_oplus_chg.sv_transition_keep);
+	bool online = false;
 	bool vooc_keep = (g_oplus_chg.sv_to_normal || g_oplus_chg.sv_to_warm ||
 			  g_oplus_chg.sv_dummy_started) &&
 			 (g_oplus_chg.telem.batt_status != POWER_SUPPLY_STATUS_FULL);
-	int fast = (online &&
-		    (g_oplus_chg.sv_ing || g_oplus_chg.sv_active || vooc_keep ||
-		     g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_PD)) ? 1 : 0;
+	int fast;
+
+	oplus_live_online(&online);
+	fast = (online &&
+		(g_oplus_chg.sv_ing || g_oplus_chg.sv_active || vooc_keep ||
+		 g_oplus_chg.protocol_type == OPLUS_CHG_SUBTYPE_PD)) ? 1 : 0;
 	return sysfs_emit(buf, "%d\n", fast);
 }
 static DEVICE_ATTR_RO(fast_charge);
@@ -1110,31 +1154,6 @@ static struct attribute *oplus_battery_attrs[] = {
 ATTRIBUTE_GROUPS(oplus_battery);
 
 /* ---------------- /sys/class/oplus_chg/usb ---------------- */
-static bool oplus_live_online(bool *ac_online)
-{
-	bool usb_on, pc_on;
-	int psy_type;
-	bool hold = READ_ONCE(g_oplus_chg.sv_transition_keep);
-
-	if (READ_ONCE(g_oplus_chg.otg_active)) {
-		if (ac_online)
-			*ac_online = false;
-		return false;
-	}
-
-	if (!oplus_psy_bridge_get_online_state(&usb_on, &pc_on, &psy_type)) {
-		usb_on = READ_ONCE(g_oplus_chg.telem.usb_online);
-		pc_on = READ_ONCE(g_oplus_chg.telem.pc_port_online);
-		psy_type = READ_ONCE(g_oplus_chg.telem.usb_type);
-	}
-
-	if (ac_online)
-		*ac_online = hold ||
-			     (usb_on && !pc_on &&
-			      psy_type != POWER_SUPPLY_TYPE_USB);
-	return hold || usb_on || pc_on;
-}
-
 static ssize_t fast_chg_type_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {

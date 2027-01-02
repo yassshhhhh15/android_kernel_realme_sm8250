@@ -283,7 +283,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
-	int vbus_mv, vmax_mv, imax_ma, bstat, soc;
+	int vbus_mv, vmax_mv, next_vbus_mv, next_vmax_mv, imax_ma, bstat, soc;
 	bool changed = false;
 
 	/* 1. Read-only PM8150B USBIN / APSD / Type-C status */
@@ -464,6 +464,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 				tcpm_pd_icl_ma = min(tcpm_limit_ua, tcpm_imax_ua) / 1000;
 			else if (tcpm_online > 0 && tcpm_limit_ua > 0)
 				tcpm_pd_icl_ma = tcpm_limit_ua / 1000;
+			imax_ma = tcpm_pd_icl_ma > 0 ? tcpm_pd_icl_ma :
+				  OPLUS_ICL_SDP_MA;
 			bypass_icl_ma = tcpm_pd_icl_ma;
 		} else {
 			tcpm_pd = false;
@@ -476,10 +478,15 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 
 	oplus_bms_get_cached_snapshot(&snap);
 
+	next_vbus_mv = present ? vbus_mv : 0;
+	next_vmax_mv = present ? vmax_mv : 0;
+
 	mutex_lock(&b->lock);
 	if (b->usb_present != present || b->usb_online != online ||
 	    b->usb_psy_type != ptype || b->usb_sub_type != utype ||
 	    b->pc_online != pc_on || (pc_on && b->imax_ma != imax_ma) ||
+	    b->vmax_mv != next_vmax_mv ||
+	    (b->vbus_mv >= 7500) != (next_vbus_mv >= 7500) ||
 	    b->bypass_icl_ma != bypass_icl_ma ||
 	    b->tcpm_pd_active != tcpm_pd ||
 	    b->tcpm_pd_icl_ma != tcpm_pd_icl_ma)
@@ -492,8 +499,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	b->usb_psy_type = ptype;
 	b->usb_sub_type = utype;
 	b->usb_desc.type = ptype;
-	b->vbus_mv = present ? vbus_mv : 0;
-	b->vmax_mv = present ? vmax_mv : 0;
+	b->vbus_mv = next_vbus_mv;
+	b->vmax_mv = next_vmax_mv;
 	b->ibus_ma = present ? mp_ibus_ma : 0;
 	b->imax_ma = imax_ma;
 	b->bypass_icl_ma = bypass_icl_ma;

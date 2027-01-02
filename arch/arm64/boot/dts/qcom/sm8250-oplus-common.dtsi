@@ -1490,8 +1490,7 @@
 				       PDO_FIXED_DUAL_ROLE |
 				       PDO_FIXED_USB_COMM |
 				       PDO_FIXED_DATA_SWAP)
-			     PDO_FIXED(9000, 3000, 0)
-			     PDO_FIXED(12000, 2250, 0)>;
+			     PDO_FIXED(9000, 3000, 0)>;
 
 		ports {
 			#address-cells = <1>;
