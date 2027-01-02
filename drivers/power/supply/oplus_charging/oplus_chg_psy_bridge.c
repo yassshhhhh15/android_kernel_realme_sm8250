@@ -60,6 +60,7 @@
 #define BRIDGE_FAST_POLL_MS			150
 #define BRIDGE_APSD_WAIT_MS			1500
 #define BRIDGE_SDP_SETTLE_MS			350
+#define BRIDGE_PD_SETTLE_MS			600
 
 struct oplus_psy_bridge {
 	struct device *dev;
@@ -77,7 +78,9 @@ struct oplus_psy_bridge {
 
 	/* Cached live USB / PD / APSD state */
 	unsigned long plugin_jiffies;
+	unsigned long pd_since_jiffies;
 	bool apsd_pending;
+	bool pd_settling;
 	bool usb_present;
 	bool usb_online;
 	bool pc_online;
@@ -155,6 +158,22 @@ bool oplus_psy_bridge_get_tcpm_pd_icl_ma(int *icl_ma)
 		return false;
 	if (icl_ma)
 		*icl_ma = g_bridge->tcpm_pd_icl_ma;
+	return true;
+}
+
+bool oplus_psy_bridge_get_tcpm_pd_voltage(int *vmax_mv, bool *settling)
+{
+	guard(mutex)(&bridge_lock);
+	if (!g_bridge)
+		return false;
+
+	guard(mutex)(&g_bridge->lock);
+	if (!g_bridge->tcpm_pd_active)
+		return false;
+	if (vmax_mv)
+		*vmax_mv = g_bridge->vmax_mv;
+	if (settling)
+		*settling = g_bridge->pd_settling;
 	return true;
 }
 
@@ -280,6 +299,7 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 	bool mp_vin_pg = false, pmic_present, hw_vbus_known;
 	bool present, online = false, pc_on = false, pending = false;
 	bool otg, hold, pd_usb = false, tcpm_pd = false;
+	bool pd_settling = false, pd_settle_done = false;
 	bool apsd_done, enum_done, apsd_expired, sdp_settled;
 	enum power_supply_type ptype;
 	enum power_supply_usb_type utype;
@@ -476,6 +496,17 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		tcpm_pd = false;
 	}
 
+	if (!tcpm_pd) {
+		b->pd_since_jiffies = 0;
+	} else {
+		if (!b->pd_since_jiffies)
+			b->pd_since_jiffies = jiffies;
+		pd_settling = vmax_mv < 7500 && vbus_mv < 7500 &&
+			      time_before(jiffies,
+					  b->pd_since_jiffies +
+					  msecs_to_jiffies(BRIDGE_PD_SETTLE_MS));
+	}
+
 	oplus_bms_get_cached_snapshot(&snap);
 
 	next_vbus_mv = present ? vbus_mv : 0;
@@ -493,6 +524,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 		changed = true;
 
 	b->apsd_pending = pending;
+	pd_settle_done = b->pd_settling && !pd_settling;
+	b->pd_settling = pd_settling;
 	b->usb_present = present;
 	b->usb_online = online;
 	b->pc_online = pc_on;
@@ -525,6 +558,8 @@ static void oplus_psy_bridge_refresh(struct oplus_psy_bridge *b)
 			power_supply_changed(b->pc_psy);
 		if (b->batt_psy)
 			power_supply_changed(b->batt_psy);
+		oplus_chg_kick_monitor_immediate();
+	} else if (pd_settle_done) {
 		oplus_chg_kick_monitor_immediate();
 	}
 }
@@ -781,7 +816,8 @@ static void bridge_poll_work_fn(struct work_struct *work)
 	unsigned int next_ms;
 
 	oplus_psy_bridge_refresh(b);
-	next_ms = b->apsd_pending ? BRIDGE_FAST_POLL_MS : BRIDGE_POLL_MS;
+	next_ms = (b->apsd_pending || b->pd_settling) ?
+		  BRIDGE_FAST_POLL_MS : BRIDGE_POLL_MS;
 	queue_delayed_work(system_freezable_wq, &b->poll_work,
 			   msecs_to_jiffies(next_ms));
 }

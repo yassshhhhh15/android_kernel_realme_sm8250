@@ -225,6 +225,7 @@ bool oplus_psy_bridge_is_hw_present(void);
 void oplus_psy_bridge_kick_refresh(void);
 int oplus_psy_bridge_bypass_icl_ma(void);
 bool oplus_psy_bridge_get_tcpm_pd_icl_ma(int *icl_ma);
+bool oplus_psy_bridge_get_tcpm_pd_voltage(int *vmax_mv, bool *settling);
 bool oplus_psy_bridge_get_online_state(bool *usb_online, bool *pc_online,
 				       int *psy_type);
 int oplus_psy_bridge_dump_summary(char *buf, size_t len);

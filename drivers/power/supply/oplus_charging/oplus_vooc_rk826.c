@@ -1248,6 +1248,8 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 {
 	struct oplus_rk826_dev *rk = g_rk826;
 	bool eligible, allow_real;
+	bool pd_active, pd_settling = false, pd_hv = false;
+	int pd_vmax_mv = 0;
 
 	if (!rk)
 		return;
@@ -1313,8 +1315,18 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	rk->unplug_debounce = 0;
 	rk->unplug_since_jiffies = 0;
 
+	pd_active = oplus_psy_bridge_get_tcpm_pd_voltage(&pd_vmax_mv, &pd_settling);
+	pd_hv = (pd_active && pd_vmax_mv >= 7500) ||
+		(t->usb_type == POWER_SUPPLY_TYPE_USB_PD && t->usb_vbus_mv >= 7500);
+
 	/* Already in VOOC/SuperVOOC mode (handshake in progress) */
 	if (rk->switch_mode == OPLUS_SWITCH_VOOC_MODE) {
+		/* Release D+/D- immediately if HV PD settled before VOOC started. */
+		if (!g_oplus_chg.sv_active && pd_hv) {
+			rk826_hw_disengage_locked(rk);
+			rk->dummy_session = false;
+			rk->no_handshake = true;
+		}
 		mutex_unlock(&rk->proto_lock);
 		return;
 	}
@@ -1322,6 +1334,7 @@ void oplus_rk826_evaluate_switch(const struct oplus_chg_telemetry *t)
 	allow_real = rk826_allow_real_fastchg(rk, t);
 
 	eligible = !rk->no_handshake && t->valid && t->usb_present && t->usb_online &&
+		   !pd_settling && !pd_hv &&
 		   t->usb_vbus_mv < 7500 &&
 		   g_oplus_chg.mp2650_ready && oplus_enable_mp2650_ctrl &&
 		   (!t->cells_valid || (t->vcell_max_mv < OPLUS_VCELL_HARD_OVP_MV &&
