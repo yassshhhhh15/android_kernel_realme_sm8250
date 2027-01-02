@@ -47,9 +47,9 @@ static int qcom_bcl_psy_get_temp(struct thermal_zone_device *tz, int *temp)
 		ret = power_supply_get_property(psy,
 						POWER_SUPPLY_PROP_CURRENT_NOW,
 						&val);
-		/* Discharge current in mA (negative uA -> positive mA). */
-		if (!ret && val.intval < 0)
-			*temp = -(val.intval / 1000);
+		/* Discharge current in mA, charging is negative. */
+		if (!ret && val.intval > 0)
+			*temp = val.intval;
 		else
 			*temp = 0;
 		break;

@@ -128,8 +128,8 @@ int oplus_chg_read_telemetry_ex(struct oplus_chg_telemetry *t, bool force_sync)
 
 		if (!psy_read_int(bms, POWER_SUPPLY_PROP_CURRENT_NOW, &ua))
 			t->ibatt_ma = -(ua / 1000);
-		else if (!psy_read_int(batt, POWER_SUPPLY_PROP_CURRENT_NOW, &ua))
-			t->ibatt_ma = ua / 1000;
+		else if (!psy_read_int(batt, POWER_SUPPLY_PROP_CURRENT_NOW, &val))
+			t->ibatt_ma = -val;
 
 		psy_read_int(bms ? bms : batt, POWER_SUPPLY_PROP_CHARGE_FULL, &t->fcc_uah);
 		if (psy_read_int(bms ? bms : batt, POWER_SUPPLY_PROP_CHARGE_COUNTER, &t->rm_uah))

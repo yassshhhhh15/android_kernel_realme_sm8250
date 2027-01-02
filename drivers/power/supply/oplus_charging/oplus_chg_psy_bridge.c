@@ -726,8 +726,8 @@ static int bridge_batt_get_prop(struct power_supply *psy,
 		val->intval = snap.valid ? (snap.vpack_mv * 1000) : 7600000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		/* Positive = charging, negative = discharging */
-		val->intval = snap.valid ? (snap.ibatt_ma * 1000) : 0;
+		/* Signed mA like the vendor driver, negative = charging */
+		val->intval = snap.valid ? -snap.ibatt_ma : 0;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
 		val->intval = snap.valid ? snap.temp_deci : 250;
