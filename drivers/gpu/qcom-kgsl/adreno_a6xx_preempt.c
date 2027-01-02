@@ -4,6 +4,8 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/moduleparam.h>
+
 #include "adreno.h"
 #include "adreno_a6xx.h"
 #include "adreno_pm4types.h"
@@ -693,6 +695,10 @@ static int a6xx_preemption_ringbuffer_init(struct adreno_device *adreno_dev,
 	return 0;
 }
 
+static bool a650_preemption = true;
+module_param(a650_preemption, bool, 0444);
+MODULE_PARM_DESC(a650_preemption, "Use preemption on the Adreno 650 from the start");
+
 int a6xx_preemption_init(struct adreno_device *adreno_dev)
 {
 	u32 flags = ADRENO_FEATURE(adreno_dev, ADRENO_APRIV) ? KGSL_MEMDESC_PRIVILEGED : 0;
@@ -739,16 +745,16 @@ int a6xx_preemption_init(struct adreno_device *adreno_dev)
 		u32 *postamble = device->scratch->hostptr + SCRATCH_POSTAMBLE_OFFSET;
 		u32 count = 0;
 
-		if (adreno_is_a650(adreno_dev) &&
-		    ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
-			count += cp_protected_mode(adreno_dev,
-				&postamble[count], 0);
-		postamble[count++] = cp_type4_packet(A6XX_RBBM_PERFCTR_SRAM_INIT_CMD, 1);
-		postamble[count++] = 0x1;
-		if (adreno_is_a650(adreno_dev) &&
-		    ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
-			count += cp_protected_mode(adreno_dev,
-				&postamble[count], 1);
+		if (adreno_is_a650(adreno_dev)) {
+			/* The way of the vendor kernel for this GPU */
+			postamble[count++] = cp_type7_packet(CP_REG_RMW, 3);
+			postamble[count++] = A6XX_RBBM_PERFCTR_SRAM_INIT_CMD;
+			postamble[count++] = 0x0;
+			postamble[count++] = 0x1;
+		} else {
+			postamble[count++] = cp_type4_packet(A6XX_RBBM_PERFCTR_SRAM_INIT_CMD, 1);
+			postamble[count++] = 0x1;
+		}
 
 		postamble[count++] = cp_type7_packet(CP_WAIT_REG_MEM, 6);
 		postamble[count++] = 0x3;
@@ -761,6 +767,8 @@ int a6xx_preemption_init(struct adreno_device *adreno_dev)
 		preempt->postamble_len = count;
 	}
 
-	set_bit(ADRENO_DEVICE_PREEMPTION, &adreno_dev->priv);
+	/* Can be turned on with the attribute preemption of the device */
+	if (!adreno_is_a650(adreno_dev) || a650_preemption)
+		set_bit(ADRENO_DEVICE_PREEMPTION, &adreno_dev->priv);
 	return 0;
 }
