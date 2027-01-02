@@ -1844,6 +1844,9 @@ static void qc_usb_audio_offload_probe(struct snd_usb_audio *chip)
 	uadev[chip->card->number].chip = chip;
 	uadev[chip->card->number].sdev = sdev;
 
+	/* Some headsets hang if control messages follow too fast */
+	chip->quirk_flags |= QUIRK_FLAG_CTL_MSG_DELAY_5M;
+
 	alts = &intf->altsetting[0];
 	altsd = get_iface_desc(alts);
 
