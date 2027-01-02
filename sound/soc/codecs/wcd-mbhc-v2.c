@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <sound/soc.h>
 #include <sound/jack.h>
+#include <linux/input/ft3658u.h>
 #include "wcd-mbhc-v2.h"
 
 #define HS_DETECT_PLUG_TIME_MS		(3 * 1000)
@@ -413,6 +414,7 @@ static void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 	else
 		wcd_mbhc_report_plug_insertion(mbhc, jack_type);
 
+	ft3658u_headset_notify(insertion);
 }
 
 static void wcd_cancel_hs_detect_plug(struct wcd_mbhc *mbhc,

@@ -27,11 +27,16 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/property.h>
+#include <linux/pm_wakeup.h>
+#include <linux/proc_fs.h>
 #include <linux/ratelimit.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/sm8250_oplus_ofp.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 
 #include <linux/unaligned.h>
 
@@ -68,6 +73,30 @@
 #define TOUCH_EVENT_UP			0x01
 #define TOUCH_EVENT_ON			0x02
 #define TOUCH_EVENT_RESERVED		0x03
+
+#define FT3658U_REG_SMOOTH_LEVEL	0x85
+#define FT3658U_REG_CHARGER_MODE	0x8b
+#define FT3658U_REG_EDGE_MODE		0x8c
+#define FT3658U_REG_SENSITIVE_LEVEL	0xba
+#define FT3658U_REG_GAME_MODE		0xc3
+#define FT3658U_REG_HEADSET_MODE	0xc4
+#define FT3658U_GAME_240HZ		0x01
+#define FT3658U_GAME_180HZ		0x12
+#define FT3658U_GAME_720HZ		0x02
+#define FT3658U_REG_GESTURE_EN		0xd0
+#define FT3658U_REG_GESTURE_CONFIG1	0xd1
+#define FT3658U_REG_GESTURE_CONFIG2	0xd2
+#define FT3658U_REG_GESTURE_OUTPUT	0xd3
+#define FT3658U_REG_GESTURE_CONFIG4	0xd6
+#define FT3658U_REG_FOD_EN		0xcf
+#define FT3658U_FOD_EN			BIT(1)
+#define FT3658U_REG_FOD_INFO		0xe1
+#define FT3658U_EVENT_FOD		0x26
+#define FT3658U_GESTURE_POINTS		6
+#define FT3658U_GESTURE_MIN_MS		50	/* between two gestures */
+#define FT3658U_SCALE			8	/* steps per pixel */
+#define FT3658U_GESTURE_LEN		(2 + FT3658U_GESTURE_POINTS * 4)
+#define FT3658U_WAKE_MS			1000
 
 #define EDT_NAME_LEN			23
 #define EDT_SWITCH_MODE_RETRIES		10
@@ -152,6 +181,33 @@ struct edt_ft5x06_ts_data {
 	bool pm_suspended;
 	bool panel_off;
 	bool sleeping;
+
+	/* FT3658U only; changed with the interrupt disabled */
+	bool gesture_mode;
+	bool irq_wake;
+	bool fod_down;
+	u16 fod_x;
+	u16 fod_y;
+	/* protected by mutex */
+	bool fod_enabled;
+	u32 double_tap;
+	u32 gesture_mask;
+	u32 game_mode;
+	u32 direction;
+	u32 edge_limit;
+	u32 charging;
+	u32 smooth_level;
+	u32 sensitive_level;
+	bool headset;
+	wait_queue_head_t resume_wait;
+	spinlock_t gesture_lock;	/* protects gesture */
+	ktime_t gesture_time;		/* of the last report */
+	struct {
+		u8 type;
+		u8 clockwise;
+		u16 x[FT3658U_GESTURE_POINTS];
+		u16 y[FT3658U_GESTURE_POINTS];
+	} gesture;
 };
 
 static DEFINE_MUTEX(ft3658u_lock);
@@ -304,21 +360,237 @@ static const struct regmap_config edt_M06_i2c_regmap_config = {
 	.write = edt_M06_i2c_write,
 };
 
+/* Gesture numbers of the vendor framework in /proc/touchpanel/coordinate */
+enum ft3658u_gesture {
+	FT3658U_GESTURE_NONE = 0,
+	FT3658U_GESTURE_DOUBLE_TAP = 1,
+	FT3658U_GESTURE_UP_VEE = 2,
+	FT3658U_GESTURE_DOWN_VEE = 3,
+	FT3658U_GESTURE_LEFT_VEE = 4,
+	FT3658U_GESTURE_RIGHT_VEE = 5,
+	FT3658U_GESTURE_CIRCLE = 6,
+	FT3658U_GESTURE_DOUBLE_SWIPE = 7,
+	FT3658U_GESTURE_LEFT2RIGHT = 8,
+	FT3658U_GESTURE_RIGHT2LEFT = 9,
+	FT3658U_GESTURE_UP2DOWN = 10,
+	FT3658U_GESTURE_DOWN2UP = 11,
+	FT3658U_GESTURE_M = 12,
+	FT3658U_GESTURE_W = 13,
+	FT3658U_GESTURE_SINGLE_TAP = 16,
+	FT3658U_GESTURE_HEART = 17,
+};
+
+static const struct {
+	u8 id;		/* reported by the firmware */
+	u8 type;
+	u8 clockwise;	/* 2: has no direction */
+	u8 config;	/* enable register, 0 if it cannot be switched */
+	u8 bit;
+} ft3658u_gestures[] = {
+	{ 0x20, FT3658U_GESTURE_RIGHT2LEFT, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(0) },
+	{ 0x21, FT3658U_GESTURE_LEFT2RIGHT, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(1) },
+	{ 0x22, FT3658U_GESTURE_DOWN2UP, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(2) },
+	{ 0x23, FT3658U_GESTURE_UP2DOWN, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(3) },
+	{ 0x24, FT3658U_GESTURE_DOUBLE_TAP, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(4) },
+	{ 0x25, FT3658U_GESTURE_DOUBLE_SWIPE, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(5) },
+	{ 0x27, FT3658U_GESTURE_SINGLE_TAP, 2, FT3658U_REG_GESTURE_CONFIG1, BIT(7) },
+	{ 0x57, FT3658U_GESTURE_CIRCLE, 1, FT3658U_REG_GESTURE_CONFIG2, BIT(0) },
+	{ 0x30, FT3658U_GESTURE_CIRCLE, 0, FT3658U_REG_GESTURE_CONFIG2, BIT(0) },
+	{ 0x31, FT3658U_GESTURE_W, 2, FT3658U_REG_GESTURE_CONFIG2, BIT(1) },
+	{ 0x32, FT3658U_GESTURE_M, 2, FT3658U_REG_GESTURE_CONFIG2, BIT(2) },
+	{ 0x51, FT3658U_GESTURE_RIGHT_VEE, 2, FT3658U_REG_GESTURE_CONFIG4, BIT(1) },
+	{ 0x52, FT3658U_GESTURE_LEFT_VEE, 2, FT3658U_REG_GESTURE_CONFIG4, BIT(2) },
+	{ 0x53, FT3658U_GESTURE_DOWN_VEE, 2, FT3658U_REG_GESTURE_CONFIG4, BIT(3) },
+	{ 0x54, FT3658U_GESTURE_UP_VEE, 2, FT3658U_REG_GESTURE_CONFIG4, BIT(4) },
+	{ 0x55, FT3658U_GESTURE_HEART, 0 },
+	{ 0x59, FT3658U_GESTURE_HEART, 1 },
+};
+
+static void ft3658u_report_fod(struct edt_ft5x06_ts_data *tsdata, bool down, u8 area)
+{
+	struct fp_underscreen_info info = {
+		.touch_state = down,
+		.area_rate = area,
+		.x = tsdata->fod_x,
+		.y = tsdata->fod_y,
+	};
+
+	tsdata->fod_down = down;
+	opticalfp_irq_handler(&info);
+}
+
+/* The firmware detects a finger on the fingerprint sensor by itself */
+static void ft3658u_check_fod(struct edt_ft5x06_ts_data *tsdata, bool touched)
+{
+	u8 buf[9];
+	bool down;
+
+	if (regmap_bulk_read(tsdata->regmap, FT3658U_REG_FOD_INFO, buf, sizeof(buf)))
+		return;
+
+	if (buf[1] != FT3658U_EVENT_FOD || buf[8] > 1) {
+		/* The controller can miss the end, the next touch would be ignored */
+		if (tsdata->fod_down && !touched)
+			ft3658u_report_fod(tsdata, false, 0);
+		return;
+	}
+
+	down = !buf[8];
+	if (down == tsdata->fod_down)
+		return;
+
+	tsdata->fod_x = get_unaligned_be16(buf + 4);
+	tsdata->fod_y = get_unaligned_be16(buf + 6);
+	ft3658u_report_fod(tsdata, down, buf[2]);
+}
+
+static int ft3658u_write_fod_enable(struct edt_ft5x06_ts_data *tsdata)
+{
+	return regmap_update_bits(tsdata->regmap, FT3658U_REG_FOD_EN, FT3658U_FOD_EN,
+				  tsdata->fod_enabled ? FT3658U_FOD_EN : 0);
+}
+
+static bool ft3658u_gesture_enabled(struct edt_ft5x06_ts_data *tsdata, u8 type)
+{
+	/* 0: off, 1: on, 2: off while the proximity sensor is covered, 3: with single tap */
+	if (!(tsdata->double_tap & 1))
+		return false;
+	if (type == FT3658U_GESTURE_SINGLE_TAP && tsdata->double_tap == 3)
+		return true;
+	if (!tsdata->gesture_mask)
+		return type == FT3658U_GESTURE_DOUBLE_TAP;
+	return tsdata->gesture_mask & BIT(type);
+}
+
+static int ft3658u_enable_gestures(struct edt_ft5x06_ts_data *tsdata)
+{
+	u8 config1 = 0, config2 = 0, config4 = 0;
+	unsigned int val;
+	int i, error;
+
+	for (i = 0; i < ARRAY_SIZE(ft3658u_gestures); i++) {
+		if (!ft3658u_gesture_enabled(tsdata, ft3658u_gestures[i].type))
+			continue;
+		if (ft3658u_gestures[i].config == FT3658U_REG_GESTURE_CONFIG1)
+			config1 |= ft3658u_gestures[i].bit;
+		else if (ft3658u_gestures[i].config == FT3658U_REG_GESTURE_CONFIG2)
+			config2 |= ft3658u_gestures[i].bit;
+		else if (ft3658u_gestures[i].config == FT3658U_REG_GESTURE_CONFIG4)
+			config4 |= ft3658u_gestures[i].bit;
+	}
+
+	for (i = 0; i < 5; i++) {
+		error = regmap_write(tsdata->regmap, FT3658U_REG_GESTURE_CONFIG1, config1);
+		if (!error)
+			error = regmap_write(tsdata->regmap, FT3658U_REG_GESTURE_CONFIG2,
+					     config2);
+		if (!error)
+			error = regmap_write(tsdata->regmap, FT3658U_REG_GESTURE_CONFIG4,
+					     config4);
+		if (!error)
+			error = regmap_write(tsdata->regmap, FT3658U_REG_GESTURE_EN, 1);
+		usleep_range(1000, 2000);
+		if (!error)
+			error = regmap_read(tsdata->regmap, FT3658U_REG_GESTURE_EN, &val);
+		if (!error && val == 1)
+			return 0;
+	}
+
+	return error ?: -EIO;
+}
+
+static void ft3658u_handle_gesture(struct edt_ft5x06_ts_data *tsdata)
+{
+	u8 buf[FT3658U_GESTURE_LEN];
+	unsigned int val;
+	unsigned long flags;
+	int i, j;
+
+	pm_wakeup_event(&tsdata->client->dev, FT3658U_WAKE_MS);
+
+	/* The bus works again after the resume of the controller */
+	if (!wait_event_timeout(tsdata->resume_wait, !READ_ONCE(tsdata->pm_suspended),
+				msecs_to_jiffies(500)))
+		return;
+
+	if (regmap_read(tsdata->regmap, FT3658U_REG_GESTURE_EN, &val))
+		return;
+	if (val != 1) {
+		/* The firmware has restarted */
+		ft3658u_write_fod_enable(tsdata);
+		ft3658u_enable_gestures(tsdata);
+		return;
+	}
+
+	if (regmap_bulk_read(tsdata->regmap, FT3658U_REG_GESTURE_OUTPUT, buf, sizeof(buf)))
+		return;
+
+	if (buf[0] == FT3658U_EVENT_FOD) {
+		ft3658u_check_fod(tsdata, true);
+		return;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ft3658u_gestures); i++)
+		if (ft3658u_gestures[i].id == buf[0])
+			break;
+	if (i == ARRAY_SIZE(ft3658u_gestures) ||
+	    !ft3658u_gesture_enabled(tsdata, ft3658u_gestures[i].type))
+		return;
+
+	/*
+	 * The interrupt line stays low for a moment, so the same gesture is read
+	 * several times. Android takes two single taps for a double tap.
+	 */
+	if (ktime_ms_delta(ktime_get(), tsdata->gesture_time) < FT3658U_GESTURE_MIN_MS)
+		return;
+	tsdata->gesture_time = ktime_get();
+
+	spin_lock_irqsave(&tsdata->gesture_lock, flags);
+	tsdata->gesture.type = ft3658u_gestures[i].type;
+	tsdata->gesture.clockwise = ft3658u_gestures[i].clockwise;
+	for (j = 0; j < FT3658U_GESTURE_POINTS; j++) {
+		tsdata->gesture.x[j] = get_unaligned_be16(buf + 2 + j * 4);
+		tsdata->gesture.y[j] = get_unaligned_be16(buf + 4 + j * 4);
+	}
+	spin_unlock_irqrestore(&tsdata->gesture_lock, flags);
+
+	/* The framework reads the kind of gesture from procfs then */
+	input_report_key(tsdata->input, KEY_F4, 1);
+	input_sync(tsdata->input);
+	input_report_key(tsdata->input, KEY_F4, 0);
+	input_sync(tsdata->input);
+}
+
+static void ft3658u_restore_settings(struct edt_ft5x06_ts_data *tsdata);
+static void edt_ft5x06_ft3658u_release_all(struct edt_ft5x06_ts_data *tsdata);
+
 static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 {
 	struct edt_ft5x06_ts_data *tsdata = dev_id;
 	struct device *dev = &tsdata->client->dev;
 	u8 rdbuf[63];
 	int i, type, x, y, id;
+	bool touched = false;
 	int error;
+
+	if (tsdata->gesture_mode) {
+		ft3658u_handle_gesture(tsdata);
+		return IRQ_HANDLED;
+	}
 
 	memset(rdbuf, 0xff, sizeof(rdbuf));
 	if (tsdata->tdata_cmd == 0x01) {
 		error = regmap_bulk_read(tsdata->regmap, 0x01, rdbuf, 21);
 		if (!error && rdbuf[0] == 0xff && rdbuf[1] == 0xff &&
-		    rdbuf[2] == 0xff)
-			/* Firmware abnormal; ignore and let next read recover. */
+		    rdbuf[2] == 0xff) {
+			/* The firmware has reset itself, also the fingers are gone */
+			dev_warn_ratelimited(dev, "touch firmware reset\n");
+			ft3658u_restore_settings(tsdata);
+			edt_ft5x06_ft3658u_release_all(tsdata);
+			if (tsdata->fod_down)
+				ft3658u_report_fod(tsdata, false, 0);
 			goto out;
+		}
 		if (!error && tsdata->tdata_len > 21 && rdbuf[20] != 0xff)
 			regmap_bulk_read(tsdata->regmap, 22, rdbuf + 21,
 					 tsdata->tdata_len - 21);
@@ -362,11 +634,22 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 			if (type == TOUCH_EVENT_RESERVED)
 				continue;
 
-			x = get_unaligned_be16(buf) & 0x0fff;
-			y = get_unaligned_be16(buf + 2) & 0x0fff;
+			/* A finger without a finger count is not a real one */
+			if (type != TOUCH_EVENT_UP && !npts) {
+				dev_warn_ratelimited(dev, "invalid touch data\n");
+				touched = true;
+				goto fod;
+			}
+
+			/* The last three bits of both are in the fifth byte */
+			x = (get_unaligned_be16(buf) & 0x0fff) * FT3658U_SCALE +
+			    ((buf[4] >> 5) & 0x07);
+			y = (get_unaligned_be16(buf + 2) & 0x0fff) * FT3658U_SCALE +
+			    ((buf[4] >> 2) & 0x07);
 
 			if (type != TOUCH_EVENT_UP) {
 				active_mask |= BIT(id);
+				touched = true;
 				input_mt_slot(tsdata->input, id);
 				input_mt_report_slot_state(tsdata->input,
 							   MT_TOOL_FINGER, true);
@@ -413,6 +696,10 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 
 	input_mt_report_pointer_emulation(tsdata->input, true);
 	input_sync(tsdata->input);
+
+fod:
+	if (READ_ONCE(tsdata->fod_enabled) || tsdata->fod_down)
+		ft3658u_check_fod(tsdata, touched);
 
 out:
 	return IRQ_HANDLED;
@@ -1258,42 +1545,94 @@ static void edt_ft5x06_ft3658u_irq_set(struct edt_ft5x06_ts_data *tsdata,
 	}
 }
 
-static void edt_ft5x06_ft3658u_sleep(struct edt_ft5x06_ts_data *tsdata)
+/* Rejection of touches at the edges, for the orientation of the display */
+static int ft3658u_write_edge_mode(struct edt_ft5x06_ts_data *tsdata)
 {
-	mutex_lock(&tsdata->mutex);
-	if (tsdata->sleeping) {
-		mutex_unlock(&tsdata->mutex);
-		return;
-	}
+	unsigned int mode = 0;
 
-	edt_ft5x06_ft3658u_irq_set(tsdata, false);
-	edt_ft5x06_ft3658u_release_all(tsdata);
+	/* 0: portrait, 1 and 2: the two landscape orientations */
+	if (!(tsdata->edge_limit & 1) && tsdata->direction <= 2)
+		mode = tsdata->direction;
 
-	if (tsdata->reset_gpio)
-		regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE,
-			     PMOD_REGISTER_HIBERNATE);
-
-	tsdata->sleeping = true;
-	mutex_unlock(&tsdata->mutex);
+	return regmap_write(tsdata->regmap, FT3658U_REG_EDGE_MODE, mode);
 }
 
-static void edt_ft5x06_ft3658u_wake(struct edt_ft5x06_ts_data *tsdata)
+/* The vendor framework selects the report rate with these numbers */
+static int ft3658u_write_game_mode(struct edt_ft5x06_ts_data *tsdata)
+{
+	unsigned int rate;
+
+	switch (tsdata->game_mode) {
+	case 0:
+		rate = 0;
+		break;
+	case 180:
+		rate = FT3658U_GAME_180HZ;
+		break;
+	case 600:
+		rate = FT3658U_GAME_720HZ;
+		break;
+	default:
+		rate = FT3658U_GAME_240HZ;
+		break;
+	}
+
+	return regmap_write(tsdata->regmap, FT3658U_REG_GAME_MODE, rate);
+}
+
+/* Filter the noise of a charger */
+static int ft3658u_write_charger_mode(struct edt_ft5x06_ts_data *tsdata)
+{
+	return regmap_write(tsdata->regmap, FT3658U_REG_CHARGER_MODE, !!tsdata->charging);
+}
+
+/* The levels of the settings app, with the values of the vendor device tree */
+static const u8 ft3658u_smooth_levels[] = { 255, 15, 40, 80, 160, 240 };
+static const u8 ft3658u_sensitive_levels[] = { 255, 30, 25, 20, 15, 5 };
+
+static int ft3658u_write_smooth_level(struct edt_ft5x06_ts_data *tsdata)
+{
+	return regmap_write(tsdata->regmap, FT3658U_REG_SMOOTH_LEVEL,
+			    ft3658u_smooth_levels[tsdata->smooth_level]);
+}
+
+static int ft3658u_write_sensitive_level(struct edt_ft5x06_ts_data *tsdata)
+{
+	return regmap_write(tsdata->regmap, FT3658U_REG_SENSITIVE_LEVEL,
+			    ft3658u_sensitive_levels[tsdata->sensitive_level]);
+}
+
+/* A reset clears the settings */
+static void ft3658u_restore_settings(struct edt_ft5x06_ts_data *tsdata)
+{
+	if (tsdata->fod_enabled)
+		ft3658u_write_fod_enable(tsdata);
+	if (tsdata->game_mode)
+		ft3658u_write_game_mode(tsdata);
+	if (tsdata->direction)
+		ft3658u_write_edge_mode(tsdata);
+	if (tsdata->charging)
+		ft3658u_write_charger_mode(tsdata);
+	if (tsdata->headset)
+		regmap_write(tsdata->regmap, FT3658U_REG_HEADSET_MODE, 1);
+	if (tsdata->smooth_level)
+		ft3658u_write_smooth_level(tsdata);
+	if (tsdata->sensitive_level)
+		ft3658u_write_sensitive_level(tsdata);
+}
+
+/* Leave hibernation, with the interrupt disabled */
+static void ft3658u_restart(struct edt_ft5x06_ts_data *tsdata)
 {
 	unsigned int mode = 0;
 	u8 dummy[21];
 	int retry;
 
-	mutex_lock(&tsdata->mutex);
-	if (!tsdata->sleeping || tsdata->pm_suspended || tsdata->panel_off) {
-		mutex_unlock(&tsdata->mutex);
-		return;
-	}
-
 	if (tsdata->reset_gpio) {
 		gpiod_set_value_cansleep(tsdata->reset_gpio, 1);
 		msleep(5);
 		gpiod_set_value_cansleep(tsdata->reset_gpio, 0);
-		msleep(300);
+		msleep(200);
 	}
 
 	regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE, 0x00);
@@ -1308,6 +1647,80 @@ static void edt_ft5x06_ft3658u_wake(struct edt_ft5x06_ts_data *tsdata)
 
 	/* Flush any power-on dummy frame so level-low INT releases cleanly. */
 	regmap_bulk_read(tsdata->regmap, 0x01, dummy, sizeof(dummy));
+
+	ft3658u_restore_settings(tsdata);
+}
+
+static void edt_ft5x06_ft3658u_sleep(struct edt_ft5x06_ts_data *tsdata)
+{
+	mutex_lock(&tsdata->mutex);
+	if (tsdata->sleeping) {
+		mutex_unlock(&tsdata->mutex);
+		return;
+	}
+
+	edt_ft5x06_ft3658u_irq_set(tsdata, false);
+	edt_ft5x06_ft3658u_release_all(tsdata);
+
+	/* Stay awake for gestures and the fingerprint sensor if they are in use */
+	if ((tsdata->double_tap || tsdata->fod_enabled) && !tsdata->pm_suspended) {
+		int error = ft3658u_enable_gestures(tsdata);
+
+		if (!error) {
+			tsdata->gesture_mode = true;
+			tsdata->sleeping = true;
+			edt_ft5x06_ft3658u_irq_set(tsdata, true);
+			mutex_unlock(&tsdata->mutex);
+			return;
+		}
+		dev_warn(&tsdata->client->dev, "failed to enable gestures: %d\n", error);
+	}
+
+	if (tsdata->fod_down)
+		ft3658u_report_fod(tsdata, false, 0);
+
+	if (tsdata->reset_gpio)
+		regmap_write(tsdata->regmap, PMOD_REGISTER_OPMODE,
+			     PMOD_REGISTER_HIBERNATE);
+
+	tsdata->sleeping = true;
+	mutex_unlock(&tsdata->mutex);
+}
+
+static void edt_ft5x06_ft3658u_wake(struct edt_ft5x06_ts_data *tsdata)
+{
+	mutex_lock(&tsdata->mutex);
+	if (!tsdata->sleeping || tsdata->pm_suspended || tsdata->panel_off) {
+		mutex_unlock(&tsdata->mutex);
+		return;
+	}
+
+	if (tsdata->gesture_mode) {
+		unsigned int val;
+
+		/*
+		 * The reset makes the firmware calibrate again, or it may report
+		 * touches that are not there. Leave it out only for a finger on
+		 * the fingerprint sensor, which would be lost.
+		 */
+		edt_ft5x06_ft3658u_irq_set(tsdata, false);
+		tsdata->gesture_mode = false;
+		if (tsdata->fod_down) {
+			regmap_write(tsdata->regmap, FT3658U_REG_HEADSET_MODE,
+				     tsdata->headset);
+			if (!regmap_write(tsdata->regmap, FT3658U_REG_GESTURE_EN, 0) &&
+			    !regmap_read(tsdata->regmap, FT3658U_REG_GESTURE_EN, &val) &&
+			    !val) {
+				tsdata->sleeping = false;
+				edt_ft5x06_ft3658u_irq_set(tsdata, true);
+				mutex_unlock(&tsdata->mutex);
+				return;
+			}
+			ft3658u_report_fod(tsdata, false, 0);
+		}
+	}
+
+	ft3658u_restart(tsdata);
 	edt_ft5x06_ft3658u_release_all(tsdata);
 
 	tsdata->sleeping = false;
@@ -1350,6 +1763,262 @@ void ft3658u_panel_notify(bool on)
 	mutex_unlock(&ft3658u_lock);
 }
 EXPORT_SYMBOL_GPL(ft3658u_panel_notify);
+
+/* The controller can filter the noise of a wired headset */
+void ft3658u_headset_notify(bool plugged)
+{
+	struct edt_ft5x06_ts_data *tsdata;
+
+	mutex_lock(&ft3658u_lock);
+	tsdata = ft3658u_tsdata;
+	if (tsdata) {
+		mutex_lock(&tsdata->mutex);
+		if (tsdata->headset != plugged) {
+			tsdata->headset = plugged;
+			if (!tsdata->pm_suspended && !tsdata->sleeping)
+				regmap_write(tsdata->regmap, FT3658U_REG_HEADSET_MODE,
+					     plugged);
+		}
+		mutex_unlock(&tsdata->mutex);
+	}
+	mutex_unlock(&ft3658u_lock);
+}
+EXPORT_SYMBOL_GPL(ft3658u_headset_notify);
+
+/* Apply settings that change while the screen is off */
+static void ft3658u_update_gestures(struct edt_ft5x06_ts_data *tsdata)
+{
+	int error;
+
+	lockdep_assert_held(&tsdata->mutex);
+
+	if (!tsdata->sleeping || tsdata->pm_suspended)
+		return;
+
+	if (!tsdata->gesture_mode) {
+		if (!tsdata->double_tap && !tsdata->fod_enabled)
+			return;
+		ft3658u_restart(tsdata);
+	}
+
+	edt_ft5x06_ft3658u_irq_set(tsdata, false);
+	error = ft3658u_enable_gestures(tsdata);
+	if (error) {
+		dev_warn(&tsdata->client->dev, "failed to enable gestures: %d\n", error);
+		return;
+	}
+	tsdata->gesture_mode = true;
+	edt_ft5x06_ft3658u_irq_set(tsdata, true);
+}
+
+#define FT3658U_PROC(_name)							\
+static int ft3658u_##_name##_open(struct inode *inode, struct file *file)	\
+{										\
+	return single_open(file, ft3658u_##_name##_show, pde_data(inode));	\
+}										\
+static const struct proc_ops ft3658u_##_name##_ops = {				\
+	.proc_open = ft3658u_##_name##_open,					\
+	.proc_read = seq_read,							\
+	.proc_write = ft3658u_##_name##_write,					\
+	.proc_lseek = seq_lseek,						\
+	.proc_release = single_release,						\
+}
+
+static int ft3658u_double_tap_enable_show(struct seq_file *m, void *v)
+{
+	struct edt_ft5x06_ts_data *tsdata = m->private;
+
+	seq_printf(m, "%u\n", tsdata->double_tap);
+	return 0;
+}
+
+static ssize_t ft3658u_double_tap_enable_write(struct file *file, const char __user *ubuf,
+					       size_t count, loff_t *ppos)
+{
+	struct edt_ft5x06_ts_data *tsdata = pde_data(file_inode(file));
+	u32 val;
+	int error;
+
+	error = kstrtou32_from_user(ubuf, count, 0, &val);
+	if (error)
+		return error;
+	/* The other values are for functions this controller does not have */
+	if (val > 3)
+		return count;
+
+	mutex_lock(&tsdata->mutex);
+	tsdata->double_tap = val;
+	ft3658u_update_gestures(tsdata);
+	mutex_unlock(&tsdata->mutex);
+
+	return count;
+}
+FT3658U_PROC(double_tap_enable);
+
+static int ft3658u_double_tap_enable_indep_show(struct seq_file *m, void *v)
+{
+	struct edt_ft5x06_ts_data *tsdata = m->private;
+
+	seq_printf(m, "%x\n", tsdata->gesture_mask);
+	return 0;
+}
+
+static ssize_t ft3658u_double_tap_enable_indep_write(struct file *file,
+						     const char __user *ubuf,
+						     size_t count, loff_t *ppos)
+{
+	struct edt_ft5x06_ts_data *tsdata = pde_data(file_inode(file));
+	u32 val;
+	int error;
+
+	/* Written as a decimal number, but shown in hexadecimal */
+	error = kstrtou32_from_user(ubuf, count, 10, &val);
+	if (error)
+		return error;
+
+	mutex_lock(&tsdata->mutex);
+	tsdata->gesture_mask = val;
+	ft3658u_update_gestures(tsdata);
+	mutex_unlock(&tsdata->mutex);
+
+	return count;
+}
+FT3658U_PROC(double_tap_enable_indep);
+
+static int ft3658u_fp_enable_show(struct seq_file *m, void *v)
+{
+	struct edt_ft5x06_ts_data *tsdata = m->private;
+
+	seq_printf(m, "%u\n", tsdata->fod_enabled);
+	return 0;
+}
+
+static ssize_t ft3658u_fp_enable_write(struct file *file, const char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	struct edt_ft5x06_ts_data *tsdata = pde_data(file_inode(file));
+	u32 val;
+	int error;
+
+	error = kstrtou32_from_user(ubuf, count, 0, &val);
+	if (error)
+		return error;
+
+	mutex_lock(&tsdata->mutex);
+	WRITE_ONCE(tsdata->fod_enabled, !!val);
+	if (!tsdata->pm_suspended && (!tsdata->sleeping || tsdata->gesture_mode)) {
+		error = ft3658u_write_fod_enable(tsdata);
+		if (error)
+			dev_warn(&tsdata->client->dev,
+				 "failed to set fingerprint detection: %d\n", error);
+	} else {
+		ft3658u_update_gestures(tsdata);
+	}
+	mutex_unlock(&tsdata->mutex);
+
+	return count;
+}
+FT3658U_PROC(fp_enable);
+
+/*
+ * Settings for touches, written at once or after the next reset. The framework also
+ * writes commands for other controllers there, which the vendor kernel ignores.
+ */
+#define FT3658U_SETTING(_name, _field, _base, _max, _apply)			\
+static int ft3658u_##_name##_show(struct seq_file *m, void *v)			\
+{										\
+	struct edt_ft5x06_ts_data *tsdata = m->private;				\
+										\
+	seq_printf(m, _base == 16 ? "%x\n" : "%u\n", tsdata->_field);		\
+	return 0;								\
+}										\
+static ssize_t ft3658u_##_name##_write(struct file *file, const char __user *ubuf, \
+				       size_t count, loff_t *ppos)		\
+{										\
+	struct edt_ft5x06_ts_data *tsdata = pde_data(file_inode(file));		\
+	u32 val;								\
+	int error;								\
+										\
+	error = kstrtou32_from_user(ubuf, count, _base, &val);			\
+	if (error)								\
+		return error == -EFAULT ? error : count;			\
+	if (val > _max)								\
+		return count;							\
+										\
+	mutex_lock(&tsdata->mutex);						\
+	tsdata->_field = val;							\
+	if (!tsdata->pm_suspended && (!tsdata->sleeping || tsdata->gesture_mode)) { \
+		error = _apply(tsdata);						\
+		if (error)							\
+			dev_warn(&tsdata->client->dev, "failed to set " #_name ": %d\n", \
+				 error);					\
+	}									\
+	mutex_unlock(&tsdata->mutex);						\
+										\
+	return count;								\
+}										\
+FT3658U_PROC(_name)
+
+FT3658U_SETTING(game_switch_enable, game_mode, 16, U32_MAX - 1, ft3658u_write_game_mode);
+FT3658U_SETTING(oplus_tp_direction, direction, 10, 2, ft3658u_write_edge_mode);
+FT3658U_SETTING(oplus_tp_limit_enable, edge_limit, 16, 0x1f, ft3658u_write_edge_mode);
+FT3658U_SETTING(charge_detect, charging, 10, U32_MAX - 1, ft3658u_write_charger_mode);
+FT3658U_SETTING(smooth_level, smooth_level, 10, ARRAY_SIZE(ft3658u_smooth_levels) - 1,
+		ft3658u_write_smooth_level);
+FT3658U_SETTING(sensitive_level, sensitive_level, 10,
+		ARRAY_SIZE(ft3658u_sensitive_levels) - 1, ft3658u_write_sensitive_level);
+
+static int ft3658u_coordinate_show(struct seq_file *m, void *v)
+{
+	struct edt_ft5x06_ts_data *tsdata = m->private;
+	typeof(tsdata->gesture) gesture;
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&tsdata->gesture_lock, flags);
+	gesture = tsdata->gesture;
+	spin_unlock_irqrestore(&tsdata->gesture_lock, flags);
+
+	seq_printf(m, "%u", gesture.type);
+	for (i = 0; i < FT3658U_GESTURE_POINTS; i++)
+		seq_printf(m, ",%u:%u", gesture.x[i] / FT3658U_SCALE,
+			   gesture.y[i] / FT3658U_SCALE);
+	seq_printf(m, ",%u", gesture.clockwise);
+
+	return 0;
+}
+
+/* Tells the framework to use single taps in the always-on display */
+static int ft3658u_gesture_support_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%lu,\n", BIT(FT3658U_GESTURE_SINGLE_TAP));
+	return 0;
+}
+
+static void ft3658u_create_proc(struct edt_ft5x06_ts_data *tsdata)
+{
+	struct proc_dir_entry *dir = proc_mkdir("touchpanel", NULL);
+
+	if (!dir)
+		return;
+
+	proc_create_data("double_tap_enable", 0666, dir, &ft3658u_double_tap_enable_ops,
+			 tsdata);
+	proc_create_data("double_tap_enable_indep", 0666, dir,
+			 &ft3658u_double_tap_enable_indep_ops, tsdata);
+	proc_create_data("fp_enable", 0666, dir, &ft3658u_fp_enable_ops, tsdata);
+	proc_create_data("game_switch_enable", 0666, dir, &ft3658u_game_switch_enable_ops,
+			 tsdata);
+	proc_create_data("oplus_tp_direction", 0666, dir, &ft3658u_oplus_tp_direction_ops,
+			 tsdata);
+	proc_create_data("oplus_tp_limit_enable", 0664, dir,
+			 &ft3658u_oplus_tp_limit_enable_ops, tsdata);
+	proc_create_data("charge_detect", 0666, dir, &ft3658u_charge_detect_ops, tsdata);
+	proc_create_data("smooth_level", 0666, dir, &ft3658u_smooth_level_ops, tsdata);
+	proc_create_data("sensitive_level", 0666, dir, &ft3658u_sensitive_level_ops, tsdata);
+	proc_create_single_data("coordinate", 0444, dir, ft3658u_coordinate_show, tsdata);
+	proc_create_single("gesture_support", 0444, dir, ft3658u_gesture_support_show);
+}
 
 static int edt_ft5x06_ts_probe(struct i2c_client *client)
 {
@@ -1552,11 +2221,26 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 
 	touchscreen_parse_properties(input, true, &tsdata->prop);
 
+	/* The size in the device tree is in pixels */
+	if (tsdata->tdata_cmd == 0x01) {
+		tsdata->prop.max_x = (tsdata->prop.max_x + 1) * FT3658U_SCALE - 1;
+		tsdata->prop.max_y = (tsdata->prop.max_y + 1) * FT3658U_SCALE - 1;
+		input_abs_set_max(input, ABS_MT_POSITION_X, tsdata->prop.max_x);
+		input_abs_set_max(input, ABS_MT_POSITION_Y, tsdata->prop.max_y);
+	}
+
 	error = input_mt_init_slots(input, tsdata->max_support_points,
 				    INPUT_MT_DIRECT);
 	if (error) {
 		dev_err(&client->dev, "Unable to init MT slots.\n");
 		return error;
+	}
+
+	if (tsdata->tdata_cmd == 0x01) {
+		spin_lock_init(&tsdata->gesture_lock);
+		init_waitqueue_head(&tsdata->resume_wait);
+		input_set_capability(input, EV_KEY, KEY_F4);
+		device_init_wakeup(&client->dev, true);
 	}
 
 	error = input_register_device(input);
@@ -1583,6 +2267,7 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 		mutex_lock(&ft3658u_lock);
 		ft3658u_tsdata = tsdata;
 		mutex_unlock(&ft3658u_lock);
+		ft3658u_create_proc(tsdata);
 	}
 
 	dev_dbg(&client->dev,
@@ -1599,6 +2284,7 @@ static void edt_ft5x06_ts_remove(struct i2c_client *client)
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 
 	if (tsdata->tdata_cmd == 0x01) {
+		remove_proc_subtree("touchpanel", NULL);
 		mutex_lock(&ft3658u_lock);
 		if (ft3658u_tsdata == tsdata)
 			ft3658u_tsdata = NULL;
@@ -1615,17 +2301,19 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 	struct gpio_desc *reset_gpio = tsdata->reset_gpio;
 	int ret;
 
-	if (device_may_wakeup(dev))
-		return 0;
-
 	if (tsdata->tdata_cmd == 0x01) {
 		mutex_lock(&tsdata->mutex);
-		tsdata->pm_suspended = true;
+		WRITE_ONCE(tsdata->pm_suspended, true);
+		if (tsdata->gesture_mode)
+			tsdata->irq_wake = !enable_irq_wake(client->irq);
 		mutex_unlock(&tsdata->mutex);
 		cancel_work_sync(&tsdata->resume_work);
 		edt_ft5x06_ft3658u_sleep(tsdata);
 		return 0;
 	}
+
+	if (device_may_wakeup(dev))
+		return 0;
 
 	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
 		return 0;
@@ -1666,17 +2354,22 @@ static int edt_ft5x06_ts_resume(struct device *dev)
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 	int ret = 0;
 
-	if (device_may_wakeup(dev))
-		return 0;
-
 	if (tsdata->tdata_cmd == 0x01) {
 		mutex_lock(&tsdata->mutex);
-		tsdata->pm_suspended = false;
+		if (tsdata->irq_wake) {
+			disable_irq_wake(client->irq);
+			tsdata->irq_wake = false;
+		}
+		WRITE_ONCE(tsdata->pm_suspended, false);
+		wake_up(&tsdata->resume_wait);
 		if (!tsdata->panel_off)
 			schedule_work(&tsdata->resume_work);
 		mutex_unlock(&tsdata->mutex);
 		return 0;
 	}
+
+	if (device_may_wakeup(dev))
+		return 0;
 
 	if (tsdata->suspend_mode == EDT_PMODE_NOT_SUPPORTED)
 		return 0;
