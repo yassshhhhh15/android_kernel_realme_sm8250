@@ -47,3 +47,6 @@ CONFIG_DEBUG_INFO_BTF=y
 
 # Keep the messages of the whole boot
 CONFIG_LOG_BUF_SHIFT=20
+
+# The camera HAL asks for its memory in advance
+CONFIG_ION_BOOST_POOL=y

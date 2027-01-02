@@ -65,4 +65,19 @@ int ion_page_pool_nr_pages(struct ion_page_pool *pool);
  */
 int ion_page_pool_shrink(struct ion_page_pool *pool, gfp_t gfp_mask,
 			 int nr_to_scan);
+
+#ifdef CONFIG_ION_BOOST_POOL
+void ion_boost_pool_init(struct ion_page_pool **pools, unsigned int nr_pools);
+bool ion_boost_pool_is_filling(void);
+#else
+static inline void ion_boost_pool_init(struct ion_page_pool **pools,
+				       unsigned int nr_pools)
+{
+}
+
+static inline bool ion_boost_pool_is_filling(void)
+{
+	return false;
+}
+#endif
 #endif /* _ION_PAGE_POOL_H */

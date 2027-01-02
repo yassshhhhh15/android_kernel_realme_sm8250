@@ -6,6 +6,14 @@ config ION_SYSTEM_HEAP
 	  Choose this option to enable the Ion system heap. The system heap
 	  is backed by pages from the buddy allocator. If in doubt, say Y.
 
+config ION_BOOST_POOL
+	bool "Fill the pools of the Ion system heap for the camera"
+	depends on ION_SYSTEM_HEAP=y && PROC_FS
+	help
+	  Provide /proc/boost_pool, where the camera HAL of OPLUS devices says
+	  how much memory it needs soon. The pages are allocated in the
+	  background, so that the camera does not wait for them.
+
 config ION_CMA_HEAP
 	tristate "Ion CMA heap support"
 	depends on ION && DMA_CMA

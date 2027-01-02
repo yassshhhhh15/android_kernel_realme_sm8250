@@ -193,6 +193,8 @@ static int ion_system_heap_shrink(struct ion_heap *heap, gfp_t gfp_mask,
 
 	if (!nr_to_scan)
 		only_scan = 1;
+	else if (ion_boost_pool_is_filling())
+		return 0;
 
 	for (i = 0; i < NUM_ORDERS; i++) {
 		pool = sys_heap->pools[i];
@@ -319,6 +321,8 @@ static int __init ion_system_heap_init(void)
 			goto unwind;
 		}
 	}
+	/* The gralloc heap, which the camera HAL uses */
+	ion_boost_pool_init(system_heaps[1].pools, NUM_ORDERS);
 	return 0;
 
 unwind:
