@@ -53,6 +53,7 @@ ColorOS vendor compatibility:
 |---|---|---|---|---|---|---|
 | `kebab` | OnePlus 8T (`KB2000`) | `19805` | A/B | `kernel_log` | `sm8250-oplus-19805.dts` | Primary bring-up verified (`Enforcing`: 5G SDX55M/Voice, Spectra Camera + CVP/SYNX, Display/FP, Audio/Haptics, Wi-Fi 6/P2P, Charging) |
 | `findx3` | OPPO Find X3 (`PEDM00`) | `20061` | A-only | `oplusreserve5` | `sm8250-oplus-20061.dts` | Multi-DTB + S6E3HC3 + SSC + AW8697 + SDX55M + CVP + Camera DTSI wired (awaiting live test) |
+| `spartan` | realme GT NEO 3T (`RMX3371`) / realme Q5 Pro (`RMX3372`) | `21623` / `21733` | Virtual A/B | none | `sm8250-oplus-21623.dts` | Live verified on `RMX3371` (5G SDX55M, Display/FP, FT3658U touch, all 5 cameras probe, all sensors, Charging) |
 
 Additional SM8250 family projects registered in `tools/sm8250/target_profiles.json`:
 `19811` (OnePlus 8 Pro), `19821` (OnePlus 8), `19855` (OnePlus 8 TMO),
