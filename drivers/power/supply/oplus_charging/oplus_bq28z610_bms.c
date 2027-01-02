@@ -45,6 +45,31 @@
 #define BQ28Z610_MAC_CELL_CMD_DA1	0x0071
 #define BQ28Z610_MAC_CELL_DATA_ADDR	0x40
 
+/* BQ28Z610 alternate-manufacturer data (read-only Phase 1). */
+#define BQ28Z610_BATTINFO_CMD		0x0070
+#define BQ28Z610_BATTINFO_LEN		34
+#define BQ28Z610_BATTINFO_CHK_NONE	0x00
+#define BQ28Z610_BATTINFO_CHK_BASE	0xff
+#define BQ28Z610_BATTINFO_FUD_L		15
+#define BQ28Z610_BATTINFO_FUD_H		16
+#define BQ28Z610_BATTINFO_FUD_CHK	17
+#define BQ28Z610_BATTINFO_UI_SOH	18
+#define BQ28Z610_BATTINFO_UI_SOH_CHK	19
+#define BQ28Z610_BATTINFO_UI_CC_L	20
+#define BQ28Z610_BATTINFO_UI_CC_H	21
+#define BQ28Z610_BATTINFO_UI_CC_CHK	22
+#define BQ28Z610_BATTINFO_USED_FLAG	23
+#define BQ28Z610_BATTINFO_USED_FLAG_CHK	24
+#define BQ28Z610_BATTINFO_MANU_CMD	0x004d
+#define BQ28Z610_BATTINFO_MANU_LEN	4
+#define BQ28Z610_MAC_QMAX_CMD		0x0075
+#define BQ28Z610_MAC_QMAX_ADDR_A	0x40
+#define BQ28Z610_MAC_QMAX_ADDR_B	0x48
+#define BQ28Z610_MAC_QMAX_SIZE_A	4
+#define BQ28Z610_MAC_QMAX_SIZE_B	2
+#define BQ28Z610_QMAX_MIN		10
+#define BQ28Z610_QMAX_MAX		12000
+
 #define BQ_CTRL_DEVICE_TYPE		0x0001
 #define BQ_DEVICE_TYPE_BQ28Z610		0xffa5
 #define BQ_DEVICE_TYPE_BQ27541		0x0541
@@ -305,6 +330,174 @@ static bool bq_read_2cell_mv_locked(struct oplus_bms_dev *chip, int vpack_mv,
 	return true;
 }
 
+static int bq_tx_subcmd_locked(struct oplus_bms_dev *chip, u16 subcmd)
+{
+	struct i2c_client *client = chip->client;
+	u8 tx[3] = {
+		BQ28Z610_MAC_CELL_EN_ADDR,
+		subcmd & 0xff,
+		subcmd >> 8,
+	};
+	struct i2c_msg msg = { .addr = client->addr, .flags = 0, .len = 3, .buf = tx };
+	int rc;
+
+	rc = i2c_transfer(client->adapter, &msg, 1);
+	return rc == 1 ? 0 : (rc < 0 ? rc : -EIO);
+}
+
+/*
+ * Block reads longer than I2C_SMBUS_BLOCK_MAX (32) use separate write/read
+ * transfers, matching the stock OPLUS gauge access path.
+ */
+static int bq_read_block_long(struct oplus_bms_dev *chip, u8 reg, u8 *buf, size_t len)
+{
+	int rc;
+
+	if (len <= 32)
+		return bq_read_block(chip, reg, buf, len);
+	rc = i2c_master_send(chip->client, &reg, 1);
+	if (rc != 1)
+		return rc < 0 ? rc : -EIO;
+	rc = i2c_master_recv(chip->client, buf, len);
+	return rc == (int)len ? 0 : (rc < 0 ? rc : -EIO);
+}
+
+static bool bq_battinfo_field_ok(const u8 *buf, int start, int len, int chk_idx)
+{
+	int i, sum = 0;
+
+	if (buf[chk_idx] == BQ28Z610_BATTINFO_CHK_NONE)
+		return true;
+	for (i = 0; i < len; i++)
+		sum += buf[start + i];
+	return ((BQ28Z610_BATTINFO_CHK_BASE - sum) & 0xff) == buf[chk_idx];
+}
+
+/*
+ * Read BQ28Z610 VDM battinfo (UI SOH/CC, used flag, first usage date) and
+ * manufacture date.  Read-only; mirrors the stock OPLUS gauge layout.
+ */
+static void bq_read_battinfo_locked(struct oplus_bms_dev *chip)
+{
+	u8 buf[BQ28Z610_BATTINFO_LEN];
+	u8 manu[BQ28Z610_BATTINFO_MANU_LEN];
+	int retry, rc, last_rc = 0;
+
+	if (chip->device_type != BQ_DEVICE_TYPE_BQ28Z610)
+		return;
+
+	memset(buf, 0, sizeof(buf));
+	for (retry = 0; retry < 3; retry++) {
+		memset(buf, 0, sizeof(buf));
+		rc = bq_tx_subcmd_locked(chip, BQ28Z610_BATTINFO_CMD);
+		if (rc) {
+			last_rc = rc;
+			continue;
+		}
+		usleep_range(1000, 1500);
+		rc = bq_read_block_long(chip, BQ28Z610_MAC_CELL_EN_ADDR, buf, sizeof(buf));
+		if (rc) {
+			last_rc = rc;
+			continue;
+		}
+		if (buf[0] != (BQ28Z610_BATTINFO_CMD & 0xff) ||
+		    buf[1] != (BQ28Z610_BATTINFO_CMD >> 8)) {
+			last_rc = -EPROTO;
+			continue;
+		}
+		if (!bq_battinfo_field_ok(buf, BQ28Z610_BATTINFO_FUD_L, 2,
+					  BQ28Z610_BATTINFO_FUD_CHK) ||
+		    !bq_battinfo_field_ok(buf, BQ28Z610_BATTINFO_UI_SOH, 1,
+					  BQ28Z610_BATTINFO_UI_SOH_CHK) ||
+		    !bq_battinfo_field_ok(buf, BQ28Z610_BATTINFO_UI_CC_L, 2,
+					  BQ28Z610_BATTINFO_UI_CC_CHK) ||
+		    !bq_battinfo_field_ok(buf, BQ28Z610_BATTINFO_USED_FLAG, 1,
+					  BQ28Z610_BATTINFO_USED_FLAG_CHK)) {
+			last_rc = -EBADMSG;
+			continue;
+		}
+
+		chip->snap.first_usage_date = buf[BQ28Z610_BATTINFO_FUD_L] |
+					      (buf[BQ28Z610_BATTINFO_FUD_H] << 8);
+		chip->snap.ui_soh = buf[BQ28Z610_BATTINFO_UI_SOH];
+		chip->snap.ui_cc = buf[BQ28Z610_BATTINFO_UI_CC_L] |
+				   (buf[BQ28Z610_BATTINFO_UI_CC_H] << 8);
+		chip->snap.used_flag = buf[BQ28Z610_BATTINFO_USED_FLAG];
+		chip->snap.battinfo_valid = 1;
+		break;
+	}
+
+	chip->snap.battinfo_err = chip->snap.battinfo_valid ? 0 : last_rc;
+	chip->snap.battinfo_hdr[0] = buf[0];
+	chip->snap.battinfo_hdr[1] = buf[1];
+	chip->snap.battinfo_chk[0] = buf[BQ28Z610_BATTINFO_FUD_CHK];
+	chip->snap.battinfo_chk[1] = buf[BQ28Z610_BATTINFO_UI_SOH_CHK];
+	chip->snap.battinfo_chk[2] = buf[BQ28Z610_BATTINFO_UI_CC_CHK];
+	chip->snap.battinfo_chk[3] = buf[BQ28Z610_BATTINFO_USED_FLAG_CHK];
+	memcpy(chip->snap.battinfo_raw, buf, sizeof(chip->snap.battinfo_raw));
+	if (!chip->snap.battinfo_valid)
+		dev_info_once(chip->dev,
+			      "battinfo read failed rc=%d hdr=%02x,%02x chk=%02x,%02x,%02x,%02x\n",
+			      last_rc, buf[0], buf[1], buf[BQ28Z610_BATTINFO_FUD_CHK],
+			      buf[BQ28Z610_BATTINFO_UI_SOH_CHK],
+			      buf[BQ28Z610_BATTINFO_UI_CC_CHK],
+			      buf[BQ28Z610_BATTINFO_USED_FLAG_CHK]);
+
+	for (retry = 0; retry < 3; retry++) {
+		memset(manu, 0, sizeof(manu));
+		rc = bq_tx_subcmd_locked(chip, BQ28Z610_BATTINFO_MANU_CMD);
+		if (rc)
+			continue;
+		usleep_range(1000, 1500);
+		rc = bq_read_block(chip, BQ28Z610_MAC_CELL_EN_ADDR, manu, sizeof(manu));
+		if (rc || manu[0] != (BQ28Z610_BATTINFO_MANU_CMD & 0xff) ||
+		    manu[1] != (BQ28Z610_BATTINFO_MANU_CMD >> 8))
+			continue;
+
+		chip->snap.manu_date = manu[2] | (manu[3] << 8);
+		break;
+	}
+}
+
+static void bq_read_qmax_locked(struct oplus_bms_dev *chip)
+{
+	u8 a[BQ28Z610_MAC_QMAX_SIZE_A];
+	u8 b[BQ28Z610_MAC_QMAX_SIZE_B];
+	int retry, rc, q1, q2;
+
+	if (chip->device_type != BQ_DEVICE_TYPE_BQ28Z610)
+		return;
+
+	for (retry = 0; retry < 3; retry++) {
+		memset(a, 0, sizeof(a));
+		memset(b, 0, sizeof(b));
+		rc = bq_tx_subcmd_locked(chip, BQ28Z610_MAC_QMAX_CMD);
+		if (rc)
+			continue;
+		usleep_range(1000, 1500);
+		rc = bq_read_block(chip, BQ28Z610_MAC_QMAX_ADDR_A, a, sizeof(a));
+		if (rc)
+			continue;
+		rc = bq_tx_subcmd_locked(chip, BQ28Z610_MAC_QMAX_CMD);
+		if (rc)
+			continue;
+		usleep_range(1000, 1500);
+		rc = bq_read_block(chip, BQ28Z610_MAC_QMAX_ADDR_B, b, sizeof(b));
+		if (rc)
+			continue;
+
+		q1 = a[0] | (a[1] << 8);
+		q2 = a[2] | (a[3] << 8);
+		if (q1 < BQ28Z610_QMAX_MIN || q1 > BQ28Z610_QMAX_MAX ||
+		    q2 < BQ28Z610_QMAX_MIN || q2 > BQ28Z610_QMAX_MAX)
+			continue;
+
+		chip->snap.qmax1 = q1;
+		chip->snap.qmax2 = q2;
+		break;
+	}
+}
+
 /* ZY0603 has an unreliable SOH register. Read both Qmax values
  * only in a normal gauge window, never extend a VOOC reply transaction.
  */
@@ -426,6 +619,8 @@ static int oplus_bms_refresh_locked(struct oplus_bms_dev *chip, bool sample_soh)
 			if (val >= 0)
 				chip->snap.soh = val;
 			chip->next_soh = jiffies + (val < 0 ? 10 : 600) * HZ;
+			bq_read_battinfo_locked(chip);
+			bq_read_qmax_locked(chip);
 		}
 		chip->snap.valid = true;
 		chip->snap.cells_valid = cells_ok;
@@ -772,6 +967,13 @@ static int oplus_bms_probe(struct i2c_client *client)
 	chip->identity_valid = true;
 	chip->cells = of_property_read_bool(client->dev.of_node, "qcom,batt_bq28z610") ? 2 : 1;
 	chip->snap.soh = -1;
+	chip->snap.qmax1 = -1;
+	chip->snap.qmax2 = -1;
+	chip->snap.ui_soh = -1;
+	chip->snap.ui_cc = -1;
+	chip->snap.used_flag = -1;
+	chip->snap.first_usage_date = -1;
+	chip->snap.manu_date = -1;
 	if (of_property_read_u32(client->dev.of_node, "charge-full-design-microamp-hours",
 				 &design_uah) || design_uah < 500000 || design_uah > 20000000)
 		design_uah = 2250000 * chip->cells;
@@ -821,6 +1023,12 @@ static int oplus_bms_probe(struct i2c_client *client)
 			 chip->snap.soc, chip->snap.vpack_mv,
 			 chip->snap.cells_valid ? 1 : 0,
 			 chip->snap.cell1_mv, chip->snap.cell2_mv);
+	dev_info(&client->dev,
+		 "gauge battinfo valid=%d ui_soh=%d ui_cc=%d used_flag=%d fud=0x%04x manu=0x%04x qmax=%d/%d\n",
+		 chip->snap.battinfo_valid, chip->snap.ui_soh,
+		 chip->snap.ui_cc, chip->snap.used_flag,
+		 chip->snap.first_usage_date, chip->snap.manu_date,
+		 chip->snap.qmax1, chip->snap.qmax2);
 
 	WRITE_ONCE(g_oplus_bms, chip);
 

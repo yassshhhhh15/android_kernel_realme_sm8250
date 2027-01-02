@@ -28,6 +28,19 @@ struct oplus_bms_snapshot {
 	int fcc_uah;
 	int rm_uah;
 	int cycle_count;
+	/* Read-only gauge battinfo (BQ28Z610 VDM 0x70 / MAC 0x75). */
+	int qmax1;		/* cell1 Qmax, -1 unavailable */
+	int qmax2;		/* cell2 Qmax, -1 unavailable */
+	int battinfo_valid;	/* 1 if VDM battinfo read succeeded */
+	int ui_soh;		/* gauge-stored UI SOH, -1 unavailable */
+	int ui_cc;		/* gauge-stored UI cycle count, -1 unavailable */
+	int used_flag;		/* gauge-stored used flag, -1 unavailable */
+	int first_usage_date;	/* raw packed date, -1 unavailable */
+	int manu_date;		/* raw packed manufacture date, -1 unavailable */
+	int battinfo_err;	/* 0 ok, else last VDM read error */
+	u8 battinfo_hdr[2];
+	u8 battinfo_chk[4];
+	u8 battinfo_raw[26];
 	u16 flags;
 	u16 device_type;
 };

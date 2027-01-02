@@ -859,11 +859,42 @@ static ssize_t battery_soh_show(struct device *dev,
 {
 	struct oplus_bms_snapshot snap;
 
-	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid || snap.soh < 0)
 		return -ENODATA;
 	return sysfs_emit(buf, "%d\n", snap.soh);
 }
 static DEVICE_ATTR_RO(battery_soh);
+
+static ssize_t battery_qmax_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid ||
+	    snap.qmax1 < 0 || snap.qmax2 < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.qmax1 + snap.qmax2);
+}
+static DEVICE_ATTR_RO(battery_qmax);
+
+static ssize_t battery_battinfo_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	return sysfs_emit(buf,
+			  "valid=%d ui_soh=%d ui_cc=%d used_flag=%d first_usage_date=%d manu_date=0x%04x qmax1=%d qmax2=%d err=%d hdr=%02x,%02x chk=%02x,%02x,%02x,%02x raw=%*ph\n",
+			  snap.battinfo_valid, snap.ui_soh, snap.ui_cc,
+			  snap.used_flag, snap.first_usage_date,
+			  (u16)snap.manu_date, snap.qmax1, snap.qmax2,
+			  snap.battinfo_err, snap.battinfo_hdr[0], snap.battinfo_hdr[1],
+			  snap.battinfo_chk[0], snap.battinfo_chk[1],
+			  snap.battinfo_chk[2], snap.battinfo_chk[3],
+			  (int)sizeof(snap.battinfo_raw), snap.battinfo_raw);
+}
+static DEVICE_ATTR_RO(battery_battinfo);
 
 static ssize_t design_capacity_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
@@ -1135,6 +1166,8 @@ static struct attribute *oplus_battery_attrs[] = {
 	&dev_attr_battery_fcc.attr,
 	&dev_attr_design_capacity.attr,
 	&dev_attr_battery_soh.attr,
+	&dev_attr_battery_qmax.attr,
+	&dev_attr_battery_battinfo.attr,
 	&dev_attr_smartchg_soh_support.attr,
 	&dev_attr_battery_rm.attr,
 	&dev_attr_battery_cc.attr,
