@@ -127,6 +127,19 @@ struct oplus_display_panel_desc {
 	struct drm_connector *(*get_connector)(void *priv);
 	bool (*is_prepared)(void *priv);
 	bool (*is_hbm_active)(void *priv);
+	/*
+	 * Optional, to turn set_hbm() on and off without a visible step. The
+	 * panel then first goes to its highest normal level with begin_hbm(), and
+	 * set_hbm() does the rest with a later frame. hbm_steps() is 2 if this is
+	 * needed, 1 if set_hbm() is enough and 0 if the display is not on yet.
+	 */
+	unsigned int (*hbm_steps)(void *priv, bool enable);
+	bool (*is_hbm_between)(void *priv);
+	int (*begin_hbm)(void *priv, bool enable);
+	/* When set_hbm() can change the level after begin_hbm() */
+	ktime_t (*hbm_ready_time)(void *priv);
+	/* Time between two refreshes, it can differ from the display mode */
+	unsigned int (*refresh_us)(void *priv);
 	int (*set_hbm)(void *priv, bool enable);
 	u32 (*get_brightness)(void *priv);
 	int (*set_brightness)(void *priv, u32 val);
@@ -179,7 +192,11 @@ void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
 void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 			      u32 *dim_alpha, bool *want_hbm, bool *sync_hbm);
-/* -EINPROGRESS requests a matching dim_tx_done after encoder kickoff. */
+/*
+ * -EINPROGRESS requests a matching post_kickoff_hbm after encoder kickoff, which
+ * returns it again if dim_tx_done has to follow.
+ */
+int sm8250_ofp_post_kickoff_hbm(struct drm_crtc *crtc);
 int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status);
 int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 			       bool want_dim, bool dim_applied);
@@ -191,6 +208,7 @@ int oplus_display_get_dsc_slice(const struct drm_display_mode *mode,
 int oplus_display_post_first_frame(void);
 void oplus_display_pcc_update(u32 red);
 void oplus_display_wait_dc(u32 old, u32 level);
+void oplus_display_wait_level(void);
 bool oplus_display_dc_active(void);
 bool oplus_display_in_aod(void);
 void oplus_display_brightness_changed(u32 old, u32 level);
@@ -226,6 +244,8 @@ static inline void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 	if (sync_hbm)
 		*sync_hbm = false;
 }
+static inline int sm8250_ofp_post_kickoff_hbm(struct drm_crtc *crtc) { return -EINPROGRESS; }
+static inline void oplus_display_wait_level(void) {}
 static inline int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status)
 { return 0; }
 static inline int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,

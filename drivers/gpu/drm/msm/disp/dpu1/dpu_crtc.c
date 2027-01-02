@@ -1526,6 +1526,14 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 		}
 
 		if (wait_for_fod_dim) {
+			int ret = sm8250_ofp_post_kickoff_hbm(crtc);
+
+			wait_for_fod_dim = ret == -EINPROGRESS;
+			if (ret && !wait_for_fod_dim)
+				DPU_ERROR("crtc%d ofp hbm failed: %d\n", crtc->base.id, ret);
+		}
+
+		if (wait_for_fod_dim) {
 			int ret = -ENODEV;
 
 			/* SM8250 command-mode commit_done waits for PP_TX_DONE

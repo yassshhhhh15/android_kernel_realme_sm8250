@@ -49,6 +49,8 @@ struct samsung_ams662zs01 {
 	struct mutex lock;
 	bool prepared;
 	bool hbm_active;	/* full brightness for the fingerprint sensor */
+	bool hbm_between;	/* at the highest normal level, set_hbm() follows */
+	ktime_t hbm_between_time;
 	bool global_hbm;	/* last_bl is above the normal levels */
 	bool aod;		/* low power mode of the always-on display */
 	struct notifier_block ofp_nb;
@@ -125,39 +127,48 @@ static void ams662zs01_write_rate(struct mipi_dsi_multi_context *dsi_ctx, int vr
 		mipi_dsi_msleep(dsi_ctx, 17);
 }
 
-/* Stock qcom,mdss-dsi-hbm-{enter,exit}-switch-command, then the level */
+/*
+ * Stock qcom,mdss-dsi-hbm-{enter,exit}-switch-command, then the level. With
+ * @between, ams662zs01_ofp_begin_hbm() has sent the part before the wait.
+ */
 static void ams662zs01_write_hbm(struct samsung_ams662zs01 *ctx,
 				 struct mipi_dsi_multi_context *dsi_ctx,
-				 bool enable, u16 level)
+				 bool enable, bool between, u16 level)
 {
 	unsigned int delay_us = ams662zs01_hbm_delay_us(ctx);
 
+	if (between) {
+		s64 us = ktime_us_delta(ktime_get(), ctx->hbm_between_time);
+
+		delay_us = us < delay_us ? delay_us - us : 0;
+	}
+
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
-	if (enable) {
+	if (!between) {
+		if (!enable)
+			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x20);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x51, 0x07, 0xff);
-		if (!dsi_ctx->accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
+	}
+	if (!dsi_ctx->accum_err && delay_us)
+		usleep_range(delay_us, delay_us + 50);
+	if (enable) {
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02, 0x00);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x02, 0x90);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x90, 0x1c);
+		oplus_display_wait_level();
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0xe0);
 		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
 	} else {
-		/*
-		 * The dim layer is still visible, so stay at the highest normal
-		 * level while the mode changes, and restore the level at the end.
-		 */
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x20);
-		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x51, 0x07, 0xff);
-		if (!dsi_ctx->accum_err && delay_us)
-			usleep_range(delay_us, delay_us + 50);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x91, 0x02, 0x01);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x02, 0x90);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x90, 0x18);
 	}
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
-	if (!enable)
+	/* The dim layer is visible until now, so the level comes last */
+	if (!enable) {
+		oplus_display_wait_level();
 		mipi_dsi_dcs_write_var_seq_multi(dsi_ctx, 0x51, level >> 8, level & 0xff);
+	}
 }
 
 /* Stock qcom,mdss-dsi-aod-high-mode-command (50 nit) and nolp-command */
@@ -193,21 +204,25 @@ static int samsung_ams662zs01_set_hbm_locked(struct samsung_ams662zs01 *ctx, boo
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u16 level = enable ? AMS662ZS01_MAX : ctx->last_bl;
 	bool global_hbm = !ctx->aod && ctx->last_bl > AMS662ZS01_NORMAL_MAX;
+	bool between = ctx->hbm_between;
 
 	if (!ctx->prepared)
 		return -ENODEV;
-	if (ctx->hbm_active == enable)
+	if (ctx->hbm_active == enable && !between)
 		return 0;
 
+	WRITE_ONCE(ctx->hbm_between, false);
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	/* The high brightness mode does not work from the low power mode */
-	if (enable && ctx->aod)
+	if (enable && ctx->aod && !between)
 		ams662zs01_write_aod(&dsi_ctx, false);
 	/* Only the level changes if the mode is also on for the brightness */
-	if (enable ? ctx->global_hbm : global_hbm)
+	if (!between && (enable ? ctx->global_hbm : global_hbm)) {
+		oplus_display_wait_level();
 		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51, level >> 8, level & 0xff);
-	else
-		ams662zs01_write_hbm(ctx, &dsi_ctx, enable, level);
+	} else {
+		ams662zs01_write_hbm(ctx, &dsi_ctx, enable || global_hbm, between, level);
+	}
 
 	if (!enable) {
 		ctx->global_hbm = global_hbm;
@@ -229,12 +244,12 @@ static int ams662zs01_set_level_locked(struct samsung_ams662zs01 *ctx, u16 level
 
 	WRITE_ONCE(ctx->last_bl, level);
 	/* The low power mode has its own brightness */
-	if (!ctx->prepared || ctx->hbm_active || ctx->aod)
+	if (!ctx->prepared || ctx->hbm_active || ctx->hbm_between || ctx->aod)
 		return 0;
 
 	if (global_hbm != ctx->global_hbm) {
 		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		ams662zs01_write_hbm(ctx, &dsi_ctx, global_hbm, level);
+		ams662zs01_write_hbm(ctx, &dsi_ctx, global_hbm, false, level);
 		if (!dsi_ctx.accum_err)
 			ctx->global_hbm = global_hbm;
 		return dsi_ctx.accum_err;
@@ -255,7 +270,7 @@ static int ams662zs01_set_aod_locked(struct samsung_ams662zs01 *ctx, bool enable
 		return 0;
 
 	/* With the fingerprint light on, its end sets the mode */
-	if (!ctx->hbm_active) {
+	if (!ctx->hbm_active && !ctx->hbm_between) {
 		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		ams662zs01_write_aod(&dsi_ctx, enable);
 		if (dsi_ctx.accum_err)
@@ -355,7 +370,7 @@ static void ams662zs01_esd_work(struct work_struct *work)
 	if (!ctx->prepared || ctx->aod)
 		goto unlock;
 
-	if (ctx->hbm_active) {
+	if (ctx->hbm_active || ctx->hbm_between) {
 		ams662zs01_start_esd(ctx, AMS662ZS01_ESD_INTERVAL_MS);
 	} else if (ams662zs01_panel_works(ctx)) {
 		ctx->esd_valid = true;
@@ -419,6 +434,88 @@ static int ams662zs01_ofp_set_hbm(void *priv, bool enable)
 		ret = samsung_ams662zs01_set_hbm_locked(ctx, enable);
 	mutex_unlock(&ctx->lock);
 	return ret;
+}
+
+static bool ams662zs01_ofp_is_hbm_between(void *priv)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+
+	return ctx && READ_ONCE(ctx->hbm_between);
+}
+
+static unsigned int ams662zs01_ofp_hbm_steps(void *priv, bool enable)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	u16 level;
+
+	if (!ctx || !READ_ONCE(ctx->prepared) || !READ_ONCE(ctx->display_on))
+		return 0;
+	/* The mode is already on for the brightness */
+	if (enable)
+		return READ_ONCE(ctx->global_hbm) ? 1 : 2;
+
+	level = READ_ONCE(ctx->last_bl);
+	return READ_ONCE(ctx->aod) || !level || level > AMS662ZS01_NORMAL_MAX ? 1 : 2;
+}
+
+static int ams662zs01_ofp_begin_hbm(void *priv, bool enable)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx;
+	int ret = -ENODEV;
+
+	if (!ctx)
+		return -ENODEV;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared)
+		goto unlock;
+	ret = 0;
+	if (ctx->hbm_between || ctx->hbm_active == enable)
+		goto unlock;
+
+	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (enable && ctx->aod) {
+		oplus_display_wait_level();
+		ams662zs01_write_aod(&dsi_ctx, false);
+	}
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	/* Does nothing if it has waited before */
+	oplus_display_wait_level();
+	if (!enable)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x07, 0xff);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	ctx->hbm_between_time = ktime_get();
+	WRITE_ONCE(ctx->hbm_between, true);
+	WRITE_ONCE(ctx->hbm_active, false);
+	ctx->global_hbm = false;
+	ret = dsi_ctx.accum_err;
+unlock:
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
+static ktime_t ams662zs01_ofp_hbm_ready_time(void *priv)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+
+	return ktime_add_us(READ_ONCE(ctx->hbm_between_time), ams662zs01_hbm_delay_us(ctx));
+}
+
+static unsigned int ams662zs01_ofp_refresh_us(void *priv)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	int vrefresh = READ_ONCE(ctx->vrefresh);
+
+	/* The low power mode of the always-on display has 30 Hz */
+	if (READ_ONCE(ctx->aod) && !READ_ONCE(ctx->hbm_active) && !READ_ONCE(ctx->hbm_between))
+		vrefresh = 30;
+
+	return vrefresh > 0 ? USEC_PER_SEC / vrefresh : 0;
 }
 
 static u32 ams662zs01_ofp_get_brightness(void *priv)
@@ -591,7 +688,8 @@ static int ams662zs01_ofp_set_seed(void *priv, u32 mode)
 	mutex_lock(&ctx->lock);
 	ctx->seed_mode = mode;
 	/* Writing the same mode again takes 24 ms and shows on the display */
-	if (ctx->prepared && !ctx->hbm_active && ctx->seed_written != (int)mode)
+	if (ctx->prepared && !ctx->hbm_active && !ctx->hbm_between &&
+	    ctx->seed_written != (int)mode)
 		ret = ams662zs01_write_seed_locked(ctx, mode, true);
 	mutex_unlock(&ctx->lock);
 
@@ -703,6 +801,11 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.get_connector = ams662zs01_ofp_get_connector,
 	.is_prepared = ams662zs01_ofp_is_prepared,
 	.is_hbm_active = ams662zs01_ofp_is_hbm_active,
+	.hbm_steps = ams662zs01_ofp_hbm_steps,
+	.is_hbm_between = ams662zs01_ofp_is_hbm_between,
+	.begin_hbm = ams662zs01_ofp_begin_hbm,
+	.hbm_ready_time = ams662zs01_ofp_hbm_ready_time,
+	.refresh_us = ams662zs01_ofp_refresh_us,
 	.set_hbm = ams662zs01_ofp_set_hbm,
 	.get_brightness = ams662zs01_ofp_get_brightness,
 	.set_brightness = ams662zs01_ofp_set_brightness,
@@ -891,6 +994,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 		ctx->prepared = true;
 		ctx->vrefresh = 120;
 		ctx->hbm_active = false;
+		ctx->hbm_between = false;
 		ctx->global_hbm = false;
 		ctx->aod = false;
 		ctx->seed_written = -1;
@@ -919,6 +1023,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 	mod_delayed_work(system_wq, &ctx->on_work,
 			 msecs_to_jiffies(AMS662ZS01_ON_TIMEOUT_MS));
 	ctx->hbm_active = false;
+	ctx->hbm_between = false;
 	ctx->global_hbm = false;
 	ctx->aod = false;
 
@@ -962,6 +1067,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->hbm_active = false;
+	ctx->hbm_between = false;
 	ctx->global_hbm = false;
 	ctx->aod = false;
 

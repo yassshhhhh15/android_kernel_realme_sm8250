@@ -8,12 +8,16 @@
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/ioctl.h>
+#include <linux/kthread.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/oplus_devinfo.h>
+#include <linux/pm_qos.h>
 #include <linux/proc_fs.h>
+#include <linux/sched.h>
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
 #include <linux/sm8250_oplus_ofp.h>
@@ -70,6 +74,40 @@ static bool oplus_fod_dim_active;
 static bool oplus_fod_want_hbm;
 static bool oplus_fod_dim_applied;
 static int oplus_last_hbm_err;
+
+/* The commands of a step follow right after the kickoff of its frame */
+static struct {
+	bool pending;
+	bool want_hbm;
+	bool begin;
+	ktime_t at;	/* when the level has to change, 0 for at once */
+	ktime_t refresh;	/* the last one before the kickoff */
+	unsigned int period_us;
+	int ret;
+} oplus_step;
+
+/* A level that comes too late has to wait until the frame is sent */
+static struct kthread_worker *oplus_step_worker;
+static struct pm_qos_request oplus_step_qos;
+
+/*
+ * The panel changes its level at once, but shows a frame from the next refresh
+ * on, when its transfer also begins.
+ */
+static int light_offset_us = -1000;
+module_param(light_offset_us, int, 0644);
+MODULE_PARM_DESC(light_offset_us,
+		 "Time of the fingerprint light relative to the refresh that shows its frame");
+
+/* Two steps are visible as a change of the brightness after unlocking */
+static bool light_one_step = true;
+module_param(light_one_step, bool, 0644);
+MODULE_PARM_DESC(light_one_step, "Turn the fingerprint light on and off in one step like 4.19");
+
+static bool light_off_wait;
+module_param(light_off_wait, bool, 0644);
+MODULE_PARM_DESC(light_off_wait,
+		 "Wait for a refresh before the first frame without the fingerprint light");
 
 static int oplus_interpolate(int x, int xa, int xb, int ya, int yb)
 {
@@ -170,6 +208,39 @@ static unsigned int oplus_bl_to_alpha(unsigned int brightness)
 	return clamp(alpha, 0, 255);
 }
 
+/*
+ * The alpha is made for the high brightness mode. Get the same brightness at the
+ * highest normal level, which is the last entry of the table.
+ */
+static unsigned int oplus_alpha_between(unsigned int alpha)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	unsigned int max;
+
+	if (!desc || !desc->fod_lut || !desc->fod_lut_len)
+		return alpha;
+	max = 255 - min(desc->fod_lut[desc->fod_lut_len - 1].alpha, 254U);
+
+	return 255 - min(DIV_ROUND_CLOSEST((255 - alpha) * 255, max), 255U);
+}
+
+static bool oplus_is_hbm_between(void)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+
+	return desc && desc->is_hbm_between && desc->is_hbm_between(READ_ONCE(g_panel_priv));
+}
+
+static unsigned int oplus_hbm_steps(bool enable)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	unsigned int steps;
+
+	steps = desc && desc->hbm_steps ? desc->hbm_steps(READ_ONCE(g_panel_priv), enable) : 0;
+
+	return READ_ONCE(light_one_step) ? min(steps, 1U) : steps;
+}
+
 /* The brightness that the user sees */
 static unsigned int oplus_get_real_brightness(void)
 {
@@ -192,7 +263,8 @@ void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	unsigned long flags;
-	bool pressed, dim, hbm, power_on;
+	bool pressed, dim, hbm, power_on, between = false;
+	unsigned int alpha;
 
 	spin_lock_irqsave(&oplus_fod_state_lock, flags);
 	power_on = oplus_kernel_power_status == OPLUS_DISPLAY_POWER_ON;
@@ -201,12 +273,25 @@ void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
 	hbm = oplus_fod_want_hbm && power_on;
 	spin_unlock_irqrestore(&oplus_fod_state_lock, flags);
 
+	/* Keep the dim layer for one more step when the light turns off */
+	if (power_on && !oplus_is_hbm_between()) {
+		if (hbm && dim && !oplus_is_hbm_active()) {
+			between = oplus_hbm_steps(true) == 2;
+		} else if (!hbm && !dim && oplus_is_hbm_active() &&
+			   READ_ONCE(oplus_fod_dim_applied) && oplus_hbm_steps(false) == 2) {
+			between = true;
+			dim = true;
+		}
+	}
+
 	if (fp_pressed)
 		*fp_pressed = pressed;
 	if (dim_active)
 		*dim_active = dim;
-	if (dim_alpha)
-		*dim_alpha = dim ? oplus_bl_to_alpha(oplus_get_real_brightness()) : 0;
+	if (dim_alpha) {
+		alpha = dim ? oplus_bl_to_alpha(oplus_get_real_brightness()) : 0;
+		*dim_alpha = between ? oplus_alpha_between(alpha) : alpha;
+	}
 	if (want_hbm)
 		*want_hbm = hbm;
 	if (sync_hbm)
@@ -306,6 +391,124 @@ void oplus_display_wait_dc(u32 old, u32 level)
 }
 EXPORT_SYMBOL_GPL(oplus_display_wait_dc);
 
+static int oplus_commit_crtc(void);
+
+/* The second step needs a frame, which the composer may not have */
+static void oplus_hbm_step_work_fn(struct work_struct *work)
+{
+	if (oplus_is_hbm_between())
+		oplus_commit_crtc();
+}
+static DECLARE_WORK(oplus_hbm_step_work, oplus_hbm_step_work_fn);
+
+/* Called by the panel driver right before the command that changes the level */
+void oplus_display_wait_level(void)
+{
+	s64 us;
+
+	if (!oplus_step.at)
+		return;
+	us = ktime_us_delta(oplus_step.at, ktime_get());
+	oplus_step.at = 0;
+	if (us > 0 && us < 50000)
+		usleep_range(us, us + 20);
+}
+EXPORT_SYMBOL_GPL(oplus_display_wait_level);
+
+/* Level of the frame that the panel gets with the next refresh after @now */
+static ktime_t oplus_level_time(ktime_t now)
+{
+	s64 us = ktime_us_delta(now, oplus_step.refresh);
+	s64 n = us > 0 ? div_u64(us, oplus_step.period_us) + 1 : 1;
+
+	return ktime_add_us(oplus_step.refresh, n * oplus_step.period_us +
+			    clamp(READ_ONCE(light_offset_us), -16000, 16000));
+}
+
+static void oplus_step_wait_refresh(struct drm_crtc *crtc)
+{
+	ktime_t now, refresh;
+
+	oplus_wait_crtc_vblanks(crtc, 1);
+	drm_crtc_vblank_count_and_time(crtc, &refresh);
+	now = ktime_get();
+	/* Without a working interrupt the time is old */
+	if (ktime_after(refresh, now) ||
+	    ktime_us_delta(now, refresh) > 2 * oplus_step.period_us)
+		refresh = now;
+	oplus_step.refresh = refresh;
+}
+
+/* The panel needs some time at the normal level before the next one */
+#define OPLUS_STEP_MARGIN_US	1000
+
+static void oplus_step_prepare(struct drm_crtc *crtc, bool between)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	int vrefresh = drm_mode_vrefresh(&crtc->state->adjusted_mode);
+	ktime_t ready;
+	int i;
+
+	oplus_step.period_us = desc->refresh_us ? desc->refresh_us(priv) : 0;
+	if (!oplus_step.period_us)
+		oplus_step.period_us = USEC_PER_SEC / (vrefresh > 0 ? vrefresh : 120);
+
+	oplus_step_wait_refresh(crtc);
+	if (!between || !desc->hbm_ready_time)
+		return;
+
+	ready = ktime_add_us(desc->hbm_ready_time(priv), OPLUS_STEP_MARGIN_US);
+	for (i = 0; i < 3 && ktime_before(oplus_level_time(ktime_get()), ready); i++)
+		oplus_step_wait_refresh(crtc);
+}
+
+static int oplus_ofp_hbm_step(bool want_hbm, bool begin)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	int ret;
+
+	mutex_lock(&oplus_hbm_hw_lock);
+	ret = begin ? desc->begin_hbm(priv, want_hbm) : desc->set_hbm(priv, want_hbm);
+	oplus_step.at = 0;
+	if (!ret && !begin && !want_hbm && READ_ONCE(oplus_seed_set) && desc->set_seed)
+		desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+	mutex_unlock(&oplus_hbm_hw_lock);
+
+	pr_info("oplus_ofp: %s(%s) bl=%u fp=%d rc=%d\n",
+		want_hbm ? "HBM_ENTER" : "HBM_EXIT", begin ? "begin" : "end",
+		oplus_get_brightness(), READ_ONCE(oplus_fp_pressed), ret);
+	if (begin)
+		queue_work(system_highpri_wq, &oplus_hbm_step_work);
+
+	return ret;
+}
+
+static void oplus_step_work_fn(struct kthread_work *work)
+{
+	cpu_latency_qos_update_request(&oplus_step_qos, 0);
+	oplus_step.ret = oplus_ofp_hbm_step(oplus_step.want_hbm, oplus_step.begin);
+	cpu_latency_qos_update_request(&oplus_step_qos, PM_QOS_DEFAULT_VALUE);
+}
+static DEFINE_KTHREAD_WORK(oplus_step_work, oplus_step_work_fn);
+
+static void oplus_step_init(void)
+{
+	struct kthread_worker *worker;
+
+	if (oplus_step_worker)
+		return;
+	worker = kthread_run_worker(0, "oplus_ofp");
+	if (IS_ERR(worker)) {
+		pr_err("oplus_ofp: no thread for the light: %ld\n", PTR_ERR(worker));
+		return;
+	}
+	sched_set_fifo(worker->task);
+	cpu_latency_qos_add_request(&oplus_step_qos, PM_QOS_DEFAULT_VALUE);
+	oplus_step_worker = worker;
+}
+
 static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 				bool want_dim, bool dim_applied, bool after_tx)
 {
@@ -315,6 +518,34 @@ static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 	bool prepared, cur_hbm;
 	ktime_t t0;
 	int ret = 0;
+
+	if (!after_tx && desc && desc->sync_hbm_with_commit && desc->set_hbm &&
+	    desc->begin_hbm && (!desc->is_prepared || desc->is_prepared(priv))) {
+		bool active = oplus_is_hbm_active(), between = oplus_is_hbm_between();
+		/* Only sm8250_ofp_get_fod_state() asks for the layer without the mode */
+		bool begin = !between && !dim_missing && want_dim && want_hbm != active &&
+			     (!want_hbm || oplus_hbm_steps(true) == 2);
+		bool direct = want_hbm && !active && !dim_missing && want_dim &&
+			      oplus_hbm_steps(true) == 1;
+
+		if (begin || between || direct) {
+			if (dim_missing)
+				want_hbm = READ_ONCE(oplus_hbm_mode) != 0;
+			oplus_step_prepare(crtc, between);
+			if (!dim_missing) {
+				oplus_step.want_hbm = want_hbm;
+				oplus_step.begin = begin;
+				oplus_step.pending = true;
+				WRITE_ONCE(oplus_fod_dim_applied, want_dim);
+				WRITE_ONCE(oplus_last_hbm_err, -EINPROGRESS);
+				return -EINPROGRESS;
+			}
+			ret = oplus_ofp_hbm_step(want_hbm, begin) ?: -ENOSPC;
+			WRITE_ONCE(oplus_fod_dim_applied, false);
+			WRITE_ONCE(oplus_last_hbm_err, ret);
+			return ret;
+		}
+	}
 
 	/*
 	 * LM programming only stages the mask. The panel still displays the
@@ -393,7 +624,7 @@ static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 			 * follow at once, so that both take effect together.
 			 */
 			if (!ret && desc->hbm_exit_wait_vblank &&
-			    !desc->hbm_exit_level_last)
+			    (!desc->hbm_exit_level_last || READ_ONCE(light_off_wait)))
 				oplus_wait_crtc_vblanks(crtc, 1);
 			if (!ret && READ_ONCE(oplus_seed_set) && desc->set_seed)
 				desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
@@ -416,6 +647,29 @@ int sm8250_ofp_pre_kickoff_hbm(struct drm_crtc *crtc, bool want_hbm,
 	return oplus_ofp_commit_hbm(crtc, want_hbm, want_dim, dim_applied, false);
 }
 EXPORT_SYMBOL_GPL(sm8250_ofp_pre_kickoff_hbm);
+
+/* Returns -EINPROGRESS if dim_tx_done() has to follow after the transfer */
+int sm8250_ofp_post_kickoff_hbm(struct drm_crtc *crtc)
+{
+	int ret;
+
+	if (!oplus_step.pending)
+		return -EINPROGRESS;
+
+	oplus_step.pending = false;
+	oplus_step.at = oplus_level_time(ktime_get());
+	if (oplus_step_worker) {
+		kthread_queue_work(oplus_step_worker, &oplus_step_work);
+		kthread_flush_work(&oplus_step_work);
+		ret = oplus_step.ret;
+	} else {
+		ret = oplus_ofp_hbm_step(oplus_step.want_hbm, oplus_step.begin);
+	}
+	WRITE_ONCE(oplus_last_hbm_err, ret);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sm8250_ofp_post_kickoff_hbm);
 
 int sm8250_ofp_dim_tx_done(struct drm_crtc *crtc, int status)
 {
@@ -544,6 +798,9 @@ static int oplus_apply_ofp_state_locked(bool commit_planes)
 		if (want_hbm != cur_hbm || want_dim != cur_dim || commit_planes) {
 			WRITE_ONCE(oplus_last_hbm_err, 0);
 			ret = oplus_commit_crtc();
+			/* The caller needs the result of the second step */
+			if (!ret && oplus_is_hbm_between())
+				ret = oplus_commit_crtc();
 			if (ret) {
 				pr_warn("oplus_ofp: sync commit failed rc=%d want_hbm=%d want_dim=%d\n",
 					ret, want_hbm, want_dim);
@@ -1258,6 +1515,8 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	WRITE_ONCE(g_panel_desc, desc);
 	WRITE_ONCE(oplus_current_fps, desc ? desc->fps : 120);
 	WRITE_ONCE(oplus_osc_clock, desc ? desc->osc_khz : 0);
+	if (desc && desc->begin_hbm)
+		oplus_step_init();
 
 	oplus_display_create_devinfo_lcd();
 
