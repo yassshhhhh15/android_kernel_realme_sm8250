@@ -27,6 +27,7 @@ void rmnet_vnd_rx_fixup(struct sk_buff *skb, struct net_device *dev)
 	pcpu_ptr->stats.rx_pkts++;
 	pcpu_ptr->stats.rx_bytes += skb->len;
 	u64_stats_update_end(&pcpu_ptr->syncp);
+	sm8250_rmnet_ctl_data_activity();
 }
 
 void rmnet_vnd_tx_fixup_len(unsigned int len, struct net_device *dev)
@@ -40,6 +41,7 @@ void rmnet_vnd_tx_fixup_len(unsigned int len, struct net_device *dev)
 	pcpu_ptr->stats.tx_pkts++;
 	pcpu_ptr->stats.tx_bytes += len;
 	u64_stats_update_end(&pcpu_ptr->syncp);
+	sm8250_rmnet_ctl_data_activity();
 }
 
 void rmnet_vnd_tx_fixup(struct sk_buff *skb, struct net_device *dev)

@@ -67,11 +67,16 @@ struct tcmsg;
 #if IS_ENABLED(CONFIG_SM8250_RMNET_CTL)
 int sm8250_rmnet_ctl_change_link(struct net_device *real_dev, u8 mux_id,
 				 const struct tcmsg *tcm);
+void sm8250_rmnet_ctl_data_activity(void);
 #else
 static inline int sm8250_rmnet_ctl_change_link(struct net_device *real_dev, u8 mux_id,
 					       const struct tcmsg *tcm)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline void sm8250_rmnet_ctl_data_activity(void)
+{
 }
 #endif
 

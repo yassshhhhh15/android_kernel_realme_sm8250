@@ -79,6 +79,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/skbuff.h>
+#include <linux/soc/qcom/qmi.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
 #include <net/rtnetlink.h>
@@ -110,7 +111,176 @@
 #define RMNET_DFC_CLIENT_DELETE	5
 #define RMNET_DFC_MODE_MASK	GENMASK(3, 0)
 #define RMNET_DFC_MODE_SA	4
+#define RMNET_DFC_POWERSAVE	BIT(4)
 #define RMNET_DFC_QMAP		BIT(5)
+
+/* QMI WDA power-collapse protocol (4.19 wda_qmi.c / qmi_rmnet.c). */
+#define WDA_SERVICE_ID_V01			0x1a
+#define WDA_SERVICE_VERS_V01			0x01
+#define QMI_WDA_SET_POWERSAVE_CONFIG_REQ_V01	0x002d
+#define QMI_WDA_SET_POWERSAVE_CONFIG_REQ_LEN	18
+#define QMI_WDA_SET_POWERSAVE_CONFIG_RESP_LEN	14
+#define QMI_WDA_SET_POWERSAVE_MODE_REQ_V01	0x002e
+#define QMI_WDA_SET_POWERSAVE_MODE_REQ_LEN	4
+#define QMI_WDA_SET_POWERSAVE_MODE_RESP_LEN	7
+#define WDA_DATA_POWERSAVE_CONFIG_FLOW_CTL_V01	0x02
+#define WDA_DATA_POWERSAVE_CONFIG_ALL_MASK_V01	0x7fffffff
+
+struct wda_data_ep_id_v01 {
+	s32 ep_type;
+	u32 iface_id;
+};
+
+struct wda_set_powersave_config_req_v01 {
+	struct wda_data_ep_id_v01 ep_id;
+	u8 req_data_cfg_valid;
+	s32 req_data_cfg;
+};
+
+struct wda_set_powersave_config_resp_v01 {
+	struct qmi_response_type_v01 resp;
+	u8 data_cfg_valid;
+	s32 data_cfg;
+};
+
+struct wda_set_powersave_mode_req_v01 {
+	u8 powersave_control_flag;
+};
+
+struct wda_set_powersave_mode_resp_v01 {
+	struct qmi_response_type_v01 resp;
+};
+
+static const struct qmi_elem_info wda_data_ep_id_v01_ei[] = {
+	{
+		.data_type	= QMI_SIGNED_4_BYTE_ENUM,
+		.elem_len	= 1,
+		.elem_size	= sizeof(s32),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+		.offset		= offsetof(struct wda_data_ep_id_v01, ep_type),
+	},
+	{
+		.data_type	= QMI_UNSIGNED_4_BYTE,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u32),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+		.offset		= offsetof(struct wda_data_ep_id_v01, iface_id),
+	},
+	{
+		.data_type	= QMI_EOTI,
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+	},
+};
+
+static const struct qmi_elem_info wda_set_powersave_config_req_v01_ei[] = {
+	{
+		.data_type	= QMI_STRUCT,
+		.elem_len	= 1,
+		.elem_size	= sizeof(struct wda_data_ep_id_v01),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x01,
+		.offset		= offsetof(struct wda_set_powersave_config_req_v01,
+					   ep_id),
+		.ei_array	= wda_data_ep_id_v01_ei,
+	},
+	{
+		.data_type	= QMI_OPT_FLAG,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u8),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x10,
+		.offset		= offsetof(struct wda_set_powersave_config_req_v01,
+					   req_data_cfg_valid),
+	},
+	{
+		.data_type	= QMI_SIGNED_4_BYTE_ENUM,
+		.elem_len	= 1,
+		.elem_size	= sizeof(s32),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x10,
+		.offset		= offsetof(struct wda_set_powersave_config_req_v01,
+					   req_data_cfg),
+	},
+	{
+		.data_type	= QMI_EOTI,
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+	},
+};
+
+static const struct qmi_elem_info wda_set_powersave_config_resp_v01_ei[] = {
+	{
+		.data_type	= QMI_STRUCT,
+		.elem_len	= 1,
+		.elem_size	= sizeof(struct qmi_response_type_v01),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x02,
+		.offset		= offsetof(struct wda_set_powersave_config_resp_v01,
+					   resp),
+		.ei_array	= qmi_response_type_v01_ei,
+	},
+	{
+		.data_type	= QMI_OPT_FLAG,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u8),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x10,
+		.offset		= offsetof(struct wda_set_powersave_config_resp_v01,
+					   data_cfg_valid),
+	},
+	{
+		.data_type	= QMI_SIGNED_4_BYTE_ENUM,
+		.elem_len	= 1,
+		.elem_size	= sizeof(s32),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x10,
+		.offset		= offsetof(struct wda_set_powersave_config_resp_v01,
+					   data_cfg),
+	},
+	{
+		.data_type	= QMI_EOTI,
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+	},
+};
+
+static const struct qmi_elem_info wda_set_powersave_mode_req_v01_ei[] = {
+	{
+		.data_type	= QMI_UNSIGNED_1_BYTE,
+		.elem_len	= 1,
+		.elem_size	= sizeof(u8),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x01,
+		.offset		= offsetof(struct wda_set_powersave_mode_req_v01,
+					   powersave_control_flag),
+	},
+	{
+		.data_type	= QMI_EOTI,
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+	},
+};
+
+static const struct qmi_elem_info wda_set_powersave_mode_resp_v01_ei[] = {
+	{
+		.data_type	= QMI_STRUCT,
+		.elem_len	= 1,
+		.elem_size	= sizeof(struct qmi_response_type_v01),
+		.array_type	= NO_ARRAY,
+		.tlv_type	= 0x02,
+		.offset		= offsetof(struct wda_set_powersave_mode_resp_v01,
+					   resp),
+		.ei_array	= qmi_response_type_v01_ei,
+	},
+	{
+		.data_type	= QMI_EOTI,
+		.array_type	= NO_ARRAY,
+		.tlv_type	= QMI_COMMON_TLV_TYPE,
+	},
+};
 
 /* Sizes of the vendor dfc_qmap.c payload structs (header included). */
 #define RMNET_QMAP_DFC_IND_LEN		32
@@ -188,6 +358,10 @@ struct rmnet_ctl_stats {
 	atomic64_t fc_pause_max_ms;
 	atomic64_t fc_last_ntxq;	/* sum num_tx_queues, last stop */
 	atomic64_t fc_last_real_ntxq;	/* sum real_num_tx_queues, last stop */
+	/* QMI WDA power-collapse stats */
+	atomic64_t ps_enter_cnt;
+	atomic64_t ps_exit_cnt;
+	atomic64_t ps_err_cnt;
 };
 
 /* qmap_dfc_ind field offsets from frame start (4.19 dfc_qmap.c). */
@@ -278,11 +452,44 @@ struct sm8250_rmnet_ctl {
 	struct notifier_block netdev_nb;
 	bool netdev_nb_registered;
 	struct rmnet_fc_mux fc_mux[RMNET_FC_MAX_MUX];
+	/* QMI WDA power-collapse state */
+	struct mutex wda_lock;
+	struct workqueue_struct *wda_wq;
+	struct qmi_handle wda_qmi;
+	struct sockaddr_qrtr wda_sq;
+	struct work_struct wda_cfg_work;
+	struct delayed_work ps_work;
+	bool wda_qmi_inited;
+	bool wda_requested;
+	bool wda_ready;
+	bool wda_dying;
+	bool ps_enabled;
+	bool ps_ignore_grant;
+	u32 wda_ep_type;
+	u32 wda_iface_id;
+	u32 wda_data_cfg;
+	u64 ps_last_rx_pkts;
+	u64 ps_last_tx_pkts;
+	bool ps_dl_msg_active;
 };
 
 /* Serialize client requests with removal of the matching MHI channel. */
 static LIST_HEAD(rmnet_ctl_devices);
 static DEFINE_MUTEX(rmnet_ctl_lock);
+
+/* Lockless hot-path wakeup signal from rmnet TX/RX into WDA powersave. */
+static atomic_t rmnet_ps_active_flag = ATOMIC_INIT(0);
+static struct sm8250_rmnet_ctl __rcu *rmnet_ps_ctx;
+
+static bool ps_enable = true;
+module_param(ps_enable, bool, 0644);
+MODULE_PARM_DESC(ps_enable,
+		 "Enable QMI WDA (0x2D/0x2E) power-collapse to suppress idle DFC wakeups (default true)");
+
+static unsigned int ps_idle_ms = 500;
+module_param(ps_idle_ms, uint, 0644);
+MODULE_PARM_DESC(ps_idle_ms,
+		 "Idle interval in ms without rmnet data before entering WDA powersave (clamped 200..30000)");
 
 static bool fc_enable = true;
 module_param(fc_enable, bool, 0644);
@@ -468,7 +675,7 @@ static void rmnet_fc_handle_ind(struct sm8250_rmnet_ctl *ctx, const u8 *ind,
 	grant = ntohl(grant_be);
 
 	spin_lock_bh(&ctx->fc_lock);
-	if (ctx->fc_dying)
+	if (ctx->fc_dying || READ_ONCE(ctx->ps_ignore_grant))
 		goto unlock;
 
 	if (flags & RMNET_IND_TX_INFO_VALID) {
@@ -662,6 +869,365 @@ static unsigned int rmnet_fc_paused_now(struct sm8250_rmnet_ctl *ctx)
 	return n;
 }
 
+static unsigned long rmnet_ps_idle_jiffies(void)
+{
+	unsigned int ms = READ_ONCE(ps_idle_ms);
+
+	return msecs_to_jiffies(clamp_t(unsigned int, ms, 200, 30000));
+}
+
+static void rmnet_ps_get_data_packets(u64 *rx_pkts, u64 *tx_pkts)
+{
+	struct net_device *real_dev;
+	struct net_device *vnd;
+
+	*rx_pkts = 0;
+	*tx_pkts = 0;
+	rcu_read_lock();
+	real_dev = dev_get_by_name_rcu(&init_net, "rmnet_mhi0");
+	if (!real_dev)
+		goto out;
+	for_each_netdev_rcu(&init_net, vnd) {
+		const struct rmnet_priv_head *priv;
+		struct rtnl_link_stats64 st;
+
+		if (vnd == real_dev)
+			continue;
+		if (!vnd->rtnl_link_ops || !vnd->rtnl_link_ops->kind ||
+		    strcmp(vnd->rtnl_link_ops->kind, "rmnet"))
+			continue;
+		priv = netdev_priv(vnd);
+		if (priv->real_dev != real_dev)
+			continue;
+		dev_get_stats(vnd, &st);
+		*rx_pkts += st.rx_packets;
+		*tx_pkts += st.tx_packets;
+	}
+out:
+	rcu_read_unlock();
+}
+
+static void rmnet_fc_wake_all(struct sm8250_rmnet_ctl *ctx, const char *why)
+{
+	int i;
+
+	spin_lock_bh(&ctx->fc_lock);
+	if (!ctx->fc_dying) {
+		for (i = 0; i < RMNET_FC_MAX_MUX; i++)
+			if (ctx->fc_mux[i].used && ctx->fc_mux[i].stopped)
+				rmnet_fc_force_wake(ctx, &ctx->fc_mux[i], why);
+	}
+	spin_unlock_bh(&ctx->fc_lock);
+}
+
+static int rmnet_wda_send_powersave_config(struct sm8250_rmnet_ctl *ctx)
+{
+	struct wda_set_powersave_config_req_v01 req = {};
+	struct wda_set_powersave_config_resp_v01 resp = {};
+	struct qmi_txn txn;
+	int ret;
+
+	ret = qmi_txn_init(&ctx->wda_qmi, &txn,
+			   wda_set_powersave_config_resp_v01_ei, &resp);
+	if (ret < 0)
+		return ret;
+
+	req.ep_id.ep_type = (s32)ctx->wda_ep_type;
+	req.ep_id.iface_id = ctx->wda_iface_id;
+	req.req_data_cfg_valid = 1;
+	req.req_data_cfg = WDA_DATA_POWERSAVE_CONFIG_ALL_MASK_V01;
+
+	ret = qmi_send_request(&ctx->wda_qmi, &ctx->wda_sq, &txn,
+			       QMI_WDA_SET_POWERSAVE_CONFIG_REQ_V01,
+			       QMI_WDA_SET_POWERSAVE_CONFIG_REQ_LEN,
+			       wda_set_powersave_config_req_v01_ei, &req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		return ret;
+	}
+
+	ret = qmi_txn_wait(&txn, msecs_to_jiffies(1000));
+	if (ret < 0)
+		return ret;
+	if (resp.resp.result != QMI_RESULT_SUCCESS_V01)
+		return -EIO;
+
+	ctx->wda_data_cfg = resp.data_cfg_valid ? (u32)resp.data_cfg : 0;
+	return 0;
+}
+
+static int rmnet_wda_send_powersave_mode(struct sm8250_rmnet_ctl *ctx,
+					 u8 enable, unsigned int timeout_ms)
+{
+	struct wda_set_powersave_mode_req_v01 req = {
+		.powersave_control_flag = enable,
+	};
+	struct wda_set_powersave_mode_resp_v01 resp = {};
+	struct qmi_txn txn;
+	int ret;
+
+	ret = qmi_txn_init(&ctx->wda_qmi, &txn,
+			   wda_set_powersave_mode_resp_v01_ei, &resp);
+	if (ret < 0)
+		return ret;
+
+	ret = qmi_send_request(&ctx->wda_qmi, &ctx->wda_sq, &txn,
+			       QMI_WDA_SET_POWERSAVE_MODE_REQ_V01,
+			       QMI_WDA_SET_POWERSAVE_MODE_REQ_LEN,
+			       wda_set_powersave_mode_req_v01_ei, &req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		return ret;
+	}
+
+	ret = qmi_txn_wait(&txn, msecs_to_jiffies(timeout_ms));
+	if (ret < 0)
+		return ret;
+	if (resp.resp.result != QMI_RESULT_SUCCESS_V01)
+		return -EIO;
+
+	return 0;
+}
+
+/* Caller must hold ctx->wda_lock. */
+static int rmnet_wda_enter_ps_locked(struct sm8250_rmnet_ctl *ctx)
+{
+	int rc;
+
+	if (!ctx->wda_ready || ctx->ps_enabled || ctx->wda_dying ||
+	    atomic_read(&ctx->in_reset))
+		return 0;
+
+	rc = rmnet_wda_send_powersave_mode(ctx, 1, 1000);
+	if (rc) {
+		atomic64_inc(&ctx->stats.ps_err_cnt);
+		dev_warn_ratelimited(&ctx->mhi_dev->dev,
+				     "RMNET_CTL WDA powersave enter failed: %d\n",
+				     rc);
+		return rc;
+	}
+
+	ctx->ps_enabled = true;
+	WRITE_ONCE(ctx->ps_ignore_grant, true);
+	/* Ensure ps_enabled/ps_ignore_grant are visible before arming wakeup flag. */
+	smp_wmb();
+	atomic_set(&rmnet_ps_active_flag, 1);
+	rmnet_fc_wake_all(ctx, "powersave");
+	atomic64_inc(&ctx->stats.ps_enter_cnt);
+	return 0;
+}
+
+/* Caller must hold ctx->wda_lock. */
+static int rmnet_wda_exit_ps_locked(struct sm8250_rmnet_ctl *ctx)
+{
+	int rc;
+
+	if (!ctx->ps_enabled)
+		return 0;
+
+	WRITE_ONCE(ctx->ps_ignore_grant, false);
+	if (ctx->wda_ready && !ctx->wda_dying && !atomic_read(&ctx->in_reset)) {
+		rc = rmnet_wda_send_powersave_mode(ctx, 0, 1000);
+		if (rc) {
+			atomic64_inc(&ctx->stats.ps_err_cnt);
+			dev_warn_ratelimited(&ctx->mhi_dev->dev,
+					     "RMNET_CTL WDA powersave exit failed: %d\n",
+					     rc);
+			return rc;
+		}
+	}
+
+	ctx->ps_enabled = false;
+	atomic_set(&rmnet_ps_active_flag, 0);
+	atomic64_inc(&ctx->stats.ps_exit_cnt);
+	return 0;
+}
+
+static void rmnet_wda_cfg_work_fn(struct work_struct *work)
+{
+	struct sm8250_rmnet_ctl *ctx = container_of(work, struct sm8250_rmnet_ctl,
+						    wda_cfg_work);
+	int rc;
+
+	mutex_lock(&ctx->wda_lock);
+	if (ctx->wda_dying || !ctx->wda_requested || !ctx->wda_sq.sq_port ||
+	    atomic_read(&ctx->in_reset)) {
+		mutex_unlock(&ctx->wda_lock);
+		return;
+	}
+
+	rc = rmnet_wda_send_powersave_config(ctx);
+	if (rc) {
+		atomic64_inc(&ctx->stats.ps_err_cnt);
+		dev_warn(&ctx->mhi_dev->dev,
+			 "RMNET_CTL WDA powersave config failed: %d (ep=%u iface=%u)\n",
+			 rc, ctx->wda_ep_type, ctx->wda_iface_id);
+		mutex_unlock(&ctx->wda_lock);
+		return;
+	}
+
+	ctx->wda_ready = true;
+	ctx->ps_enabled = false;
+	WRITE_ONCE(ctx->ps_ignore_grant, false);
+	atomic_set(&rmnet_ps_active_flag, 0);
+	rmnet_ps_get_data_packets(&ctx->ps_last_rx_pkts, &ctx->ps_last_tx_pkts);
+	ctx->ps_dl_msg_active = false;
+	dev_info(&ctx->mhi_dev->dev,
+		 "RMNET_CTL WDA powersave configured ep=%u iface=%u cfg=0x%x\n",
+		 ctx->wda_ep_type, ctx->wda_iface_id, ctx->wda_data_cfg);
+	if (READ_ONCE(ps_enable) && ctx->wda_wq)
+		mod_delayed_work(ctx->wda_wq, &ctx->ps_work,
+				 rmnet_ps_idle_jiffies());
+	mutex_unlock(&ctx->wda_lock);
+}
+
+static void rmnet_wda_ps_work_fn(struct work_struct *work)
+{
+	struct sm8250_rmnet_ctl *ctx = container_of(to_delayed_work(work),
+						    struct sm8250_rmnet_ctl,
+						    ps_work);
+	u64 rx = 0, tx = 0;
+	u64 rxd, txd;
+	bool dl_msg;
+
+	mutex_lock(&ctx->wda_lock);
+	if (ctx->wda_dying || !ctx->wda_ready || atomic_read(&ctx->in_reset)) {
+		mutex_unlock(&ctx->wda_lock);
+		return;
+	}
+
+	if (!READ_ONCE(ps_enable)) {
+		if (ctx->ps_enabled)
+			rmnet_wda_exit_ps_locked(ctx);
+		mutex_unlock(&ctx->wda_lock);
+		return;
+	}
+
+	if (ctx->ps_enabled) {
+		if (rmnet_wda_exit_ps_locked(ctx) == 0) {
+			rmnet_ps_get_data_packets(&ctx->ps_last_rx_pkts,
+						  &ctx->ps_last_tx_pkts);
+			ctx->ps_dl_msg_active = false;
+		}
+		if (!ctx->wda_dying && ctx->wda_wq)
+			mod_delayed_work(ctx->wda_wq, &ctx->ps_work,
+					 rmnet_ps_idle_jiffies());
+		mutex_unlock(&ctx->wda_lock);
+		return;
+	}
+
+	rmnet_ps_get_data_packets(&rx, &tx);
+	rxd = rx - ctx->ps_last_rx_pkts;
+	txd = tx - ctx->ps_last_tx_pkts;
+	ctx->ps_last_rx_pkts = rx;
+	ctx->ps_last_tx_pkts = tx;
+
+	dl_msg = ctx->ps_dl_msg_active;
+	ctx->ps_dl_msg_active = false;
+
+	if (!rxd && !txd) {
+		if (!dl_msg && rmnet_fc_paused_now(ctx))
+			goto rearm;
+		if (rmnet_wda_enter_ps_locked(ctx) == 0) {
+			mutex_unlock(&ctx->wda_lock);
+			return;
+		}
+	}
+
+rearm:
+	if (!ctx->wda_dying && ctx->wda_wq)
+		mod_delayed_work(ctx->wda_wq, &ctx->ps_work,
+				 rmnet_ps_idle_jiffies());
+	mutex_unlock(&ctx->wda_lock);
+}
+
+static int rmnet_wda_new_server(struct qmi_handle *qmi,
+				struct qmi_service *svc)
+{
+	struct sm8250_rmnet_ctl *ctx = container_of(qmi, struct sm8250_rmnet_ctl,
+						    wda_qmi);
+
+	ctx->wda_sq.sq_family = AF_QIPCRTR;
+	ctx->wda_sq.sq_node = svc->node;
+	ctx->wda_sq.sq_port = svc->port;
+	if (!READ_ONCE(ctx->wda_dying) && ctx->wda_wq)
+		queue_work(ctx->wda_wq, &ctx->wda_cfg_work);
+	return 0;
+}
+
+static void rmnet_wda_del_server(struct qmi_handle *qmi,
+				 struct qmi_service *svc)
+{
+	struct sm8250_rmnet_ctl *ctx = container_of(qmi, struct sm8250_rmnet_ctl,
+						    wda_qmi);
+
+	WRITE_ONCE(ctx->wda_ready, false);
+	WRITE_ONCE(ctx->ps_enabled, false);
+	WRITE_ONCE(ctx->ps_ignore_grant, false);
+	atomic_set(&rmnet_ps_active_flag, 0);
+	ctx->wda_sq.sq_port = 0;
+}
+
+static const struct qmi_ops rmnet_wda_qmi_ops = {
+	.new_server = rmnet_wda_new_server,
+	.del_server = rmnet_wda_del_server,
+};
+
+static int rmnet_wda_init_client(struct sm8250_rmnet_ctl *ctx,
+				 u32 ep_type, u32 iface_id)
+{
+	int rc = 0;
+
+	mutex_lock(&ctx->wda_lock);
+	ctx->wda_ep_type = ep_type;
+	ctx->wda_iface_id = iface_id;
+	ctx->wda_requested = true;
+
+	if (!ctx->wda_qmi_inited && !ctx->wda_dying) {
+		rc = qmi_handle_init(&ctx->wda_qmi,
+				     QMI_WDA_SET_POWERSAVE_CONFIG_RESP_LEN,
+				     &rmnet_wda_qmi_ops, NULL);
+		if (rc < 0) {
+			dev_warn(&ctx->mhi_dev->dev,
+				 "RMNET_CTL WDA qmi_handle_init failed: %d\n",
+				 rc);
+			goto out;
+		}
+		rc = qmi_add_lookup(&ctx->wda_qmi, WDA_SERVICE_ID_V01,
+				    WDA_SERVICE_VERS_V01, 0);
+		if (rc < 0) {
+			dev_warn(&ctx->mhi_dev->dev,
+				 "RMNET_CTL WDA qmi_add_lookup failed: %d\n",
+				 rc);
+			qmi_handle_release(&ctx->wda_qmi);
+			goto out;
+		}
+		ctx->wda_qmi_inited = true;
+	} else if (ctx->wda_sq.sq_port && !ctx->wda_ready && ctx->wda_wq) {
+		queue_work(ctx->wda_wq, &ctx->wda_cfg_work);
+	}
+out:
+	mutex_unlock(&ctx->wda_lock);
+	return rc;
+}
+
+void sm8250_rmnet_ctl_data_activity(void)
+{
+	struct sm8250_rmnet_ctl *ctx;
+
+	if (likely(!atomic_read(&rmnet_ps_active_flag)))
+		return;
+	if (!atomic_xchg(&rmnet_ps_active_flag, 0))
+		return;
+
+	rcu_read_lock();
+	ctx = rcu_dereference(rmnet_ps_ctx);
+	if (ctx && !ctx->wda_dying && ctx->wda_wq)
+		mod_delayed_work(ctx->wda_wq, &ctx->ps_work, 0);
+	rcu_read_unlock();
+}
+EXPORT_SYMBOL_GPL(sm8250_rmnet_ctl_data_activity);
+
 /* Queue a command or reply on the RMNET_CTL UL channel. */
 static int sm8250_rmnet_ctl_tx_frame(struct sm8250_rmnet_ctl *ctx,
 				     const void *data, size_t len, u8 cmd_type)
@@ -764,8 +1330,13 @@ static int rmnet_dfc_client_change(struct sm8250_rmnet_ctl *ctx,
 		return -EOPNOTSUPP;
 	if (atomic_read(&ctx->in_reset))
 		return -ENETDOWN;
-	if (ctx->dfc_clients & client)
+	if (ctx->dfc_clients & client) {
+		if ((tcm->tcm_ifindex & RMNET_DFC_POWERSAVE) &&
+		    !tcm->tcm_handle && !ctx->wda_qmi_inited)
+			rmnet_wda_init_client(ctx, tcm->tcm_info,
+					      tcm->tcm_parent);
 		return 0;
+	}
 
 	/* Subscribe to grants and TX link changes on the negotiated endpoint.
 	 * CONFIG goes over RMNET_CTL. IND and END_MARKER ACKs stay in-band.
@@ -796,6 +1367,9 @@ static int rmnet_dfc_client_change(struct sm8250_rmnet_ctl *ctx,
 		ctx->dfc_cfg_acked = false;
 		ctx->dfc_cfg_resent = false;
 		spin_unlock_bh(&ctx->dfc_cfg_lock);
+		if ((tcm->tcm_ifindex & RMNET_DFC_POWERSAVE) && !tcm->tcm_handle)
+			rmnet_wda_init_client(ctx, tcm->tcm_info,
+					      tcm->tcm_parent);
 	}
 	return rc;
 }
@@ -1055,6 +1629,7 @@ static void rmnet_qmap_cmd_handler(struct sm8250_rmnet_ctl *ctx,
 		if (((const u8 *)data)[RMNET_IND_OFF_ANC] & RMNET_IND_TCP_BIDIR)
 			atomic64_inc(&ctx->stats.rx_ind_tcp_bidir);
 		rmnet_fc_handle_ind(ctx, data, cmd->mux_id);
+		WRITE_ONCE(ctx->ps_dl_msg_active, true);
 		sm8250_rmnet_ctl_send_ack(ctx, data, len, QMAP_CMD_ACK,
 				       true, false);
 		return;
@@ -1199,6 +1774,10 @@ static void sm8250_rmnet_ctl_status_cb(struct mhi_device *mhi_dev,
 	if (!ctx || mhi_cb != MHI_CB_FATAL_ERROR)
 		return;
 	atomic_inc(&ctx->in_reset);
+	WRITE_ONCE(ctx->wda_ready, false);
+	WRITE_ONCE(ctx->ps_enabled, false);
+	WRITE_ONCE(ctx->ps_ignore_grant, false);
+	atomic_set(&rmnet_ps_active_flag, 0);
 	/* Modem gone: release any DFC pause from process context. */
 	atomic_set(&ctx->fc_flush, 1);
 	spin_lock_bh(&ctx->fc_lock);
@@ -1255,6 +1834,12 @@ static int rmnet_ctl_stats_show(struct seq_file *seq, void *arg)
 	seq_printf(seq, "fc_last_real_ntxq=%lld\n", (long long)atomic64_read(&s->fc_last_real_ntxq));
 	seq_printf(seq, "fc_paused_now=%u\n", rmnet_fc_paused_now(ctx));
 	seq_printf(seq, "in_reset=%d\n", atomic_read(&ctx->in_reset));
+	seq_printf(seq, "wda_ready=%d\n", READ_ONCE(ctx->wda_ready));
+	seq_printf(seq, "wda_data_cfg=0x%x\n", READ_ONCE(ctx->wda_data_cfg));
+	seq_printf(seq, "ps_enabled=%d\n", READ_ONCE(ctx->ps_enabled));
+	seq_printf(seq, "ps_enter_cnt=%lld\n", (long long)atomic64_read(&s->ps_enter_cnt));
+	seq_printf(seq, "ps_exit_cnt=%lld\n", (long long)atomic64_read(&s->ps_exit_cnt));
+	seq_printf(seq, "ps_err_cnt=%lld\n", (long long)atomic64_read(&s->ps_err_cnt));
 	return 0;
 }
 
@@ -1313,6 +1898,9 @@ static void rmnet_ctl_stats_init(struct rmnet_ctl_stats *s)
 	atomic64_set(&s->fc_pause_max_ms, 0);
 	atomic64_set(&s->fc_last_ntxq, 0);
 	atomic64_set(&s->fc_last_real_ntxq, 0);
+	atomic64_set(&s->ps_enter_cnt, 0);
+	atomic64_set(&s->ps_exit_cnt, 0);
+	atomic64_set(&s->ps_err_cnt, 0);
 }
 
 static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
@@ -1333,11 +1921,21 @@ static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
 	spin_lock_init(&ctx->fc_lock);
 	atomic_set(&ctx->fc_flush, 0);
 	INIT_DELAYED_WORK(&ctx->fc_work, rmnet_fc_work_fn);
+	mutex_init(&ctx->wda_lock);
+	INIT_WORK(&ctx->wda_cfg_work, rmnet_wda_cfg_work_fn);
+	INIT_DELAYED_WORK(&ctx->ps_work, rmnet_wda_ps_work_fn);
+	ctx->wda_wq = alloc_ordered_workqueue("sm8250_rmnet_wda", WQ_MEM_RECLAIM);
+	if (!ctx->wda_wq)
+		dev_warn(&mhi_dev->dev, "failed to alloc wda_wq; WDA powersave disabled\n");
 	rmnet_ctl_stats_init(&ctx->stats);
 	dev_set_drvdata(&mhi_dev->dev, ctx);
 
 	rc = mhi_prepare_for_transfer(mhi_dev);
 	if (rc) {
+		if (ctx->wda_wq) {
+			destroy_workqueue(ctx->wda_wq);
+			ctx->wda_wq = NULL;
+		}
 		dev_err(&mhi_dev->dev, "mhi_prepare_for_transfer failed: %d\n", rc);
 		return rc;
 	}
@@ -1345,6 +1943,7 @@ static int sm8250_rmnet_ctl_probe(struct mhi_device *mhi_dev,
 
 	mutex_lock(&rmnet_ctl_lock);
 	list_add(&ctx->node, &rmnet_ctl_devices);
+	rcu_assign_pointer(rmnet_ps_ctx, ctx);
 	mutex_unlock(&rmnet_ctl_lock);
 
 	ctx->netdev_nb.notifier_call = rmnet_fc_netdev_event;
@@ -1373,7 +1972,31 @@ static void sm8250_rmnet_ctl_remove(struct mhi_device *mhi_dev)
 
 		mutex_lock(&rmnet_ctl_lock);
 		list_del(&ctx->node);
+		if (rcu_dereference_protected(rmnet_ps_ctx,
+					      lockdep_is_held(&rmnet_ctl_lock)) == ctx)
+			RCU_INIT_POINTER(rmnet_ps_ctx, NULL);
 		mutex_unlock(&rmnet_ctl_lock);
+
+		atomic_set(&rmnet_ps_active_flag, 0);
+		WRITE_ONCE(ctx->wda_dying, true);
+		WRITE_ONCE(ctx->wda_ready, false);
+		WRITE_ONCE(ctx->ps_enabled, false);
+		WRITE_ONCE(ctx->ps_ignore_grant, false);
+		synchronize_rcu();
+
+		cancel_work_sync(&ctx->wda_cfg_work);
+		cancel_delayed_work_sync(&ctx->ps_work);
+		if (ctx->wda_qmi_inited) {
+			qmi_handle_release(&ctx->wda_qmi);
+			ctx->wda_qmi_inited = false;
+		}
+		/* Drain any work queued by new_server before release finished. */
+		cancel_work_sync(&ctx->wda_cfg_work);
+		cancel_delayed_work_sync(&ctx->ps_work);
+		if (ctx->wda_wq) {
+			destroy_workqueue(ctx->wda_wq);
+			ctx->wda_wq = NULL;
+		}
 
 		/* No new DFC stop or watchdog arm after this point. */
 		spin_lock_bh(&ctx->fc_lock);
