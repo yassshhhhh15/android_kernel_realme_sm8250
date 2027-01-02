@@ -36,7 +36,7 @@ CONFIG_CFI_PERMISSIVE=y
 # Options of sm8250_618.fragment, then those that this board needs in addition:
 # keep what the bootloader left on, and find the firmware of ColorOS
 CONFIG_CMDLINE_EXTEND=y
-CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig androidboot.vbmeta.device_state=unlocked clk_ignore_unused pd_ignore_unused skip_sync_state=1 swiotlb=2048 loop.max_part=7 reboot=panic_warm panic=5 firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image,/odm/firmware"
+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig androidboot.vbmeta.device_state=unlocked clk_ignore_unused pd_ignore_unused swiotlb=2048 loop.max_part=7 reboot=panic_warm panic=5 firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image,/odm/firmware"
 
 # HMBird, its programs need the type information of the kernel
 CONFIG_HMBIRD_SCHED_BPF=y
