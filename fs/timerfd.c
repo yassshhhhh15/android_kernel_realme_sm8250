@@ -121,30 +121,63 @@ static void timerfd_resume_work(struct work_struct *work)
 }
 
 static DECLARE_WORK(timerfd_work, timerfd_resume_work);
+static DEFINE_RAW_SPINLOCK(timerfd_s2idle_lock);
 static bool timerfd_s2idle;
+static bool timerfd_s2idle_pending;
 
 /*
  * Invoked from timekeeping_resume(). Defer the actual update to work so
  * timerfd_clock_was_set() runs in task context.
+ *
+ * During s2idle, timekeeping is resumed for interrupts that are not wakeups
+ * as well.  The deferred update would wake up time-change timerfds, and an
+ * EPOLLWAKEUP waiter makes them a wakeup source that ends s2idle instead of
+ * going back to sleep.  Hold the update back and replay it once when the
+ * s2idle loop exits.
  */
 void timerfd_resume(void)
 {
-	/*
-	 * During s2idle, timekeeping is resumed for interrupts that are not
-	 * wakeups as well.  The deferred update would wake up time-change
-	 * timerfds, and an EPOLLWAKEUP waiter makes them a wakeup source that
-	 * ends s2idle instead of going back to sleep.
-	 */
-	if (!READ_ONCE(timerfd_s2idle))
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&timerfd_s2idle_lock, flags);
+	if (timerfd_s2idle)
+		timerfd_s2idle_pending = true;
+	else
 		schedule_work(&timerfd_work);
+	raw_spin_unlock_irqrestore(&timerfd_s2idle_lock, flags);
 }
 
-/* Hold updates while s2idle_loop() runs; flush once when it is over. */
+/* Hold updates while s2idle_loop() runs; replay once when it is over. */
 void timerfd_s2idle_hold(bool hold)
 {
-	WRITE_ONCE(timerfd_s2idle, hold);
-	if (!hold)
+	unsigned long flags;
+	bool pending;
+
+	if (hold) {
+		raw_spin_lock_irqsave(&timerfd_s2idle_lock, flags);
+		timerfd_s2idle = true;
+		raw_spin_unlock_irqrestore(&timerfd_s2idle_lock, flags);
+
+		/*
+		 * Work queued before the hold may still be pending.  Cancel it
+		 * outside the lock; if it was pending, replay its notification
+		 * when the hold ends.
+		 */
+		if (cancel_work_sync(&timerfd_work)) {
+			raw_spin_lock_irqsave(&timerfd_s2idle_lock, flags);
+			timerfd_s2idle_pending = true;
+			raw_spin_unlock_irqrestore(&timerfd_s2idle_lock, flags);
+		}
+		return;
+	}
+
+	raw_spin_lock_irqsave(&timerfd_s2idle_lock, flags);
+	timerfd_s2idle = false;
+	pending = timerfd_s2idle_pending;
+	timerfd_s2idle_pending = false;
+	if (pending)
 		schedule_work(&timerfd_work);
+	raw_spin_unlock_irqrestore(&timerfd_s2idle_lock, flags);
 }
 
 static void __timerfd_remove_cancel(struct timerfd_ctx *ctx)
