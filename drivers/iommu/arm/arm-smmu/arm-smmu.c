@@ -844,11 +844,17 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	}
 
 	domain->geometry.force_aperture = true;
-	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank")) {
+	/* Set both bounds before DMA-IOMMU initializes the IOVA allocator. */
+	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") ||
+	    of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank")) {
 		u32 range[2];
 
-		if (!of_property_read_u32_array(dev->of_node,
-				"qcom,iommu-dma-addr-pool", range, 2) && range[1]) {
+		if ((!of_property_read_u32_array(dev->of_node,
+						 "qcom,iommu-dma-addr-pool",
+						 range, 2) ||
+		     !of_property_read_u32_array(dev->of_node,
+						 "virtual-addr-pool",
+						 range, 2)) && range[1]) {
 			domain->geometry.aperture_start = range[0];
 			domain->geometry.aperture_end = (u64)range[0] + range[1] - 1;
 		}
