@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * OPLUS read-only external fragmentation index observability module.
+ * OPLUS external fragmentation index for the memory compaction of user space.
  *
  * Copyright (C) 2020-2022 Oplus. All rights reserved.
  */
@@ -12,6 +12,7 @@
 #include <linux/mmzone.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
+#include <linux/string.h>
 #include <linux/swap.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
@@ -67,7 +68,8 @@ static unsigned int external_fragmentation_for_order(struct zone *zone,
 
 static unsigned int fragmentation_score_zone(struct zone *zone)
 {
-	unsigned int order = min_t(unsigned int, g_compaction_hpage_order, MAX_PAGE_ORDER);
+	unsigned int order = min_t(unsigned int, READ_ONCE(g_compaction_hpage_order),
+				   MAX_PAGE_ORDER);
 
 	return external_fragmentation_for_order(zone, order);
 }
@@ -98,7 +100,7 @@ static unsigned int fragmentation_score_node(pg_data_t *pgdat)
 
 static unsigned int fragmentation_score_wmark(void)
 {
-	unsigned int proactiveness = min_t(unsigned int, g_compaction_proactiveness, 100U);
+	unsigned int proactiveness = min_t(unsigned int, READ_ONCE(g_compaction_proactiveness), 100U);
 	unsigned int wmark_low = max(100U - proactiveness, 5U);
 
 	return min(wmark_low + 10U, 100U);
@@ -107,6 +109,44 @@ static unsigned int fragmentation_score_wmark(void)
 static bool should_proactive_compact_node(pg_data_t *pgdat)
 {
 	return fragmentation_score_node(pgdat) > fragmentation_score_wmark();
+}
+
+static int parse_setting(const char *str, const char *name, unsigned int max,
+			 unsigned int *setting)
+{
+	size_t len = strlen(name);
+	unsigned int val;
+
+	if (strncmp(str, name, len) || kstrtouint(str + len, 0, &val) || val > max)
+		return -EINVAL;
+
+	WRITE_ONCE(*setting, val);
+	return 0;
+}
+
+static ssize_t fragmentation_index_write(struct file *file,
+					 const char __user *buffer,
+					 size_t count, loff_t *off)
+{
+	char kbuf[PARA_BUF_LEN];
+	char *str;
+
+	if (!count || count >= sizeof(kbuf))
+		return -EINVAL;
+
+	if (copy_from_user(kbuf, buffer, count))
+		return -EFAULT;
+
+	kbuf[count] = '\0';
+	str = strstrip(kbuf);
+
+	if (!parse_setting(str, "compaction_hpage_order=", MAX_PAGE_ORDER,
+			   &g_compaction_hpage_order) ||
+	    !parse_setting(str, "compaction_proactiveness=", 100,
+			   &g_compaction_proactiveness))
+		return count;
+
+	return -EINVAL;
 }
 
 static ssize_t fragmentation_index_read(struct file *file,
@@ -129,13 +169,14 @@ static ssize_t fragmentation_index_read(struct file *file,
 
 static const struct proc_ops proc_fragmentation_index_ops = {
 	.proc_read = fragmentation_index_read,
+	.proc_write = fragmentation_index_write,
 };
 
 static int __init proactive_compact_init(void)
 {
 	/* /proc/oplus_mem is owned by built-in ZRAM on SM8250 6.18. */
 	fragmentation_index_entry = proc_create("oplus_mem/fragmentation_index",
-						0444, NULL,
+						0666, NULL,
 						&proc_fragmentation_index_ops);
 	if (!fragmentation_index_entry) {
 		pr_err("failed to create /proc/oplus_mem/fragmentation_index\n");
@@ -162,5 +203,5 @@ module_exit(proactive_compact_exit);
 module_param_named(compaction_hpage_order, g_compaction_hpage_order, uint, 0444);
 module_param_named(compaction_proactiveness, g_compaction_proactiveness, uint, 0444);
 
-MODULE_DESCRIPTION("OPLUS read-only memory fragmentation index observability");
+MODULE_DESCRIPTION("OPLUS memory fragmentation index");
 MODULE_LICENSE("GPL");

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * OPLUS kswapd_opt read-only observability subset for SM8250 Linux 6.18.
+ * OPLUS kswapd_opt for SM8250 Linux 6.18: avoid reclaim for high-order
+ * allocations that can fall back to smaller ones, and kswapd statistics.
  *
- * Only CONFIG_ALLOC_ORDER_STAT and CONFIG_KSWAPS_LOAD_STAT are enabled here;
- * reclaim flag rewriting (CONFIG_ALLOC_ADJUST_FLAGS) and kswapd nice tuning
- * (CONFIG_KSWAPD_NICE) remain disabled until policy A/B evaluation.
+ * The kswapd nice tuning (CONFIG_KSWAPD_NICE) is left out, nothing uses it.
  *
  * Copyright (C) 2023-2025 Oplus. All rights reserved.
  */
@@ -23,7 +22,10 @@
 #include <linux/tracepoint.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
-#ifdef CONFIG_ALLOC_ORDER_STAT
+#ifdef CONFIG_ALLOC_ADJUST_FLAGS
+#include <trace/hooks/iommu.h>
+#endif
+#if defined(CONFIG_ALLOC_ORDER_STAT) || defined(CONFIG_ALLOC_ADJUST_FLAGS)
 #include <trace/hooks/mm.h>
 #endif
 #ifdef CONFIG_KSWAPS_LOAD_STAT
@@ -31,7 +33,8 @@
 #include <trace/hooks/vmscan.h>
 #endif
 
-#if defined(CONFIG_ALLOC_ORDER_STAT) || defined(CONFIG_KSWAPS_LOAD_STAT)
+#if defined(CONFIG_ALLOC_ADJUST_FLAGS) || defined(CONFIG_ALLOC_ORDER_STAT) || \
+	defined(CONFIG_KSWAPS_LOAD_STAT)
 #define KBUF_LEN 10
 
 static bool is_digit_str(const char *str)
@@ -69,6 +72,139 @@ static int parse_enable_flag(const char __user *buf, size_t count, bool *enabled
 	return 0;
 }
 #endif
+
+#ifdef CONFIG_ALLOC_ADJUST_FLAGS
+static DEFINE_STATIC_KEY_TRUE(alloc_adjust_enable);
+static DEFINE_MUTEX(alloc_adjust_lock);
+static bool g_alloc_adjust_enabled = true;
+static struct proc_dir_entry *alloc_adjust_ctrl_entry;
+
+/* Off by default: a large folio may need compaction before the fallback. */
+static bool g_anon_mthp_enabled;
+module_param_named(anon_mthp_enabled, g_anon_mthp_enabled, bool, 0644);
+MODULE_PARM_DESC(anon_mthp_enabled,
+		 "Enable anonymous multi-size THP allocations");
+
+static int alloc_adjust_ctrl_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%d\n", READ_ONCE(g_alloc_adjust_enabled));
+	return 0;
+}
+
+static int alloc_adjust_ctrl_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, alloc_adjust_ctrl_show, NULL);
+}
+
+static ssize_t alloc_adjust_ctrl_write(struct file *file,
+				       const char __user *buf,
+				       size_t count, loff_t *ppos)
+{
+	bool enable;
+	int ret;
+
+	ret = parse_enable_flag(buf, count, &enable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&alloc_adjust_lock);
+	if (enable != g_alloc_adjust_enabled) {
+		WRITE_ONCE(g_alloc_adjust_enabled, enable);
+		if (enable)
+			static_branch_enable(&alloc_adjust_enable);
+		else
+			static_branch_disable(&alloc_adjust_enable);
+	}
+	mutex_unlock(&alloc_adjust_lock);
+
+	return count;
+}
+
+static const struct proc_ops proc_alloc_adjust_ctrl_ops = {
+	.proc_open = alloc_adjust_ctrl_open,
+	.proc_read = seq_read,
+	.proc_write = alloc_adjust_ctrl_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+/* Both callers fall back to smaller orders or to vmalloc. */
+static void alloc_adjust_flags(void *data, unsigned int order, gfp_t *flags)
+{
+	if (!static_branch_likely(&alloc_adjust_enable))
+		return;
+
+	if (order > PAGE_ALLOC_COSTLY_ORDER)
+		*flags &= ~__GFP_RECLAIM;
+}
+
+static void adjust_anon_mthp_orders(void *data, gfp_t *gfp_mask,
+				    unsigned long *orders, int *order)
+{
+	if (READ_ONCE(g_anon_mthp_enabled))
+		return;
+
+	*orders = 0;
+	*order = 0;
+}
+
+static int register_alloc_adjust(void)
+{
+	int ret;
+
+	ret = register_trace_android_vh_adjust_alloc_flags(alloc_adjust_flags, NULL);
+	if (ret)
+		return ret;
+
+	ret = register_trace_android_vh_adjust_kvmalloc_flags(alloc_adjust_flags, NULL);
+	if (ret)
+		goto err_alloc;
+
+	ret = register_trace_android_vh_customize_thp_gfp_orders(
+			adjust_anon_mthp_orders, NULL);
+	if (ret)
+		goto err_kvmalloc;
+
+	return 0;
+
+err_kvmalloc:
+	unregister_trace_android_vh_adjust_kvmalloc_flags(alloc_adjust_flags, NULL);
+err_alloc:
+	unregister_trace_android_vh_adjust_alloc_flags(alloc_adjust_flags, NULL);
+	return ret;
+}
+
+static void unregister_alloc_adjust(void)
+{
+	unregister_trace_android_vh_customize_thp_gfp_orders(
+			adjust_anon_mthp_orders, NULL);
+	unregister_trace_android_vh_adjust_kvmalloc_flags(alloc_adjust_flags, NULL);
+	unregister_trace_android_vh_adjust_alloc_flags(alloc_adjust_flags, NULL);
+}
+
+static int create_alloc_adjust_ctrl_proc(void)
+{
+	/* /proc/oplus_mem is owned by built-in ZRAM on SM8250 6.18. */
+	alloc_adjust_ctrl_entry = proc_create("oplus_mem/alloc_adjust_ctrl",
+					      0660, NULL, &proc_alloc_adjust_ctrl_ops);
+	if (!alloc_adjust_ctrl_entry) {
+		pr_err("failed to create /proc/oplus_mem/alloc_adjust_ctrl\n");
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void remove_alloc_adjust_ctrl_proc(void)
+{
+	proc_remove(alloc_adjust_ctrl_entry);
+	alloc_adjust_ctrl_entry = NULL;
+}
+#else
+static int register_alloc_adjust(void) { return 0; }
+static void unregister_alloc_adjust(void) {}
+static int create_alloc_adjust_ctrl_proc(void) { return 0; }
+static void remove_alloc_adjust_ctrl_proc(void) {}
+#endif /* CONFIG_ALLOC_ADJUST_FLAGS */
 
 #ifdef CONFIG_ALLOC_ORDER_STAT
 static DEFINE_STATIC_KEY_FALSE(kswapd_debug);
@@ -351,10 +487,20 @@ static int __init kswapd_opt_init(void)
 {
 	int ret;
 
+	ret = register_alloc_adjust();
+	if (ret) {
+		pr_err("alloc_adjust hook register failed: %d\n", ret);
+		return ret;
+	}
+
+	ret = create_alloc_adjust_ctrl_proc();
+	if (ret)
+		goto err_unreg_adjust;
+
 	ret = register_alloc_pages_slowpath();
 	if (ret) {
 		pr_err("alloc_pages_slowpath hook register failed: %d\n", ret);
-		return ret;
+		goto err_remove_adjust;
 	}
 
 	ret = create_kswapd_debug_proc();
@@ -371,7 +517,7 @@ static int __init kswapd_opt_init(void)
 	if (ret)
 		goto err_unreg_load_stat;
 
-	pr_info("read-only observability subset init done\n");
+	pr_info("init done\n");
 	return 0;
 
 err_unreg_load_stat:
@@ -380,6 +526,10 @@ err_remove_debug:
 	remove_kswapd_debug_proc();
 err_unreg_slowpath:
 	unregister_alloc_pages_slowpath();
+err_remove_adjust:
+	remove_alloc_adjust_ctrl_proc();
+err_unreg_adjust:
+	unregister_alloc_adjust();
 	tracepoint_synchronize_unregister();
 	return ret;
 }
@@ -390,6 +540,8 @@ static void __exit kswapd_opt_exit(void)
 	remove_kswapd_debug_proc();
 	unregister_kswapd_load_stat();
 	unregister_alloc_pages_slowpath();
+	remove_alloc_adjust_ctrl_proc();
+	unregister_alloc_adjust();
 	tracepoint_synchronize_unregister();
 	pr_info("exit\n");
 }
@@ -397,5 +549,5 @@ static void __exit kswapd_opt_exit(void)
 module_init(kswapd_opt_init);
 module_exit(kswapd_opt_exit);
 
-MODULE_DESCRIPTION("OPLUS kswapd read-only observability subset");
+MODULE_DESCRIPTION("OPLUS kswapd load reduction and statistics");
 MODULE_LICENSE("GPL");

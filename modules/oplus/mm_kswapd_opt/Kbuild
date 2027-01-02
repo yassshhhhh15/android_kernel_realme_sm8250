@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# OPLUS read-only kswapd observability subset (stats only, no reclaim/mTHP policy changes).
+# OPLUS kswapd load reduction for high-order allocations, and statistics.
 
+ccflags-y += -DCONFIG_ALLOC_ADJUST_FLAGS=1
 ccflags-y += -DCONFIG_ALLOC_ORDER_STAT=1 -DCONFIG_KSWAPS_LOAD_STAT=1
 
 obj-m += oplus_bsp_kswapd_opt.o
