@@ -32,6 +32,11 @@
  * if the IOMMU page table format is equivalent.
  */
 #define IOMMU_PRIV	(1 << 5)
+/*
+ * Not coherent with the caches of the CPU, but may use the system cache in front
+ * of the memory. It is allocated for reads only.
+ */
+#define IOMMU_QCOM_SYS_CACHE	(1 << 16)
 
 struct iommu_ops;
 struct iommu_group;

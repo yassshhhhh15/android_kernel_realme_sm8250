@@ -18,7 +18,8 @@
 #ifndef IOMMU_SYS_CACHE
 /* Attributes are not supported, so render them ineffective. */
 #define IOMMU_SYS_CACHE		(0)
-#define IOMMU_SYS_CACHE_NWA	(0)
+/* The system cache in front of the memory, without allocation for writes */
+#define IOMMU_SYS_CACHE_NWA	(IOMMU_QCOM_SYS_CACHE)
 #endif
 
 /* Use upstream device's bus attribute */
