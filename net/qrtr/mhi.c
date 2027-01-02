@@ -25,8 +25,14 @@
 #define SDX55M_PCI_DEV_ID		0x0306
 #define QMI_WDA_SERVICE_ID		0x1a
 #define QMI_WDA_SET_DATA_FORMAT_REQ	0x0020
+#define QMI_TIME_SERVICE_ID		0x16
+#define QMI_TIME_TURN_ON_IND_REQ	0x0023
+#define QMI_TIME_TLV_IND_ID		0x01
+#define QMI_TIME_IND_QTIMER_DELTA	18
+#define QMI_CTL_FLAG_RESPONSE		0x02
+#define QMI_TLV_RESULT_CODE		0x02
 #define WDA_TLV_COALESCING_INFO		0x1d
-#define QRTR_MHI_MAX_WDA_EPS		4
+#define QRTR_MHI_MAX_SVC_EPS		4
 
 static unsigned int ul_wait_ms = 200;
 module_param(ul_wait_ms, uint, 0644);
@@ -39,7 +45,12 @@ module_param(wda_disable_coalescing, bool, 0644);
 MODULE_PARM_DESC(wda_disable_coalescing,
 		 "Clear SDX55M WDA coalescing_info TLV (default true)");
 
-struct qrtr_mhi_wda_ep {
+static bool time_block_qtimer_ind = true;
+module_param(time_block_qtimer_ind, bool, 0644);
+MODULE_PARM_DESC(time_block_qtimer_ind,
+		 "Block SDX55M QMI_TIME QTimer delta indication (default true)");
+
+struct qrtr_mhi_svc_ep {
 	bool valid;
 	u32 node;
 	u32 port;
@@ -54,7 +65,8 @@ struct qrtr_mhi_dev {
 	struct sk_buff *held_hello;
 	unsigned long hello_held_at;
 	struct delayed_work hello_work;
-	struct qrtr_mhi_wda_ep wda_eps[QRTR_MHI_MAX_WDA_EPS];
+	struct qrtr_mhi_svc_ep wda_eps[QRTR_MHI_MAX_SVC_EPS];
+	struct qrtr_mhi_svc_ep time_eps[QRTR_MHI_MAX_SVC_EPS];
 	bool defer_hello;
 	bool rx_hello_seen;
 	bool dead;
@@ -150,10 +162,13 @@ static void qrtr_mhi_rx_hello_check(struct qrtr_mhi_dev *qdev,
 
 struct qrtr_mhi_pkt_info {
 	u32 type;
+	u32 src_node;
+	u32 src_port;
 	u32 dst_node;
 	u32 dst_port;
 	size_t hdr_len;
 	size_t payload_len;
+	bool confirm_rx;
 };
 
 static bool qrtr_mhi_parse_pkt(const void *data, size_t len,
@@ -167,14 +182,20 @@ static bool qrtr_mhi_parse_pkt(const void *data, size_t len,
 		if (len < 32)
 			return false;
 		info->type = get_unaligned_le32(p + 4);
+		info->src_node = get_unaligned_le32(p + 8);
+		info->src_port = get_unaligned_le32(p + 12);
+		info->confirm_rx = !!get_unaligned_le32(p + 16);
 		info->payload_len = get_unaligned_le32(p + 20);
 		info->dst_node = get_unaligned_le32(p + 24);
 		info->dst_port = get_unaligned_le32(p + 28);
 		info->hdr_len = 32;
 	} else if (p[0] == 3) {
 		info->type = p[1];
+		info->confirm_rx = !!(p[2] & BIT(0));
 		info->hdr_len = 16 + p[3];
 		info->payload_len = get_unaligned_le32(p + 4);
+		info->src_node = get_unaligned_le16(p + 8);
+		info->src_port = get_unaligned_le16(p + 10);
 		info->dst_node = get_unaligned_le16(p + 12);
 		info->dst_port = get_unaligned_le16(p + 14);
 	} else {
@@ -184,20 +205,45 @@ static bool qrtr_mhi_parse_pkt(const void *data, size_t len,
 	return info->hdr_len <= len && info->payload_len <= len - info->hdr_len;
 }
 
-static void qrtr_mhi_rx_snoop_wda(struct qrtr_mhi_dev *qdev,
-				  const void *data, size_t len)
+static void qrtr_mhi_update_svc_ep(struct qrtr_mhi_svc_ep *eps, u32 type,
+				   u32 node, u32 port)
+{
+	int i, slot = -1;
+
+	for (i = 0; i < QRTR_MHI_MAX_SVC_EPS; i++) {
+		if (eps[i].valid && eps[i].node == node &&
+		    eps[i].port == port) {
+			slot = i;
+			break;
+		}
+		if (!eps[i].valid && slot < 0)
+			slot = i;
+	}
+	if (type == QRTR_TYPE_NEW_SERVER && slot >= 0) {
+		eps[slot].valid = true;
+		eps[slot].node = node;
+		eps[slot].port = port;
+	} else if (type == QRTR_TYPE_DEL_SERVER && slot >= 0 &&
+		   eps[slot].valid) {
+		eps[slot].valid = false;
+	}
+}
+
+static void qrtr_mhi_rx_snoop_svcs(struct qrtr_mhi_dev *qdev,
+				   const void *data, size_t len)
 {
 	struct qrtr_mhi_pkt_info info;
 	struct qrtr_ctrl_pkt pkt;
+	struct qrtr_mhi_svc_ep *eps;
 	unsigned long flags;
-	u32 node, port;
-	int i, slot = -1;
+	u32 svc, node, port;
 
 	if (!qrtr_mhi_parse_pkt(data, len, &info))
 		return;
 	if (info.type == QRTR_TYPE_BYE) {
 		spin_lock_irqsave(&qdev->hello_lock, flags);
 		memset(qdev->wda_eps, 0, sizeof(qdev->wda_eps));
+		memset(qdev->time_eps, 0, sizeof(qdev->time_eps));
 		spin_unlock_irqrestore(&qdev->hello_lock, flags);
 		return;
 	}
@@ -208,45 +254,34 @@ static void qrtr_mhi_rx_snoop_wda(struct qrtr_mhi_dev *qdev,
 		return;
 
 	memcpy(&pkt, (const u8 *)data + info.hdr_len, sizeof(pkt));
-	if (le32_to_cpu(pkt.server.service) != QMI_WDA_SERVICE_ID)
+	svc = le32_to_cpu(pkt.server.service);
+	if (svc == QMI_WDA_SERVICE_ID)
+		eps = qdev->wda_eps;
+	else if (svc == QMI_TIME_SERVICE_ID)
+		eps = qdev->time_eps;
+	else
 		return;
 
 	node = le32_to_cpu(pkt.server.node);
 	port = le32_to_cpu(pkt.server.port);
 
 	spin_lock_irqsave(&qdev->hello_lock, flags);
-	for (i = 0; i < QRTR_MHI_MAX_WDA_EPS; i++) {
-		if (qdev->wda_eps[i].valid &&
-		    qdev->wda_eps[i].node == node &&
-		    qdev->wda_eps[i].port == port) {
-			slot = i;
-			break;
-		}
-		if (!qdev->wda_eps[i].valid && slot < 0)
-			slot = i;
-	}
-	if (info.type == QRTR_TYPE_NEW_SERVER && slot >= 0) {
-		qdev->wda_eps[slot].valid = true;
-		qdev->wda_eps[slot].node = node;
-		qdev->wda_eps[slot].port = port;
-	} else if (info.type == QRTR_TYPE_DEL_SERVER && slot >= 0 &&
-		   qdev->wda_eps[slot].valid) {
-		qdev->wda_eps[slot].valid = false;
-	}
+	qrtr_mhi_update_svc_ep(eps, info.type, node, port);
 	spin_unlock_irqrestore(&qdev->hello_lock, flags);
 }
 
-static bool qrtr_mhi_is_wda_dst(struct qrtr_mhi_dev *qdev, u32 node, u32 port)
+static bool qrtr_mhi_is_svc_dst(struct qrtr_mhi_dev *qdev,
+				const struct qrtr_mhi_svc_ep *eps,
+				u32 node, u32 port)
 {
 	unsigned long flags;
 	bool match = false;
 	int i;
 
 	spin_lock_irqsave(&qdev->hello_lock, flags);
-	for (i = 0; i < QRTR_MHI_MAX_WDA_EPS; i++) {
-		if (qdev->wda_eps[i].valid &&
-		    qdev->wda_eps[i].node == node &&
-		    qdev->wda_eps[i].port == port) {
+	for (i = 0; i < QRTR_MHI_MAX_SVC_EPS; i++) {
+		if (eps[i].valid && eps[i].node == node &&
+		    eps[i].port == port) {
 			match = true;
 			break;
 		}
@@ -275,7 +310,8 @@ static void qrtr_mhi_clear_wda_coalescing(struct qrtr_mhi_dev *qdev,
 	if (!qrtr_mhi_parse_pkt(skb->data, skb->len, &info))
 		return;
 	if (info.type != QRTR_TYPE_DATA ||
-	    !qrtr_mhi_is_wda_dst(qdev, info.dst_node, info.dst_port))
+	    !qrtr_mhi_is_svc_dst(qdev, qdev->wda_eps,
+				 info.dst_node, info.dst_port))
 		return;
 	if (info.payload_len < sizeof(struct qmi_header))
 		return;
@@ -315,6 +351,123 @@ static void qrtr_mhi_clear_wda_coalescing(struct qrtr_mhi_dev *qdev,
 	}
 }
 
+/*
+ * Stock vendor time_daemon enables SDX55M QMI_TIME QTimer delta indication
+ * (msg_id=0x0023, ind=18), then opens legacy /sys/bus/mhi/devices/0306_* /time
+ * on every 0x0039 indication. Without that 4.19 sysfs node it replies
+ * (local=0, remote=0), causing the modem to wake the AP every ~200s
+ * indefinitely. Synthesize a success QMI response locally so time_daemon
+ * completes init while the modem never arms indication 18.
+ */
+static bool qrtr_mhi_intercept_time_ind(struct qrtr_mhi_dev *qdev,
+					const struct sk_buff *skb)
+{
+	struct qrtr_mhi_pkt_info info;
+	const u8 *payload;
+	size_t msg_end, pos;
+	u16 txn_id, msg_id, msg_len;
+	bool match = false;
+	struct {
+		__le32 hdr[8];
+		u8 qmi[16];
+	} __packed resp = { };
+	int rc;
+
+	if (!READ_ONCE(time_block_qtimer_ind) || !qdev->defer_hello)
+		return false;
+	if (!qrtr_mhi_parse_pkt(skb->data, skb->len, &info))
+		return false;
+	if (info.type != QRTR_TYPE_DATA ||
+	    !qrtr_mhi_is_svc_dst(qdev, qdev->time_eps,
+				 info.dst_node, info.dst_port))
+		return false;
+	if (info.payload_len < sizeof(struct qmi_header))
+		return false;
+
+	payload = skb->data + info.hdr_len;
+	if (payload[0] != QMI_REQUEST)
+		return false;
+	txn_id = get_unaligned_le16(payload + 1);
+	msg_id = get_unaligned_le16(payload + 3);
+	msg_len = get_unaligned_le16(payload + 5);
+	msg_end = sizeof(struct qmi_header) + msg_len;
+	if (msg_id != QMI_TIME_TURN_ON_IND_REQ || msg_end > info.payload_len)
+		return false;
+
+	pos = sizeof(struct qmi_header);
+	while (pos + 3 <= msg_end) {
+		u8 tlv_type = payload[pos];
+		u16 tlv_len = get_unaligned_le16(payload + pos + 1);
+		const u8 *val = payload + pos + 3;
+
+		if (pos + 3 + tlv_len > msg_end)
+			break;
+		if (tlv_type == QMI_TIME_TLV_IND_ID && tlv_len == 4 &&
+		    get_unaligned_le32(val) == QMI_TIME_IND_QTIMER_DELTA) {
+			match = true;
+			break;
+		}
+		pos += 3 + tlv_len;
+	}
+	if (!match)
+		return false;
+
+	/* QRTR v1 (32 B) + QMI hdr (7 B) + result TLV (7 B) + 2 B zero pad */
+	resp.hdr[0] = cpu_to_le32(1);
+	resp.hdr[1] = cpu_to_le32(QRTR_TYPE_DATA);
+	resp.hdr[2] = cpu_to_le32(info.dst_node);
+	resp.hdr[3] = cpu_to_le32(info.dst_port);
+	resp.hdr[4] = cpu_to_le32(0);
+	resp.hdr[5] = cpu_to_le32(14);
+	resp.hdr[6] = cpu_to_le32(info.src_node);
+	resp.hdr[7] = cpu_to_le32(info.src_port);
+
+	resp.qmi[0] = QMI_CTL_FLAG_RESPONSE;
+	put_unaligned_le16(txn_id, resp.qmi + 1);
+	put_unaligned_le16(QMI_TIME_TURN_ON_IND_REQ, resp.qmi + 3);
+	put_unaligned_le16(7, resp.qmi + 5);
+	resp.qmi[7] = QMI_TLV_RESULT_CODE;
+	put_unaligned_le16(4, resp.qmi + 8);
+
+	rc = qrtr_endpoint_post(&qdev->ep, &resp, sizeof(resp));
+	if (rc) {
+		dev_warn(qdev->dev,
+			 "qrtr_mhi: failed to synthesize QMI_TIME ind=%u resp (rc=%d), forwarding\n",
+			 QMI_TIME_IND_QTIMER_DELTA, rc);
+		return false;
+	}
+
+	if (info.confirm_rx) {
+		struct {
+			__le32 hdr[8];
+			struct qrtr_ctrl_pkt ctrl;
+		} __packed resume = { };
+
+		resume.hdr[0] = cpu_to_le32(1);
+		resume.hdr[1] = cpu_to_le32(QRTR_TYPE_RESUME_TX);
+		resume.hdr[2] = cpu_to_le32(info.dst_node);
+		resume.hdr[3] = cpu_to_le32(QRTR_PORT_CTRL);
+		resume.hdr[4] = cpu_to_le32(0);
+		resume.hdr[5] = cpu_to_le32(sizeof(resume.ctrl));
+		resume.hdr[6] = cpu_to_le32(info.src_node);
+		resume.hdr[7] = cpu_to_le32(QRTR_PORT_CTRL);
+		resume.ctrl.cmd = cpu_to_le32(QRTR_TYPE_RESUME_TX);
+		resume.ctrl.client.node = cpu_to_le32(info.dst_node);
+		resume.ctrl.client.port = cpu_to_le32(info.dst_port);
+
+		rc = qrtr_endpoint_post(&qdev->ep, &resume, sizeof(resume));
+		if (rc)
+			dev_warn(qdev->dev,
+				 "qrtr_mhi: failed to synthesize RESUME_TX (rc=%d)\n",
+				 rc);
+	}
+
+	dev_info(qdev->dev,
+		 "qrtr_mhi: blocked SDX55M QMI_TIME QTimer delta ind=%u (txn=%u)\n",
+		 QMI_TIME_IND_QTIMER_DELTA, txn_id);
+	return true;
+}
+
 /* From MHI to QRTR */
 static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 				      struct mhi_result *mhi_res)
@@ -335,8 +488,8 @@ static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 		if (!READ_ONCE(qdev->rx_hello_seen))
 			qrtr_mhi_rx_hello_check(qdev, mhi_res->buf_addr,
 						mhi_res->bytes_xferd);
-		qrtr_mhi_rx_snoop_wda(qdev, mhi_res->buf_addr,
-				      mhi_res->bytes_xferd);
+		qrtr_mhi_rx_snoop_svcs(qdev, mhi_res->buf_addr,
+				       mhi_res->bytes_xferd);
 	}
 
 	rc = qrtr_endpoint_post(&qdev->ep, mhi_res->buf_addr,
@@ -396,6 +549,10 @@ static int qrtr_mhi_xmit(struct qrtr_mhi_dev *qdev, struct sk_buff *skb)
 		goto free_skb;
 
 	qrtr_mhi_clear_wda_coalescing(qdev, skb);
+	if (qrtr_mhi_intercept_time_ind(qdev, skb)) {
+		consume_skb(skb);
+		return 0;
+	}
 
 	for (;;) {
 		if (skb->sk)
