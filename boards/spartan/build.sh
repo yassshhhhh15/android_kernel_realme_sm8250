@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build the Image for 21623 and 21733 with the camera and video modules inside.
+# Build the Image for 21623 and 21733 with the camera, video, memory and Wi-Fi
+# modules inside.
 # They are loaded once /data is mounted (CONFIG_MODULE_LATE_RAMDISK), so nothing
 # has to be stored on the phone.
 set -euo pipefail
@@ -27,7 +28,11 @@ KDIR=$KERNEL_OUT MODULES_OUT=$KERNEL_OUT/dlkm ./build.sh modules
 {
 	echo "dir /late_modules 0755 0 0"
 	echo "file /late_modules/modules.list $STAGE/modules.list 0644 0 0"
-	for m in msm-vidc camera; do
+	for m in msm-vidc camera oplus_bsp_midas oplus_bsp_kswapd_opt \
+		 oplus_bsp_proactive_compact oplus_bsp_mm_misc \
+		 oplus_bsp_file_read_record oplus_connectivity_sla \
+		 oplus_wificapcenter oplus_network_game_first \
+		 oplus_bsp_task_cpustats oplus_bsp_sigkill_diagnosis; do
 		llvm-strip --strip-debug -o "$STAGE/$m.ko" "$KERNEL_OUT/dlkm/spartan/$m.ko"
 		echo "$m.ko" >> "$STAGE/modules.list"
 		echo "file /late_modules/$m.ko $STAGE/$m.ko 0644 0 0"
