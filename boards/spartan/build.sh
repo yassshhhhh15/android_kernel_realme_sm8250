@@ -48,7 +48,8 @@ KDIR=$KERNEL_OUT MODULES_OUT=$KERNEL_OUT/dlkm ./build.sh modules
 		 oplus_network_dns_hook oplus_network_app_monitor \
 		 oplus_network_stats_calc oplus_network_score \
 		 oplus_network_tuning oplus_connectivity_routerboost \
-		 oplus_locking_strategy; do
+		 oplus_locking_strategy oplus_bsp_dump_tasks_mem \
+		 oplus_trace_sensor_err oplus_sensor_feedback; do
 		llvm-strip --strip-debug -o "$STAGE/$m.ko" "$KERNEL_OUT/dlkm/spartan/$m.ko"
 		echo "$m.ko" >> "$STAGE/modules.list"
 		echo "file /late_modules/$m.ko $STAGE/$m.ko 0644 0 0"
