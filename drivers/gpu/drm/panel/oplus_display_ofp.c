@@ -1270,6 +1270,49 @@ static ssize_t dynamic_osc_clock_store(struct kobject *kobj, struct kobj_attribu
 static struct kobj_attribute oplus_attr_dynamic_osc_clock =
 	__ATTR(dynamic_osc_clock, 0664, dynamic_osc_clock_show, dynamic_osc_clock_store);
 
+/* Reads the serial number once and then keeps it. 0 if the display is off. */
+static int oplus_display_get_serial(u64 *serial)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	static u64 cached;
+	int i, ret;
+
+	if (!desc || !desc->read_serial)
+		return -EOPNOTSUPP;
+
+	*serial = READ_ONCE(cached);
+	if (*serial)
+		return 0;
+
+	for (i = 0; i < 10; i++) {
+		if (i)
+			msleep(20);
+		ret = desc->read_serial(priv, serial);
+		if (!ret) {
+			WRITE_ONCE(cached, *serial);
+			return 0;
+		}
+		*serial = 0;
+		if (ret == -ENODEV)
+			return 0;
+	}
+
+	return ret;
+}
+
+static ssize_t panel_serial_number_show(struct kobject *kobj, struct kobj_attribute *attr,
+					char *buf)
+{
+	u64 serial;
+	int ret = oplus_display_get_serial(&serial);
+
+	if (ret || !serial)
+		return ret;
+	return sysfs_emit(buf, "Get panel serial number: %llx\n", serial);
+}
+static struct kobj_attribute oplus_attr_panel_serial_number = __ATTR_RO(panel_serial_number);
+
 static struct attribute *oplus_disp_attrs[] = {
 	&oplus_attr_power_status.attr, &oplus_attr_hbm.attr,
 	&oplus_attr_dimlayer_hbm.attr, &oplus_attr_notify_fppress.attr,
@@ -1278,7 +1321,7 @@ static struct attribute *oplus_disp_attrs[] = {
 	&oplus_attr_seed.attr, &oplus_attr_aod_light_mode_set.attr,
 	&oplus_attr_panel_pwr.attr, &oplus_attr_esd_status.attr,
 	&oplus_attr_shutdownflag.attr, &oplus_attr_dynamic_osc_clock.attr,
-	&oplus_attr_dc_real_backlight.attr, NULL,
+	&oplus_attr_dc_real_backlight.attr, &oplus_attr_panel_serial_number.attr, NULL,
 };
 
 struct oplus_panel_info_uapi {
@@ -1288,6 +1331,10 @@ struct oplus_panel_info_uapi {
 
 struct oplus_panel_name_uapi {
 	char name[50];
+};
+
+struct oplus_panel_serial_uapi {
+	char serial_number[40];
 };
 
 struct oplus_softiris_color_uapi {
@@ -1345,6 +1392,19 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	}
 	case 0x0D:
 		val = 0; return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
+	case 0x0E: {
+		/* As in the vendor kernel, the text fills the 40 bytes without a NUL */
+		char text[sizeof(struct oplus_panel_serial_uapi) + 8] = {};
+		u64 serial;
+		int ret = oplus_display_get_serial(&serial);
+
+		if (ret)
+			return ret == -EOPNOTSUPP ? -ENOTTY : ret;
+		if (serial)
+			scnprintf(text, sizeof(text), "Get panel serial number: %llx\n", serial);
+		return copy_to_user(argp, text, sizeof(struct oplus_panel_serial_uapi)) ?
+			-EFAULT : 0;
+	}
 	case 0x0F:
 		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
 		oplus_ofp_set_hbm_mode(val); return 0;

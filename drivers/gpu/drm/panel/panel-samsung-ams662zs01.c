@@ -739,6 +739,50 @@ static int ams662zs01_ofp_set_osc_clock(void *priv, u32 khz)
 /* After a reset the memory of the panel is not empty, so wait for a frame */
 #define AMS662ZS01_ON_TIMEOUT_MS	200
 
+/* Time of manufacture, one byte each for year and month, day, hour, minute, second */
+static int ams662zs01_ofp_read_serial(void *priv, u64 *serial)
+{
+	struct samsung_ams662zs01 *ctx = priv;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned long flags;
+	u8 val[13] = {};
+	const u8 *d = &val[7];
+	ssize_t len = 0;
+	int ret = 0;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared || !ctx->display_on || ctx->aod)
+		ret = -ENODEV;
+	else if (ctx->hbm_active || ctx->hbm_between)
+		ret = -EBUSY;
+	if (ret)
+		goto unlock;
+
+	flags = ctx->dsi->mode_flags;
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	if (!dsi_ctx.accum_err)
+		len = mipi_dsi_dcs_read(ctx->dsi, 0xd8, val, sizeof(val));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	ctx->dsi->mode_flags = flags;
+
+	/* The panel sometimes returns dummy data */
+	if (dsi_ctx.accum_err)
+		ret = dsi_ctx.accum_err;
+	else if (len != sizeof(val) || !(d[0] >> 4) || !(d[0] & 0xf) ||
+		 (d[0] & 0xf) > 12 || !(d[1] & 0x1f))
+		ret = -EIO;
+	else
+		*serial = (u64)(d[0] >> 4) << 56 | (u64)(d[0] & 0xf) << 48 |
+			  (u64)(d[1] & 0x1f) << 40 | (u64)(d[2] & 0x1f) << 32 |
+			  (u64)(d[3] & 0x3f) << 24 | (u64)(d[4] & 0x3f) << 16 |
+			  (u64)d[5] << 8;
+unlock:
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
 static int ams662zs01_turn_on_locked(struct samsung_ams662zs01 *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
@@ -812,6 +856,7 @@ static const struct oplus_display_panel_desc ams662zs01_oplus_desc = {
 	.set_refresh_rate = ams662zs01_ofp_set_refresh_rate,
 	.set_seed = ams662zs01_ofp_set_seed,
 	.set_osc_clock = ams662zs01_ofp_set_osc_clock,
+	.read_serial = ams662zs01_ofp_read_serial,
 	.post_first_frame = ams662zs01_ofp_post_first_frame,
 };
 
