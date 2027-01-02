@@ -490,7 +490,7 @@ struct msm_vidc_core {
 	struct work_struct ssr_work;
 	struct workqueue_struct *vidc_core_workq;
 	enum hal_ssr_trigger_type ssr_type;
-	bool smmu_fault_handled;
+	atomic_t smmu_fault_handled;
 	bool trigger_ssr;
 	unsigned long min_freq;
 	unsigned long curr_freq;

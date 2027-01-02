@@ -3083,7 +3083,7 @@ static int msm_comm_init_core(struct msm_vidc_inst *inst)
 
 	/* initialize core while firmware processing SYS_INIT cmd */
 	core->state = VIDC_CORE_INIT;
-	core->smmu_fault_handled = false;
+	atomic_set(&core->smmu_fault_handled, 0);
 	core->trigger_ssr = false;
 	core->resources.max_secure_inst_count =
 		core->resources.max_secure_inst_count ?
@@ -5761,7 +5761,7 @@ int msm_vidc_noc_error_info(struct msm_vidc_core *core)
 	if (!core->resources.non_fatal_pagefaults)
 		return 0;
 
-	if (!core->smmu_fault_handled)
+	if (!atomic_read(&core->smmu_fault_handled))
 		return 0;
 
 	hdev = core->device;

@@ -1151,32 +1151,21 @@ int msm_vidc_smmu_fault_handler(struct iommu_domain *domain,
 {
 	struct msm_vidc_core *core = token;
 
-	if (!domain || !core) {
-		d_vpr_e("%s: invalid params %pK %pK\n",
-			__func__, domain, core);
+	if (!domain || !core)
 		return -EINVAL;
-	}
 
-	if (core->smmu_fault_handled) {
-		if (core->resources.non_fatal_pagefaults) {
-			dprintk_ratelimit(VIDC_ERR,
-					"%s: non-fatal pagefault address: %lx\n",
-					__func__, iova);
-			return 0;
-		}
-	}
-
-	d_vpr_e("%s: faulting address: %lx\n", __func__, iova);
-
-	core->smmu_fault_handled = true;
-	msm_comm_print_insts_info(core);
 	/*
-	 * Return -EINVAL to elicit the default behaviour of smmu driver.
-	 * If we return -EINVAL, then smmu driver assumes page fault handler
-	 * is not installed and prints a list of useful debug information like
-	 * FAR, SID etc. This information is not printed if we return 0.
+	 * This hard IRQ can interrupt qbuf with registeredbufs.lock held.
+	 * Never walk the instance lists here. Leave the register dump to
+	 * arm_smmu_context_fault() and the NoC dump to HFI error handling.
 	 */
-	return -EINVAL;
+	if (atomic_xchg(&core->smmu_fault_handled, 1) &&
+	    core->resources.non_fatal_pagefaults)
+		return 0;
+
+	pr_err_ratelimited("msm_vidc: %s: faulting address: %lx flags=%#x\n",
+			   __func__, iova, flags);
+	return -ENOSYS;
 }
 
 static int msm_vidc_populate_context_bank(struct device *dev,

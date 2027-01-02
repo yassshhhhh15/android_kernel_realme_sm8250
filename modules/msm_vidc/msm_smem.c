@@ -12,6 +12,7 @@
 #include <linux/dma-direction.h>
 #include <linux/iommu.h>
 #include <linux/msm_dma_iommu_mapping.h>
+#include <linux/overflow.h>
 #include "include/linux/msm_ion.h"
 #include <linux/ion_kernel.h>
 #include <linux/slab.h>
@@ -95,12 +96,27 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
 		trace_msm_smem_buffer_iommu_op_start("MAP", 0, 0,
 			align, *iova, *buffer_size);
 
-		if (table->sgl) {
-			*iova = table->sgl->dma_address;
-			*buffer_size = table->sgl->dma_length;
-		} else {
+		if (!table->sgl) {
 			s_vpr_e(sid, "sgl is NULL\n");
 			rc = -ENOMEM;
+			goto mem_map_sg_failed;
+		}
+		if (table->nents != 1) {
+			s_vpr_e(sid, "%s: non-contiguous DMA mapping (%u nents)\n",
+				__func__, table->nents);
+			rc = -EINVAL;
+			goto mem_map_sg_failed;
+		}
+		*iova = table->sgl->dma_address;
+		*buffer_size = table->sgl->dma_length;
+
+		/* Never submit an out-of-pool mapping to Venus. */
+		if (!*buffer_size || *iova < cb->addr_range.start ||
+		    range_overflows_t(u64, *iova - cb->addr_range.start,
+				      *buffer_size, cb->addr_range.size)) {
+			s_vpr_e(sid, "%s: IOVA %pad+%#lx outside %s pool\n",
+				__func__, iova, *buffer_size, cb->name);
+			rc = -ERANGE;
 			goto mem_map_sg_failed;
 		}
 
@@ -272,6 +288,15 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 		msm_dma_put_device_address(smem->flags, &smem->mapping_info,
 			smem->buffer_type, inst->sid);
 		rc = -EINVAL;
+		goto put_dma_buf;
+	}
+	if (range_overflows_t(u64, smem->offset, smem->size, buffer_size)) {
+		s_vpr_e(inst->sid,
+			"%s: offset %#x + size %#x exceeds mapped %#lx\n",
+			__func__, smem->offset, smem->size, buffer_size);
+		msm_dma_put_device_address(smem->flags, &smem->mapping_info,
+					   smem->buffer_type, inst->sid);
+		rc = -ERANGE;
 		goto put_dma_buf;
 	}
 
