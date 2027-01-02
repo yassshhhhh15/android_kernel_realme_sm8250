@@ -959,6 +959,39 @@ static ssize_t battery_used_flag_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(battery_used_flag);
 
+/* Bits 15-9 are the years since 1980, 8-5 the month and 4-0 the day */
+static ssize_t oplus_emit_batt_date(char *buf, int date)
+{
+	int month = (date >> 5) & 0xf;
+	int day = date & 0x1f;
+
+	if (date < 0 || !month || month > 12 || !day)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d-%02d-%02d\n", ((date >> 9) & 0x7f) + 1980, month, day);
+}
+
+static ssize_t battery_manu_date_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid)
+		return -ENODATA;
+	return oplus_emit_batt_date(buf, snap.manu_date);
+}
+static DEVICE_ATTR_RO(battery_manu_date);
+
+static ssize_t battery_first_usage_date_show(struct device *dev,
+					     struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid || !snap.battinfo_valid)
+		return -ENODATA;
+	return oplus_emit_batt_date(buf, snap.first_usage_date);
+}
+static DEVICE_ATTR_RO(battery_first_usage_date);
+
 static ssize_t chg_path_show(struct device *dev,
 			     struct device_attribute *attr, char *buf)
 {
@@ -1181,6 +1214,8 @@ static struct attribute *oplus_battery_attrs[] = {
 	&dev_attr_battery_ui_cc.attr,
 	&dev_attr_battery_ui_soh.attr,
 	&dev_attr_battery_used_flag.attr,
+	&dev_attr_battery_manu_date.attr,
+	&dev_attr_battery_first_usage_date.attr,
 	&dev_attr_rechg_soc.attr,
 	NULL,
 };
